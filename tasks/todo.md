@@ -18,11 +18,11 @@ Details, acceptance criteria, and verification per task: `tasks/plan.md`.
 - [x] Task 7: Frontend trait, diagnostics model, validation + retry loop (M)
 - [x] Task 8: Claude API client — `ClaudeFrontend` (M)
 - [x] Task 8.5: Multi-provider frontend support — OpenAI, Gemini, `--provider` (M)
-- [ ] Task 9: Prompt design + `--emit=hir` + first live end-to-end run (M)
+- [ ] Task 9: Prompt design + `--emit=hir` + first live end-to-end run (M) — **blocked: needs a configured provider API key**
 - [ ] **Checkpoint C:** live `examples/main.txt` → binary; gibberish → error/exit≠0; `cargo test` still offline-green
 
 ## Phase 4: Compiler features + polish
-- [ ] Task 10: Multi-module compilation and symbol linkage (M)
+- [~] Task 10: Multi-module compilation and symbol linkage (M) — deterministic 2/3 done (built ahead of Task 9, since it doesn't need a live key); live `examples/multi/` bullet blocked on Task 9
 - [ ] Task 11: CLI completeness — `-c`, `--emit=llvm`, `-O`, `-v` (S)
 - [ ] Task 12: Examples, README, smoke script (S)
 - [ ] **Checkpoint D:** all SPEC.md success criteria met; MVP complete
