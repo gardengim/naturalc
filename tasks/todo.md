@@ -9,7 +9,7 @@ Details, acceptance criteria, and verification per task: `tasks/plan.md`.
 - [ ] **Checkpoint A:** tests/clippy green offline; fixture HIR → running binary; human review
 
 ## Phase 2: Language features (fixture-driven vertical slices)
-- [ ] Task 4: Expressions, variables, and typed lets (M)
+- [x] Task 4: Expressions, variables, and typed lets (M)
 - [ ] Task 5: Control flow — if/else, while (M)
 - [ ] Task 6: Function definitions and calls within one module (M)
 - [ ] **Checkpoint B:** every HIR node kind has a lowering test; full-feature fixture runs correctly
