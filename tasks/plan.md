@@ -354,19 +354,46 @@ manual Checkpoint D gate.
 
 ## Risks and Mitigations
 
+**Biggest open risk: prompt engineering and LLM usage optimization.** Every
+other risk in this table has a deterministic mitigation already built and
+tested (parser, validator, lowering, linker — all proven on fixtures before
+the LLM was ever involved). Getting the LLM to reliably emit correct,
+well-typed HIR — and to do so without burning excessive tokens on schema
+repetition, retries, or overlong reasoning — has no such deterministic
+fallback. It's the one part of the pipeline that can only be improved by
+iterating against a live model and real inputs (Task 9 onward), it's
+qualitative rather than pass/fail, and it's the risk most likely to still be
+unresolved at MVP "done." Track it explicitly, not just as a line item below:
+
+- **Reliability:** does the model consistently produce schema-valid, fully-typed
+  HIR across a range of input styles (terse code-like text vs. vague prose),
+  or does it need heavy retry-loop support to get there in practice?
+- **Cost/latency:** how many tokens does a typical compile burn (schema in
+  the prompt, thinking tokens, retries), and does that stay proportional to
+  the input's size and complexity or balloon unpredictably?
+- **Diagnostics quality:** does the model's warn/error judgment on ambiguous
+  or incomprehensible input feel right, or does it over/under-trigger?
+
+None of this is answerable from the deterministic back end alone — it needs
+real Task 9 measurements (`-v` token/timing output) and hands-on iteration on
+the system prompt, and likely won't fully settle until Tasks 9-12 have all
+run against real inputs.
+
 | Risk | Impact | Mitigation |
 |------|--------|------------|
-| LLM emits HIR that drifts from the schema | High | `deny_unknown_fields` + semantic checks + bounded retry; schema/prompt sync test (Task 9); back end proven on fixtures first so failures are attributable to the front end |
+| LLM emits HIR that drifts from the schema, or needs excessive retries/tokens to converge on valid output | High | `deny_unknown_fields` + semantic checks + bounded retry give a hard backstop; but the *quality* fix is prompt iteration (Task 9), which is inherently open-ended — see above |
 | LLVM terminator/basic-block bugs (invalid IR) | Med | Task 5 acceptance targets the classic traps (return-inside-nested-blocks); `.ll` snapshots make regressions visible; clang is the final validator |
 | `clang` availability varies across dev machines | Med | Detect + actionable error (Task 3); integration tests skip gracefully |
-| Prompt token cost balloons (full schema per call) | Low (MVP) | Deferred: SPEC open question 3; measure via `-v` token logging (Task 8) before optimizing |
+| Prompt token cost balloons (full schema per call) | Med — was "Low (MVP)"; escalated once Task 9 needs a real answer | SPEC open question 3; measure via `-v` token logging (Task 8) *before* Task 9's live iteration, not after |
 | Live-API flakiness makes e2e untestable in CI | Med | Live runs are manual/smoke-script only; `cargo test` is hermetic by design |
 
 ## Open Questions
 
-- None blocking. SPEC open questions 1 and 2 are resolved above (if-based HIR;
-  `.ll` + clang); question 3 (prompt/schema token strategy) is deliberately
-  deferred until Task 9 provides real measurements.
+- SPEC open questions 1 and 2 are resolved above (if-based HIR; `.ll` +
+  clang). Question 3 (prompt/schema token strategy) is **the main remaining
+  unknown for the whole project** — deliberately deferred until Task 9
+  provides real measurements, per the risk called out above, not a minor
+  detail to settle in passing.
 
 ## Parallelization Notes
 
