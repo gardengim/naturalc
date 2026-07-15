@@ -1,0 +1,130 @@
+//! Command-line argument definitions for naturalc.
+
+use std::path::PathBuf;
+
+use clap::{Parser, ValueEnum};
+
+/// Compile natural language to native machine code.
+#[derive(Parser, Debug)]
+#[command(
+    name = "naturalc",
+    version,
+    about = "Compile natural language to native machine code"
+)]
+pub struct Args {
+    /// Input files to compile (each file is one module)
+    #[arg(required = true)]
+    pub inputs: Vec<PathBuf>,
+
+    /// Output path for the linked executable (or object file with -c)
+    #[arg(short = 'o', long = "output", default_value = "a.out")]
+    pub output: PathBuf,
+
+    /// Compile to object file(s); do not link
+    #[arg(short = 'c')]
+    pub compile_only: bool,
+
+    /// Emit an intermediate representation instead of producing a binary
+    #[arg(long = "emit", value_enum)]
+    pub emit: Option<EmitKind>,
+
+    /// Optimization level (0-3)
+    #[arg(short = 'O', default_value = "0", value_parser = clap::value_parser!(u8).range(0..=3))]
+    pub opt_level: u8,
+
+    /// Print pipeline stage timings and token usage
+    #[arg(short = 'v', long = "verbose")]
+    pub verbose: bool,
+}
+
+/// Intermediate representation that `--emit` can dump instead of linking.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum EmitKind {
+    /// The JSON high-level IR produced by the front end.
+    Hir,
+    /// The generated LLVM IR text.
+    Llvm,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Args {
+        let mut full = vec!["naturalc"];
+        full.extend_from_slice(args);
+        Args::try_parse_from(full).expect("expected args to parse successfully")
+    }
+
+    #[test]
+    fn defaults_are_applied() {
+        let args = parse(&["input.txt"]);
+        assert_eq!(args.inputs, vec![PathBuf::from("input.txt")]);
+        assert_eq!(args.output, PathBuf::from("a.out"));
+        assert!(!args.compile_only);
+        assert_eq!(args.emit, None);
+        assert_eq!(args.opt_level, 0);
+        assert!(!args.verbose);
+    }
+
+    #[test]
+    fn accepts_multiple_input_files() {
+        let args = parse(&["a.txt", "b.txt"]);
+        assert_eq!(
+            args.inputs,
+            vec![PathBuf::from("a.txt"), PathBuf::from("b.txt")]
+        );
+    }
+
+    #[test]
+    fn short_output_flag_sets_output_path() {
+        let args = parse(&["input.txt", "-o", "main"]);
+        assert_eq!(args.output, PathBuf::from("main"));
+    }
+
+    #[test]
+    fn compile_only_flag_is_recognized() {
+        let args = parse(&["input.txt", "-c"]);
+        assert!(args.compile_only);
+    }
+
+    #[test]
+    fn emit_hir_is_parsed() {
+        let args = parse(&["input.txt", "--emit=hir"]);
+        assert_eq!(args.emit, Some(EmitKind::Hir));
+    }
+
+    #[test]
+    fn emit_llvm_is_parsed() {
+        let args = parse(&["input.txt", "--emit=llvm"]);
+        assert_eq!(args.emit, Some(EmitKind::Llvm));
+    }
+
+    #[test]
+    fn invalid_emit_value_is_rejected() {
+        let full = ["naturalc", "input.txt", "--emit=asm"];
+        assert!(Args::try_parse_from(full).is_err());
+    }
+
+    #[test]
+    fn attached_optimization_level_is_parsed() {
+        let args = parse(&["input.txt", "-O2"]);
+        assert_eq!(args.opt_level, 2);
+    }
+
+    #[test]
+    fn optimization_level_out_of_range_is_rejected() {
+        assert!(Args::try_parse_from(["naturalc", "input.txt", "-O9"]).is_err());
+    }
+
+    #[test]
+    fn verbose_flag_is_recognized() {
+        let args = parse(&["input.txt", "-v"]);
+        assert!(args.verbose);
+    }
+
+    #[test]
+    fn missing_input_file_is_rejected() {
+        assert!(Args::try_parse_from(["naturalc"]).is_err());
+    }
+}
