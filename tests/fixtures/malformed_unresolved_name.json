@@ -1,0 +1,23 @@
+{
+  "name": "main",
+  "exports": [],
+  "imports": [],
+  "functions": [
+    {
+      "name": "main",
+      "params": [],
+      "ret_ty": "i64",
+      "body": [
+        {
+          "kind": "expr",
+          "expr": {
+            "kind": "call",
+            "callee": "helper",
+            "args": [],
+            "ty": "unit"
+          }
+        }
+      ]
+    }
+  ]
+}

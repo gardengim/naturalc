@@ -1,0 +1,25 @@
+{
+  "name": "main",
+  "exports": [],
+  "imports": [],
+  "functions": [
+    {
+      "name": "main",
+      "params": [],
+      "ret_ty": "i64",
+      "body": [
+        {
+          "kind": "expr",
+          "expr": {
+            "kind": "call",
+            "callee": "print",
+            "args": [
+              { "kind": "str_lit", "value": "missing type" }
+            ],
+            "ty": "unit"
+          }
+        }
+      ]
+    }
+  ]
+}

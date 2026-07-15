@@ -1,5 +1,4 @@
 //! Crate-wide error type, threaded through the pipeline starting in Task 7.
-#![allow(dead_code)]
 
 use thiserror::Error;
 

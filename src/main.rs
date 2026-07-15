@@ -1,13 +1,5 @@
-mod cli;
-mod diag;
-mod error;
-mod frontend;
-mod hir;
-mod link;
-mod lower;
-
 use clap::Parser;
-use cli::Args;
+use naturalc::cli::Args;
 
 fn main() {
     let args = Args::parse();
