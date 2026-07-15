@@ -23,6 +23,6 @@ Details, acceptance criteria, and verification per task: `tasks/plan.md`.
 
 ## Phase 4: Compiler features + polish
 - [~] Task 10: Multi-module compilation and symbol linkage (M) — deterministic 2/3 done (built ahead of Task 9, since it doesn't need a live key); live `examples/multi/` bullet blocked on Task 9
-- [ ] Task 11: CLI completeness — `-c`, `--emit=llvm`, `-O`, `-v` (S)
-- [ ] Task 12: Examples, README, smoke script (S)
+- [x] Task 11: CLI completeness — `-c`, `--emit=llvm`, `-O`, `-v` (S)
+- [ ] Task 12: Examples, README, smoke script (S) — **blocked: acceptance criteria require the live API (`scripts/smoke.sh` against a real provider key)**
 - [ ] **Checkpoint D:** all SPEC.md success criteria met; MVP complete

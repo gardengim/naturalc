@@ -70,7 +70,7 @@ fast on the risky lowering work), then attach the LLM front end last.
 ### Phase 4: Compiler features + polish
 
 - [ ] Task 10: Multi-module compilation and symbol linkage
-- [ ] Task 11: CLI completeness: `-c`, `--emit=llvm`, `-O` levels, `-v`
+- [x] Task 11: CLI completeness: `-c`, `--emit=llvm`, `-O` levels, `-v`
 - [ ] Task 12: Examples, README, smoke script
 
 ### Checkpoint D: MVP complete
@@ -362,12 +362,12 @@ pass-through to clang; `-v` → stage timings + token usage; default output
 `a.out`. Exit codes: 0 success, 1 compile error, 2 usage error.
 
 **Acceptance criteria:**
-- [ ] `-c` produces `.o` files and no executable; they link manually with `clang *.o`
-- [ ] `--emit=llvm` output is accepted by `clang` standalone
-- [ ] `-O2` measurably applies (optimized `.ll`→binary differs from `-O0`, e.g. size/inspect) and binary still correct
+- [x] `-c` produces `.o` files and no executable; they link manually with `clang *.o`
+- [x] `--emit=llvm` output is accepted by `clang` standalone
+- [x] `-O2` measurably applies (optimized `.ll`→binary differs from `-O0`, e.g. size/inspect) and binary still correct
 
 **Verification:**
-- [ ] `cargo test cli_flags` passes; manual matrix run over an example
+- [x] `cargo test cli_flags` passes; manual matrix run over an example
 
 **Dependencies:** Task 10
 **Files likely touched:** `src/cli.rs`, `src/link.rs`, `src/main.rs`, tests
