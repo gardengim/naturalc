@@ -24,7 +24,6 @@
       "name": "main",
       "params": [],
       "ret_ty": "i64",
-      "exported": true,
       "body": [
         { "kind": "let", "name": "count", "ty": "i64", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } },
         { "kind": "let", "name": "total", "ty": "i64", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } },

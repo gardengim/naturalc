@@ -136,7 +136,10 @@ pub enum Stmt {
     },
 }
 
-/// A function definition.
+/// A function definition. Whether it's externally visible to other modules
+/// is decided entirely by [`Module::exports`] (a list of names) -- there is
+/// no separate per-function flag, so there's exactly one place that says
+/// "this symbol crosses a module boundary."
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Function {
@@ -145,8 +148,6 @@ pub struct Function {
     pub params: Vec<Param>,
     pub ret_ty: Ty,
     pub body: Vec<Stmt>,
-    #[serde(default)]
-    pub exported: bool,
 }
 
 /// An externally defined function this module imports and may call. Symbol
@@ -179,6 +180,82 @@ pub fn parse_module(json: &str) -> Result<Module, HirError> {
         serde_json::from_str(json).map_err(|e| HirError::Parse(e.to_string()))?;
     validate(&module)?;
     Ok(module)
+}
+
+/// Signature of one exported function, plus which module it came from (for
+/// error messages).
+struct ExportSig<'a> {
+    module: &'a str,
+    param_tys: Vec<Ty>,
+    ret_ty: Ty,
+}
+
+/// Cross-module linkage checks for a set of modules meant to be linked
+/// together: every `exports` entry names a function that module actually
+/// defines; no two modules export the same symbol name (a real collision at
+/// link time); and every `imports` entry resolves to exactly one exporting
+/// module whose actual signature matches what the importer declared. Symbol
+/// linkage is always resolved this way -- deterministically, from the HIR
+/// the modules declare -- never re-inferred by the LLM.
+pub fn validate_linkage(modules: &[Module]) -> Result<(), HirError> {
+    let mut exporters: HashMap<&str, ExportSig> = HashMap::new();
+
+    for module in modules {
+        for export_name in &module.exports {
+            let function = module
+                .functions
+                .iter()
+                .find(|f| &f.name == export_name)
+                .ok_or_else(|| {
+                    HirError::Semantic(format!(
+                        "module `{}`: exports `{export_name}` but defines no function with that name",
+                        module.name
+                    ))
+                })?;
+
+            if let Some(existing) = exporters.get(export_name.as_str()) {
+                return Err(HirError::Semantic(format!(
+                    "duplicate export `{export_name}`: defined in both module `{}` and module `{}`",
+                    existing.module, module.name
+                )));
+            }
+
+            exporters.insert(
+                export_name.as_str(),
+                ExportSig {
+                    module: &module.name,
+                    param_tys: function.params.iter().map(|p| p.ty).collect(),
+                    ret_ty: function.ret_ty,
+                },
+            );
+        }
+    }
+
+    for module in modules {
+        for import in &module.imports {
+            let export = exporters.get(import.name.as_str()).ok_or_else(|| {
+                HirError::Semantic(format!(
+                    "module `{}`: imports `{}` but no module exports a function with that name",
+                    module.name, import.name
+                ))
+            })?;
+
+            if export.param_tys != import.params || export.ret_ty != import.ret_ty {
+                return Err(HirError::Semantic(format!(
+                    "module `{}`: imports `{}` as ({:?}) -> {:?}, but module `{}` exports it as ({:?}) -> {:?}",
+                    module.name,
+                    import.name,
+                    import.params,
+                    import.ret_ty,
+                    export.module,
+                    export.param_tys,
+                    export.ret_ty
+                )));
+            }
+        }
+    }
+
+    Ok(())
 }
 
 /// Run semantic checks over an already-deserialized module: every call

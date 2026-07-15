@@ -1,6 +1,7 @@
-//! Object emission and linking via clang. Writes generated LLVM IR text to a
-//! temporary `.ll` file and shells out to `clang` to assemble and link it
-//! against libc into a native executable.
+//! Object emission and linking via clang. Writes generated LLVM IR text to
+//! one temporary `.ll` file per module and shells out to `clang` to
+//! assemble and link them all -- against libc, and against each other for
+//! any cross-module symbol references -- into a single native executable.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -22,22 +23,39 @@ pub enum LinkError {
     ClangFailed(String),
 }
 
-/// Compile LLVM IR text to a native executable at `output` by invoking clang.
+/// Compile a single module's LLVM IR text to a native executable at
+/// `output` by invoking clang.
 pub fn link_ir(ir: &str, output: &Path) -> Result<(), LinkError> {
-    link_with(ir, output, "clang")
+    link_modules(&[ir], output)
 }
 
-fn link_with(ir: &str, output: &Path, clang_bin: &str) -> Result<(), LinkError> {
-    let ir_path = unique_temp_path(".ll");
-    std::fs::write(&ir_path, ir)?;
+/// Compile and link several modules' LLVM IR text into one native
+/// executable at `output`, resolving cross-module symbol references
+/// (declared via `declare`/exported via non-`internal` `define`) in the
+/// same clang invocation.
+pub fn link_modules(irs: &[&str], output: &Path) -> Result<(), LinkError> {
+    link_with(irs, output, "clang")
+}
 
-    let run = Command::new(clang_bin)
-        .arg(&ir_path)
-        .arg("-o")
-        .arg(output)
-        .output();
+fn link_with(irs: &[&str], output: &Path, clang_bin: &str) -> Result<(), LinkError> {
+    let mut ir_paths = Vec::with_capacity(irs.len());
+    for ir in irs {
+        let path = unique_temp_path(".ll");
+        if let Err(e) = std::fs::write(&path, ir) {
+            cleanup(&ir_paths);
+            return Err(LinkError::Io(e));
+        }
+        ir_paths.push(path);
+    }
 
-    let _ = std::fs::remove_file(&ir_path);
+    let mut cmd = Command::new(clang_bin);
+    for path in &ir_paths {
+        cmd.arg(path);
+    }
+    cmd.arg("-o").arg(output);
+    let run = cmd.output();
+
+    cleanup(&ir_paths);
 
     let result = match run {
         Ok(o) => o,
@@ -51,6 +69,12 @@ fn link_with(ir: &str, output: &Path, clang_bin: &str) -> Result<(), LinkError> 
         ));
     }
     Ok(())
+}
+
+fn cleanup(paths: &[PathBuf]) {
+    for path in paths {
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 fn unique_temp_path(suffix: &str) -> PathBuf {
@@ -67,7 +91,7 @@ mod tests {
     fn missing_clang_binary_is_a_clear_error_not_a_panic() {
         let output = unique_temp_path(".out");
         let result = link_with(
-            "; empty module\n",
+            &["; empty module\n"],
             &output,
             "naturalc-definitely-not-a-real-binary-xyz",
         );

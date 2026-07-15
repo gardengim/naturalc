@@ -27,18 +27,27 @@ pub enum LowerError {
 
 /// Lower a validated HIR [`Module`] to LLVM IR text (a `.ll` file body).
 pub fn lower_module(module: &Module) -> Result<String, LowerError> {
+    let mut function_sigs: HashMap<String, (Vec<Ty>, Ty)> = module
+        .functions
+        .iter()
+        .map(|f| (f.name.clone(), (f.params.iter().map(|p| p.ty).collect(), f.ret_ty)))
+        .collect();
+    // Imported functions are callable too -- their signature comes from the
+    // `imports` declaration (hir::validate_linkage already confirmed it
+    // matches the actual exporter before lowering ever runs).
+    for import in &module.imports {
+        function_sigs.insert(import.name.clone(), (import.params.clone(), import.ret_ty));
+    }
+
     let mut ctx = LowerCtx {
         string_constants: Vec::new(),
-        function_sigs: module
-            .functions
-            .iter()
-            .map(|f| (f.name.clone(), (f.params.iter().map(|p| p.ty).collect(), f.ret_ty)))
-            .collect(),
+        function_sigs,
     };
     let mut function_bodies = String::new();
 
     for function in &module.functions {
-        function_bodies.push_str(&lower_function(function, &mut ctx)?);
+        let is_exported = module.exports.iter().any(|name| name == &function.name);
+        function_bodies.push_str(&lower_function(function, is_exported, &mut ctx)?);
         function_bodies.push('\n');
     }
 
@@ -61,7 +70,26 @@ pub fn lower_module(module: &Module) -> Result<String, LowerError> {
         ));
     }
 
-    out.push_str("\ndeclare i32 @printf(ptr, ...)\n\n");
+    out.push_str("\ndeclare i32 @printf(ptr, ...)\n");
+
+    // Other modules' exported functions this module calls -- resolved
+    // deterministically at link time against another module's `define`,
+    // never re-inferred by the LLM (see hir::validate_linkage).
+    for import in &module.imports {
+        let param_tys = import
+            .params
+            .iter()
+            .map(|ty| map_ty(*ty))
+            .collect::<Vec<_>>()
+            .join(", ");
+        out.push_str(&format!(
+            "declare {} @{}({param_tys})\n",
+            map_ty(import.ret_ty),
+            import.name
+        ));
+    }
+
+    out.push('\n');
     out.push_str(&function_bodies);
     Ok(out)
 }
@@ -91,7 +119,11 @@ impl LowerCtx {
 /// register) and declared type.
 type Locals = HashMap<String, (String, Ty)>;
 
-fn lower_function(function: &Function, ctx: &mut LowerCtx) -> Result<String, LowerError> {
+fn lower_function(
+    function: &Function,
+    is_exported: bool,
+    ctx: &mut LowerCtx,
+) -> Result<String, LowerError> {
     let is_entry = function.name == "main";
     if is_entry && !function.params.is_empty() {
         return Err(LowerError::Unsupported(
@@ -145,8 +177,15 @@ fn lower_function(function: &Function, ctx: &mut LowerCtx) -> Result<String, Low
         .collect::<Vec<_>>()
         .join(", ");
 
+    // `main` is always externally visible (the OS/libc startup code must
+    // find it) regardless of whether it's listed in `exports`. Every other
+    // function is only externally linked if the module actually exports
+    // it -- otherwise `internal`, so a same-named private helper in a
+    // different module can never collide with it at link time.
+    let linkage = if is_entry || is_exported { "" } else { "internal " };
+
     Ok(format!(
-        "define {} @{}({param_list}) {{\nentry:\n{}\n}}\n",
+        "define {linkage}{} @{}({param_list}) {{\nentry:\n{}\n}}\n",
         if is_entry { "i32" } else { map_ty(function.ret_ty) },
         function.name,
         instructions.join("\n")
@@ -581,7 +620,6 @@ mod tests {
                 name: "main".to_string(),
                 params: vec![],
                 ret_ty: Ty::I64,
-                exported: true,
                 body: vec![Stmt::Return {
                     value: Some(Expr::FloatLit {
                         value: 1.0,

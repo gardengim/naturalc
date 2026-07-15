@@ -1,7 +1,11 @@
-use naturalc::hir::{self, HirError};
+use naturalc::hir::{self, HirError, Module};
 
 fn fixture(name: &str) -> String {
     std::fs::read_to_string(format!("tests/fixtures/{name}")).expect("fixture should exist")
+}
+
+fn fixture_module(name: &str) -> Module {
+    hir::parse_module(&fixture(name)).unwrap_or_else(|e| panic!("{name} should parse: {e}"))
 }
 
 #[test]
@@ -146,6 +150,51 @@ fn module_without_main_still_validates_semantically() {
 fn kitchen_sink_fixture_using_every_v1_node_kind_parses_and_validates() {
     let json = fixture("kitchen_sink.json");
     hir::parse_module(&json).expect("kitchen_sink fixture should parse and validate");
+}
+
+#[test]
+fn two_module_program_resolves_import_export_linkage() {
+    let app = fixture_module("multi_module_app.json");
+    let helper = fixture_module("multi_module_helper.json");
+    hir::validate_linkage(&[app, helper]).expect("matching import/export should link");
+}
+
+#[test]
+fn import_with_no_matching_export_is_a_linkage_error() {
+    // app.json alone, with no helper module supplying `add_one`.
+    let app = fixture_module("multi_module_app.json");
+    let err = hir::validate_linkage(&[app]).expect_err("unresolved import should fail linkage");
+
+    assert!(matches!(err, HirError::Semantic(_)));
+    let message = err.to_string();
+    assert!(message.contains("add_one"));
+    assert!(message.contains("no module exports"));
+}
+
+#[test]
+fn duplicate_export_across_modules_is_a_linkage_error() {
+    let helper = fixture_module("multi_module_helper.json");
+    let helper2 = fixture_module("multi_module_duplicate_export.json");
+    let err =
+        hir::validate_linkage(&[helper, helper2]).expect_err("duplicate export should fail linkage");
+
+    assert!(matches!(err, HirError::Semantic(_)));
+    let message = err.to_string();
+    assert!(message.contains("duplicate export"));
+    assert!(message.contains("add_one"));
+}
+
+#[test]
+fn mismatched_import_signature_is_a_linkage_error() {
+    let helper = fixture_module("multi_module_helper.json");
+    let app_bad = fixture_module("multi_module_mismatched_import.json");
+    let err = hir::validate_linkage(&[app_bad, helper])
+        .expect_err("f64 import of an i64-typed export should fail linkage");
+
+    assert!(matches!(err, HirError::Semantic(_)));
+    let message = err.to_string();
+    assert!(message.contains("add_one"));
+    assert!(message.contains("F64") || message.contains("f64"));
 }
 
 #[test]

@@ -120,6 +120,59 @@ fn fibonacci_fixture_computes_correctly_via_recursion() {
 }
 
 #[test]
+fn two_module_program_compiles_links_and_runs_correctly() {
+    if !clang_available() {
+        eprintln!("skipping: clang not found on PATH");
+        return;
+    }
+
+    let app_json =
+        std::fs::read_to_string("tests/fixtures/multi_module_app.json").expect("fixture should exist");
+    let helper_json = std::fs::read_to_string("tests/fixtures/multi_module_helper.json")
+        .expect("fixture should exist");
+
+    let app = hir::parse_module(&app_json).expect("app module should validate");
+    let helper = hir::parse_module(&helper_json).expect("helper module should validate");
+
+    let app_ir = lower::lower_module(&app).expect("app module should lower");
+    let helper_ir = lower::lower_module(&helper).expect("helper module should lower");
+
+    let output_path =
+        std::env::temp_dir().join(format!("naturalc-e2e-multi-module-{}", std::process::id()));
+    link::link_modules(&[&app_ir, &helper_ir], &output_path).expect("modules should link together");
+
+    let run = Command::new(&output_path)
+        .output()
+        .expect("compiled binary should run");
+    let _ = std::fs::remove_file(&output_path);
+
+    // main() calls add_one(41) from the other module -> 42
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "42");
+    assert_eq!(run.status.code(), Some(0));
+}
+
+#[test]
+fn cli_accepts_two_json_input_files_and_links_them_together() {
+    let output_path =
+        std::env::temp_dir().join(format!("naturalc-cli-multi-module-{}", std::process::id()));
+
+    let run = Command::new(env!("CARGO_BIN_EXE_naturalc"))
+        .arg("tests/fixtures/multi_module_app.json")
+        .arg("tests/fixtures/multi_module_helper.json")
+        .arg("-o")
+        .arg(&output_path)
+        .output()
+        .expect("naturalc binary should run");
+    assert!(run.status.success(), "compile should succeed: {:?}", run.stderr);
+
+    let program_run = Command::new(&output_path).output().expect("binary should run");
+    let _ = std::fs::remove_file(&output_path);
+
+    assert_eq!(String::from_utf8_lossy(&program_run.stdout), "42");
+    assert_eq!(program_run.status.code(), Some(0));
+}
+
+#[test]
 fn missing_main_produces_a_clear_compile_error_not_clang_gibberish() {
     let output_path = std::env::temp_dir().join(format!(
         "naturalc-missing-main-{}",

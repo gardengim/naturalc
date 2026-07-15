@@ -1,10 +1,10 @@
-//! Orchestrates a single input file through the full compilation pipeline:
-//! frontend (with bounded retry) -> diagnostic gating -> lowering -> linking.
+//! Orchestrates one or more input files through the full compilation
+//! pipeline: frontend (with bounded retry, per file) -> diagnostic gating
+//! -> cross-module linkage checks -> lowering -> linking.
 //!
 //! This is the one piece of the compiler that's identical whether the
-//! frontend is a [`crate::frontend::MockFrontend`] (tests) or a live LLM
-//! (Task 8's `ClaudeFrontend`) -- everything here is generic over
-//! [`Frontend`].
+//! frontend is a [`crate::frontend::MockFrontend`] (tests) or a live LLM --
+//! everything here is generic over [`Frontend`].
 
 use std::path::Path;
 
@@ -12,7 +12,8 @@ use thiserror::Error;
 
 use crate::diag::Diagnostic;
 use crate::frontend::{Frontend, FrontendError};
-use crate::{link, lower};
+use crate::hir::Module;
+use crate::{hir, link, lower};
 
 /// How many times to retry the frontend after it fails to produce any HIR
 /// before giving up with a compile error. `2` means up to 3 total attempts.
@@ -24,8 +25,9 @@ pub enum PipelineError {
     /// The frontend never produced HIR at all, even after retrying.
     #[error("{0}")]
     Frontend(String),
-    /// The frontend produced HIR, but at least one diagnostic was an
-    /// error (e.g. incomprehensible input, or a missing `main`).
+    /// At least one diagnostic (from a frontend, or from cross-module
+    /// linkage checks) was an error -- e.g. incomprehensible input, a
+    /// missing/duplicated `main`, or an unresolved/mismatched import.
     #[error("{0}")]
     Diagnostics(String),
     #[error(transparent)]
@@ -35,51 +37,86 @@ pub enum PipelineError {
 }
 
 /// Compile `source` (attributed to `file` in diagnostics) through
-/// `frontend` -- retrying up to [`MAX_FRONTEND_RETRIES`] times if it fails
-/// to produce HIR -- then lower and link the result to a native executable
-/// at `output_path`. Returns every diagnostic produced, including warnings
-/// on an otherwise-successful compile, so the caller can render them.
+/// `frontend` and link the result to a native executable at `output_path`.
+/// A thin single-file wrapper over [`compile_modules`].
 pub fn compile<F: Frontend>(
     frontend: &F,
     source: &str,
     file: &str,
     output_path: &Path,
 ) -> Result<Vec<Diagnostic>, PipelineError> {
-    let mut last_failure = String::new();
-    let mut frontend_output = None;
+    compile_modules(frontend, &[(file.to_string(), source.to_string())], output_path)
+}
 
-    for _ in 0..=MAX_FRONTEND_RETRIES {
-        match frontend.compile_to_hir(source, file) {
-            Ok(out) => {
-                frontend_output = Some(out);
-                break;
+/// Compile every `(file, source)` pair through `frontend` -- each retried
+/// independently up to [`MAX_FRONTEND_RETRIES`] times if it fails to
+/// produce HIR -- then check cross-module linkage (exactly one `main`
+/// across all modules; every import resolves to exactly one matching
+/// export; see [`hir::validate_linkage`]), then lower and link every
+/// module together into a native executable at `output_path`. Returns
+/// every diagnostic produced, including warnings on an otherwise-successful
+/// compile, so the caller can render them.
+pub fn compile_modules<F: Frontend>(
+    frontend: &F,
+    sources: &[(String, String)],
+    output_path: &Path,
+) -> Result<Vec<Diagnostic>, PipelineError> {
+    let mut modules: Vec<Module> = Vec::with_capacity(sources.len());
+    let mut diagnostics = Vec::new();
+
+    for (file, source) in sources {
+        let mut last_failure = String::new();
+        let mut frontend_output = None;
+
+        for _ in 0..=MAX_FRONTEND_RETRIES {
+            match frontend.compile_to_hir(source, file) {
+                Ok(out) => {
+                    frontend_output = Some(out);
+                    break;
+                }
+                Err(FrontendError::Failed(message)) => last_failure = message,
             }
-            Err(FrontendError::Failed(message)) => last_failure = message,
         }
+
+        let output = frontend_output.ok_or_else(|| {
+            PipelineError::Frontend(format!(
+                "{file}: error: frontend failed after {} attempt(s): {last_failure}",
+                MAX_FRONTEND_RETRIES + 1
+            ))
+        })?;
+
+        diagnostics.extend(output.diagnostics);
+        modules.push(output.hir);
     }
 
-    let mut output = frontend_output.ok_or_else(|| {
-        PipelineError::Frontend(format!(
-            "{file}: error: frontend failed after {} attempt(s): {last_failure}",
-            MAX_FRONTEND_RETRIES + 1
-        ))
-    })?;
-
-    // An executable needs an entry point. This is folded into the normal
-    // diagnostic-gating flow below rather than checked separately, so it
-    // gets the same clear-error, no-binary treatment as any other error
-    // diagnostic. (Revisit for Task 10: library-style modules meant only
-    // to be imported by others won't need `main`.)
-    if !output.hir.functions.iter().any(|f| f.name == "main") {
-        output.diagnostics.push(Diagnostic::error(
-            file,
-            "no `main` function found; an executable needs a `main` entry point",
-        ));
+    // An executable needs exactly one entry point, wherever it lives among
+    // the modules being linked together.
+    let main_modules: Vec<&str> = modules
+        .iter()
+        .filter(|m| m.functions.iter().any(|f| f.name == "main"))
+        .map(|m| m.name.as_str())
+        .collect();
+    match main_modules.len() {
+        1 => {}
+        0 => diagnostics.push(Diagnostic::error(
+            "link",
+            "no `main` function found in any module; an executable needs a `main` entry point",
+        )),
+        _ => diagnostics.push(Diagnostic::error(
+            "link",
+            format!(
+                "`main` is defined in more than one module ({}); an executable needs exactly one",
+                main_modules.join(", ")
+            ),
+        )),
     }
 
-    if output.diagnostics.iter().any(Diagnostic::is_error) {
-        let messages = output
-            .diagnostics
+    if let Err(e) = hir::validate_linkage(&modules) {
+        diagnostics.push(Diagnostic::error("link", e.to_string()));
+    }
+
+    if diagnostics.iter().any(Diagnostic::is_error) {
+        let messages = diagnostics
             .iter()
             .filter(|d| d.is_error())
             .map(ToString::to_string)
@@ -88,9 +125,14 @@ pub fn compile<F: Frontend>(
         return Err(PipelineError::Diagnostics(messages));
     }
 
-    let ir = lower::lower_module(&output.hir)?;
-    link::link_ir(&ir, output_path)?;
-    Ok(output.diagnostics)
+    let irs: Vec<String> = modules
+        .iter()
+        .map(lower::lower_module)
+        .collect::<Result<_, _>>()?;
+    let ir_refs: Vec<&str> = irs.iter().map(String::as_str).collect();
+    link::link_modules(&ir_refs, output_path)?;
+
+    Ok(diagnostics)
 }
 
 #[cfg(test)]
@@ -100,9 +142,32 @@ mod tests {
     use crate::hir;
 
     fn hello_world_module() -> crate::hir::Module {
-        let json = std::fs::read_to_string("tests/fixtures/hello_world.json")
-            .expect("fixture should exist");
+        fixture_module("hello_world.json")
+    }
+
+    fn fixture_module(name: &str) -> crate::hir::Module {
+        let json =
+            std::fs::read_to_string(format!("tests/fixtures/{name}")).expect("fixture should exist");
         hir::parse_module(&json).expect("fixture should validate")
+    }
+
+    /// A frontend that returns one of two canned modules depending on which
+    /// file it's asked to compile -- lets a MockFrontend-style test drive
+    /// `compile_modules` across more than one input.
+    struct TwoModuleFrontend {
+        app: crate::hir::Module,
+        helper: crate::hir::Module,
+    }
+
+    impl Frontend for TwoModuleFrontend {
+        fn compile_to_hir(
+            &self,
+            _source: &str,
+            file: &str,
+        ) -> Result<crate::frontend::FrontendOutput, FrontendError> {
+            let hir = if file.contains("helper") { self.helper.clone() } else { self.app.clone() };
+            Ok(crate::frontend::FrontendOutput { hir, diagnostics: Vec::new() })
+        }
     }
 
     fn temp_output(name: &str) -> std::path::PathBuf {
@@ -223,6 +288,56 @@ mod tests {
                 assert!(message.contains("main"), "message: {message}");
             }
             other => panic!("expected a Diagnostics error for missing main, got: {other:?}"),
+        }
+        assert!(!output.exists());
+    }
+
+    #[test]
+    fn compile_modules_links_two_files_via_import_export() {
+        if !clang_available() {
+            eprintln!("skipping: clang not found on PATH");
+            return;
+        }
+        let frontend = TwoModuleFrontend {
+            app: fixture_module("multi_module_app.json"),
+            helper: fixture_module("multi_module_helper.json"),
+        };
+        let output = temp_output("two-module-link");
+
+        let result = compile_modules(
+            &frontend,
+            &[
+                ("app.txt".to_string(), "irrelevant".to_string()),
+                ("helper.txt".to_string(), "irrelevant".to_string()),
+            ],
+            &output,
+        );
+        let cleanup = std::fs::remove_file(&output);
+
+        assert!(result.is_ok(), "two matching modules should link: {result:?}");
+        assert!(cleanup.is_ok(), "a binary should have been produced at {output:?}");
+    }
+
+    #[test]
+    fn compile_modules_reports_unresolved_cross_module_import() {
+        // Only app.txt this time -- nothing exports `add_one`.
+        let frontend = TwoModuleFrontend {
+            app: fixture_module("multi_module_app.json"),
+            helper: fixture_module("multi_module_app.json"), // unused; file won't match "helper"
+        };
+        let output = temp_output("unresolved-import");
+
+        let result = compile_modules(
+            &frontend,
+            &[("app.txt".to_string(), "irrelevant".to_string())],
+            &output,
+        );
+
+        match result {
+            Err(PipelineError::Diagnostics(message)) => {
+                assert!(message.contains("add_one"), "message: {message}");
+            }
+            other => panic!("expected a Diagnostics error for the unresolved import, got: {other:?}"),
         }
         assert!(!output.exists());
     }

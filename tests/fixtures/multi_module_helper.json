@@ -1,0 +1,24 @@
+{
+  "name": "helper",
+  "exports": ["add_one"],
+  "imports": [],
+  "functions": [
+    {
+      "name": "add_one",
+      "params": [{ "name": "n", "ty": "i64" }],
+      "ret_ty": "i64",
+      "body": [
+        {
+          "kind": "return",
+          "value": {
+            "kind": "binary",
+            "op": "add",
+            "lhs": { "kind": "var", "name": "n", "ty": "i64" },
+            "rhs": { "kind": "int_lit", "value": 1, "ty": "i64" },
+            "ty": "i64"
+          }
+        }
+      ]
+    }
+  ]
+}

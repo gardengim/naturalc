@@ -7,7 +7,6 @@
       "name": "main",
       "params": [],
       "ret_ty": "i64",
-      "exported": true,
       "body": [
         {
           "kind": "expr",

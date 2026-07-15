@@ -7,7 +7,6 @@
       "name": "main",
       "params": [],
       "ret_ty": "i64",
-      "exported": true,
       "body": [
         { "kind": "let", "name": "i", "ty": "i64", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } },
         {

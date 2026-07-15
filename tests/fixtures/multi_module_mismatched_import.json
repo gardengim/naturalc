@@ -1,0 +1,15 @@
+{
+  "name": "app_bad",
+  "exports": [],
+  "imports": [{ "name": "add_one", "params": ["f64"], "ret_ty": "i64" }],
+  "functions": [
+    {
+      "name": "main",
+      "params": [],
+      "ret_ty": "i64",
+      "body": [
+        { "kind": "return", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } }
+      ]
+    }
+  ]
+}

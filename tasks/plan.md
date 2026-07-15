@@ -331,16 +331,25 @@ exactly one exporter (duplicate/missing → compile error). Lowering emits
 single `clang` invocation links all. Front end told each file's role via
 prompt context (module name); linkage is never LLM-resolved (SPEC boundary).
 
+*Implementation note:* removed the unused `Function.exported: bool` field
+(dead since Task 2 -- nothing ever read it) in favor of `Module.exports:
+Vec<String>` as the single source of truth for a function's external
+visibility. A function not named in `exports` (and not `main`, which is
+always externally linked regardless) now lowers with `internal` linkage, so
+a same-named private helper in two different modules can never collide at
+link time.
+
 **Acceptance criteria:**
-- [ ] Two-fixture-module program (main calls helper from other module) compiles and runs correctly
-- [ ] Missing import → compile error naming symbol + module; duplicate export → compile error
-- [ ] Live two-file example (`examples/multi/`) works end-to-end (manual)
+- [x] Two-fixture-module program (main calls helper from other module) compiles and runs correctly
+- [x] Missing import → compile error naming symbol + module; duplicate export → compile error
+- [ ] Live two-file example (`examples/multi/`) works end-to-end (manual) -- **blocked on Task 9** (needs a working LLM front end + a configured provider key; done autonomously, this task's deterministic 2/3 of the work went ahead of Task 9 since none of it needs a live key -- the CLI's dev path already accepts N `.json` files and links them, proven via `cli_accepts_two_json_input_files_and_links_them_together`)
 
 **Verification:**
-- [ ] `cargo test link_modules` passes offline
+- [x] Deterministic linkage: `cargo test` passes offline (fixture-driven: `hir::validate_linkage`, `pipeline::compile_modules`, and a real two-module clang link+run)
+- [ ] Live two-file example -- deferred to whenever Task 9 unblocks
 
-**Dependencies:** Task 9 (prompt), Task 6 (functions)
-**Files likely touched:** `src/hir.rs`, `src/link.rs`, `src/lower.rs`, `src/main.rs`, fixtures
+**Dependencies:** Task 6 (functions) -- NOT actually blocked on Task 9 except for the one live-example bullet above; see note
+**Files likely touched:** `src/hir.rs`, `src/link.rs`, `src/lower.rs`, `src/main.rs`, `src/pipeline.rs`, fixtures
 **Estimated scope:** M
 
 ---
