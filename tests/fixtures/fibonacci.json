@@ -1,0 +1,89 @@
+{
+  "name": "main",
+  "exports": [],
+  "imports": [],
+  "functions": [
+    {
+      "name": "fib",
+      "params": [{ "name": "n", "ty": "i64" }],
+      "ret_ty": "i64",
+      "body": [
+        {
+          "kind": "if",
+          "cond": {
+            "kind": "binary",
+            "op": "lt",
+            "lhs": { "kind": "var", "name": "n", "ty": "i64" },
+            "rhs": { "kind": "int_lit", "value": 2, "ty": "i64" },
+            "ty": "bool"
+          },
+          "then": [
+            { "kind": "return", "value": { "kind": "var", "name": "n", "ty": "i64" } }
+          ],
+          "else": []
+        },
+        {
+          "kind": "return",
+          "value": {
+            "kind": "binary",
+            "op": "add",
+            "lhs": {
+              "kind": "call",
+              "callee": "fib",
+              "args": [
+                {
+                  "kind": "binary",
+                  "op": "sub",
+                  "lhs": { "kind": "var", "name": "n", "ty": "i64" },
+                  "rhs": { "kind": "int_lit", "value": 1, "ty": "i64" },
+                  "ty": "i64"
+                }
+              ],
+              "ty": "i64"
+            },
+            "rhs": {
+              "kind": "call",
+              "callee": "fib",
+              "args": [
+                {
+                  "kind": "binary",
+                  "op": "sub",
+                  "lhs": { "kind": "var", "name": "n", "ty": "i64" },
+                  "rhs": { "kind": "int_lit", "value": 2, "ty": "i64" },
+                  "ty": "i64"
+                }
+              ],
+              "ty": "i64"
+            },
+            "ty": "i64"
+          }
+        }
+      ]
+    },
+    {
+      "name": "main",
+      "params": [],
+      "ret_ty": "i64",
+      "exported": true,
+      "body": [
+        {
+          "kind": "expr",
+          "expr": {
+            "kind": "call",
+            "callee": "print",
+            "args": [
+              {
+                "kind": "call",
+                "callee": "fib",
+                "args": [{ "kind": "int_lit", "value": 10, "ty": "i64" }],
+                "ty": "i64"
+              }
+            ],
+            "ty": "unit"
+          }
+        },
+        { "kind": "return", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } }
+      ]
+    }
+  ]
+}

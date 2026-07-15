@@ -1,0 +1,39 @@
+{
+  "name": "main",
+  "exports": [],
+  "imports": [],
+  "functions": [
+    {
+      "name": "fib",
+      "params": [{ "name": "n", "ty": "i64" }],
+      "ret_ty": "i64",
+      "body": [
+        { "kind": "return", "value": { "kind": "var", "name": "n", "ty": "i64" } }
+      ]
+    },
+    {
+      "name": "main",
+      "params": [],
+      "ret_ty": "i64",
+      "body": [
+        {
+          "kind": "expr",
+          "expr": {
+            "kind": "call",
+            "callee": "print",
+            "args": [
+              {
+                "kind": "call",
+                "callee": "fib",
+                "args": [{ "kind": "float_lit", "value": 1.0, "ty": "f64" }],
+                "ty": "i64"
+              }
+            ],
+            "ty": "unit"
+          }
+        },
+        { "kind": "return", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } }
+      ]
+    }
+  ]
+}

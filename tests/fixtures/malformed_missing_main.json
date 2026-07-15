@@ -1,0 +1,15 @@
+{
+  "name": "helper_only",
+  "exports": [],
+  "imports": [],
+  "functions": [
+    {
+      "name": "helper",
+      "params": [],
+      "ret_ty": "i64",
+      "body": [
+        { "kind": "return", "value": { "kind": "int_lit", "value": 42, "ty": "i64" } }
+      ]
+    }
+  ]
+}

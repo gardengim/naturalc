@@ -97,3 +97,52 @@ fn return_inside_if_inside_while_produces_valid_ir_and_exits_correctly() {
     assert_eq!(stdout, "012");
     assert_eq!(code, 3);
 }
+
+#[test]
+fn kitchen_sink_fixture_using_every_v1_node_kind_compiles_and_runs_correctly() {
+    // Checkpoint B: a single fixture exercising every v1 HIR node kind
+    // (all Expr and Stmt variants) end to end. See the fixture file for the
+    // hand-traced expected total (13) and float value (1.5).
+    let Some((stdout, code)) = compile_and_run("kitchen_sink.json") else {
+        return;
+    };
+    assert_eq!(stdout, "13\n1.500000\n");
+    assert_eq!(code, 13);
+}
+
+#[test]
+fn fibonacci_fixture_computes_correctly_via_recursion() {
+    let Some((stdout, code)) = compile_and_run("fibonacci.json") else {
+        return;
+    };
+    assert_eq!(stdout, "55");
+    assert_eq!(code, 0);
+}
+
+#[test]
+fn missing_main_produces_a_clear_compile_error_not_clang_gibberish() {
+    let output_path = std::env::temp_dir().join(format!(
+        "naturalc-missing-main-{}",
+        std::process::id()
+    ));
+
+    let run = Command::new(env!("CARGO_BIN_EXE_naturalc"))
+        .arg("tests/fixtures/malformed_missing_main.json")
+        .arg("-o")
+        .arg(&output_path)
+        .output()
+        .expect("naturalc binary should run");
+
+    let _ = std::fs::remove_file(&output_path);
+
+    assert!(!run.status.success());
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(
+        stderr.contains("main"),
+        "stderr should mention the missing `main` function: {stderr}"
+    );
+    assert!(
+        !stderr.to_lowercase().contains("undefined symbol"),
+        "should surface our own message, not a raw clang/linker error: {stderr}"
+    );
+}

@@ -117,6 +117,38 @@ fn return_in_nested_while_fixture_parses_and_validates() {
 }
 
 #[test]
+fn fibonacci_fixture_parses_and_validates() {
+    let json = fixture("fibonacci.json");
+    hir::parse_module(&json).expect("fibonacci fixture should parse and validate");
+}
+
+#[test]
+fn call_with_wrong_argument_type_is_rejected_naming_the_function() {
+    let json = fixture("malformed_call_wrong_arg_type.json");
+    let err = hir::parse_module(&json).expect_err("f64 argument to an i64 param should fail");
+
+    assert!(matches!(err, HirError::Semantic(_)));
+    let message = err.to_string();
+    assert!(message.contains("fib"), "error should name the function: {message}");
+    assert!(message.contains("argument"));
+}
+
+#[test]
+fn module_without_main_still_validates_semantically() {
+    // hir::validate has no opinion on whether a module is meant to produce
+    // an executable -- "main required" is enforced by the CLI's dev path
+    // (main.rs), not here, so library-style modules can validate cleanly.
+    let json = fixture("malformed_missing_main.json");
+    hir::parse_module(&json).expect("a module with no `main` should still validate");
+}
+
+#[test]
+fn kitchen_sink_fixture_using_every_v1_node_kind_parses_and_validates() {
+    let json = fixture("kitchen_sink.json");
+    hir::parse_module(&json).expect("kitchen_sink fixture should parse and validate");
+}
+
+#[test]
 fn all_four_malformed_fixtures_produce_distinct_error_messages() {
     let names = [
         "malformed_unknown_field.json",

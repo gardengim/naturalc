@@ -189,15 +189,15 @@ pub fn parse_module(json: &str) -> Result<Module, HirError> {
 /// type matches what the operator actually produces; and every literal's
 /// declared type matches its own kind.
 pub fn validate(module: &Module) -> Result<(), HirError> {
-    let local_arity: HashMap<&str, usize> = module
+    let local_sigs: HashMap<&str, (Vec<Ty>, Ty)> = module
         .functions
         .iter()
-        .map(|f| (f.name.as_str(), f.params.len()))
+        .map(|f| (f.name.as_str(), (f.params.iter().map(|p| p.ty).collect(), f.ret_ty)))
         .collect();
-    let import_arity: HashMap<&str, usize> = module
+    let import_sigs: HashMap<&str, (Vec<Ty>, Ty)> = module
         .imports
         .iter()
-        .map(|i| (i.name.as_str(), i.params.len()))
+        .map(|i| (i.name.as_str(), (i.params.clone(), i.ret_ty)))
         .collect();
 
     for function in &module.functions {
@@ -207,7 +207,7 @@ pub fn validate(module: &Module) -> Result<(), HirError> {
             .map(|p| (p.name.as_str(), p.ty))
             .collect();
         for stmt in &function.body {
-            validate_stmt(stmt, &mut scope, &local_arity, &import_arity, &function.name)?;
+            validate_stmt(stmt, &mut scope, &local_sigs, &import_sigs, &function.name)?;
         }
     }
     Ok(())
@@ -216,18 +216,23 @@ pub fn validate(module: &Module) -> Result<(), HirError> {
 fn validate_stmt<'a>(
     stmt: &'a Stmt,
     scope: &mut HashMap<&'a str, Ty>,
-    local_arity: &HashMap<&str, usize>,
-    import_arity: &HashMap<&str, usize>,
+    local_sigs: &HashMap<&str, (Vec<Ty>, Ty)>,
+    import_sigs: &HashMap<&str, (Vec<Ty>, Ty)>,
     in_function: &str,
 ) -> Result<(), HirError> {
     match stmt {
-        Stmt::Expr { expr } => validate_expr(expr, scope, local_arity, import_arity, in_function),
+        Stmt::Expr { expr } => validate_expr(expr, scope, local_sigs, import_sigs, in_function),
         Stmt::Return { value: Some(expr) } => {
-            validate_expr(expr, scope, local_arity, import_arity, in_function)
+            validate_expr(expr, scope, local_sigs, import_sigs, in_function)
         }
         Stmt::Return { value: None } => Ok(()),
         Stmt::Let { name, ty, value } => {
-            validate_expr(value, scope, local_arity, import_arity, in_function)?;
+            validate_expr(value, scope, local_sigs, import_sigs, in_function)?;
+            if *ty == Ty::Unit {
+                return Err(HirError::Semantic(format!(
+                    "in function `{in_function}`: let `{name}` cannot have type unit"
+                )));
+            }
             if value.ty() != *ty {
                 return Err(HirError::Semantic(format!(
                     "in function `{in_function}`: let `{name}` declared as {:?} but initializer has type {:?}",
@@ -239,7 +244,7 @@ fn validate_stmt<'a>(
             Ok(())
         }
         Stmt::Assign { name, value } => {
-            validate_expr(value, scope, local_arity, import_arity, in_function)?;
+            validate_expr(value, scope, local_sigs, import_sigs, in_function)?;
             let declared_ty = scope.get(name.as_str()).copied().ok_or_else(|| {
                 HirError::Semantic(format!(
                     "in function `{in_function}`: assignment to undeclared variable `{name}`"
@@ -255,7 +260,7 @@ fn validate_stmt<'a>(
             Ok(())
         }
         Stmt::If { cond, then, else_branch } => {
-            validate_expr(cond, scope, local_arity, import_arity, in_function)?;
+            validate_expr(cond, scope, local_sigs, import_sigs, in_function)?;
             if cond.ty() != Ty::Bool {
                 return Err(HirError::Semantic(format!(
                     "in function `{in_function}`: if condition must be bool, got {:?}",
@@ -266,16 +271,16 @@ fn validate_stmt<'a>(
             // must not leak into `else` or past the `if`.
             let mut then_scope = scope.clone();
             for stmt in then {
-                validate_stmt(stmt, &mut then_scope, local_arity, import_arity, in_function)?;
+                validate_stmt(stmt, &mut then_scope, local_sigs, import_sigs, in_function)?;
             }
             let mut else_scope = scope.clone();
             for stmt in else_branch {
-                validate_stmt(stmt, &mut else_scope, local_arity, import_arity, in_function)?;
+                validate_stmt(stmt, &mut else_scope, local_sigs, import_sigs, in_function)?;
             }
             Ok(())
         }
         Stmt::While { cond, body } => {
-            validate_expr(cond, scope, local_arity, import_arity, in_function)?;
+            validate_expr(cond, scope, local_sigs, import_sigs, in_function)?;
             if cond.ty() != Ty::Bool {
                 return Err(HirError::Semantic(format!(
                     "in function `{in_function}`: while condition must be bool, got {:?}",
@@ -285,7 +290,7 @@ fn validate_stmt<'a>(
             // A `let` inside the loop body must not leak past the loop.
             let mut body_scope = scope.clone();
             for stmt in body {
-                validate_stmt(stmt, &mut body_scope, local_arity, import_arity, in_function)?;
+                validate_stmt(stmt, &mut body_scope, local_sigs, import_sigs, in_function)?;
             }
             Ok(())
         }
@@ -295,8 +300,8 @@ fn validate_stmt<'a>(
 fn validate_expr(
     expr: &Expr,
     scope: &HashMap<&str, Ty>,
-    local_arity: &HashMap<&str, usize>,
-    import_arity: &HashMap<&str, usize>,
+    local_sigs: &HashMap<&str, (Vec<Ty>, Ty)>,
+    import_sigs: &HashMap<&str, (Vec<Ty>, Ty)>,
     in_function: &str,
 ) -> Result<(), HirError> {
     match expr {
@@ -327,41 +332,62 @@ fn validate_expr(
         },
         Expr::Call { callee, args, ty } => {
             for arg in args {
-                validate_expr(arg, scope, local_arity, import_arity, in_function)?;
+                validate_expr(arg, scope, local_sigs, import_sigs, in_function)?;
             }
-            let arity = if callee == PRINT_INTRINSIC {
-                Some(1)
-            } else {
-                local_arity
-                    .get(callee.as_str())
-                    .or_else(|| import_arity.get(callee.as_str()))
-                    .copied()
-            };
-            match arity {
-                None => Err(HirError::Semantic(format!(
-                    "in function `{in_function}`: call to unresolved function `{callee}`"
-                ))),
-                Some(expected) if expected != args.len() => Err(HirError::Semantic(format!(
-                    "in function `{in_function}`: `{callee}` expects {expected} argument(s), got {}",
+
+            if callee == PRINT_INTRINSIC {
+                if args.len() != 1 {
+                    return Err(HirError::Semantic(format!(
+                        "in function `{in_function}`: `print` expects 1 argument(s), got {}",
+                        args.len()
+                    )));
+                }
+                if !matches!(args[0].ty(), Ty::Str | Ty::I64 | Ty::F64) {
+                    return Err(HirError::Semantic(format!(
+                        "in function `{in_function}`: print does not support arguments of type {:?}",
+                        args[0].ty()
+                    )));
+                }
+                return Ok(());
+            }
+
+            let (param_tys, ret_ty) = local_sigs
+                .get(callee.as_str())
+                .or_else(|| import_sigs.get(callee.as_str()))
+                .ok_or_else(|| {
+                    HirError::Semantic(format!(
+                        "in function `{in_function}`: call to unresolved function `{callee}`"
+                    ))
+                })?;
+
+            if param_tys.len() != args.len() {
+                return Err(HirError::Semantic(format!(
+                    "in function `{in_function}`: `{callee}` expects {} argument(s), got {}",
+                    param_tys.len(),
                     args.len()
-                ))),
-                Some(_) => {
-                    if callee == PRINT_INTRINSIC
-                        && !matches!(args[0].ty(), Ty::Str | Ty::I64 | Ty::F64)
-                    {
-                        return Err(HirError::Semantic(format!(
-                            "in function `{in_function}`: print does not support arguments of type {:?}",
-                            args[0].ty()
-                        )));
-                    }
-                    let _ = ty;
-                    Ok(())
+                )));
+            }
+            for (i, (arg, expected_ty)) in args.iter().zip(param_tys).enumerate() {
+                if arg.ty() != *expected_ty {
+                    return Err(HirError::Semantic(format!(
+                        "in function `{in_function}`: `{callee}` argument {} has type {:?}, expected {:?}",
+                        i + 1,
+                        arg.ty(),
+                        expected_ty
+                    )));
                 }
             }
+            if *ty != *ret_ty {
+                return Err(HirError::Semantic(format!(
+                    "in function `{in_function}`: call to `{callee}` declared as returning {:?} but `{callee}` returns {:?}",
+                    ty, ret_ty
+                )));
+            }
+            Ok(())
         }
         Expr::Binary { op, lhs, rhs, ty } => {
-            validate_expr(lhs, scope, local_arity, import_arity, in_function)?;
-            validate_expr(rhs, scope, local_arity, import_arity, in_function)?;
+            validate_expr(lhs, scope, local_sigs, import_sigs, in_function)?;
+            validate_expr(rhs, scope, local_sigs, import_sigs, in_function)?;
 
             let (lhs_ty, rhs_ty) = (lhs.ty(), rhs.ty());
             if lhs_ty != rhs_ty {

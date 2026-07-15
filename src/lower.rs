@@ -1,12 +1,16 @@
 //! HIR to LLVM IR (text) lowering.
 //!
-//! Supports what the current HIR can express: zero-parameter functions
-//! whose bodies are straight-line sequences of `print(...)` calls, `let`
-//! declarations, assignments, and a terminating return. Arithmetic,
-//! comparison, and logical binary operators are lowered for `i64`/`f64`/
-//! `bool` operands. Control flow, user-defined function calls, and function
-//! parameters are added in later tasks and rejected here with
-//! [`LowerError::Unsupported`] rather than silently mis-lowered.
+//! Supports what the current HIR can express: functions with typed
+//! parameters whose bodies are sequences of `print(...)` calls, `let`
+//! declarations, assignments, control flow (`if`/`else`, `while`), and
+//! calls to other functions in the same module (including recursive
+//! calls). Arithmetic, comparison, and logical binary operators are
+//! lowered for `i64`/`f64`/`bool` operands. Calling a function that
+//! returns `unit` as a sub-expression is rejected with
+//! [`LowerError::Unsupported`] rather than silently mis-lowered (there is
+//! no legal way to hold a `void` value in LLVM IR, and `hir::validate`
+//! already rejects the one place such a value could otherwise land: a
+//! `let`/`assign` of type `unit`).
 
 use std::collections::HashMap;
 
@@ -23,7 +27,14 @@ pub enum LowerError {
 
 /// Lower a validated HIR [`Module`] to LLVM IR text (a `.ll` file body).
 pub fn lower_module(module: &Module) -> Result<String, LowerError> {
-    let mut ctx = LowerCtx::default();
+    let mut ctx = LowerCtx {
+        string_constants: Vec::new(),
+        function_sigs: module
+            .functions
+            .iter()
+            .map(|f| (f.name.clone(), (f.params.iter().map(|p| p.ty).collect(), f.ret_ty)))
+            .collect(),
+    };
     let mut function_bodies = String::new();
 
     for function in &module.functions {
@@ -55,11 +66,15 @@ pub fn lower_module(module: &Module) -> Result<String, LowerError> {
     Ok(out)
 }
 
-#[derive(Default)]
 struct LowerCtx {
     /// (global name, escaped byte content, byte length including the null
     /// terminator) for every string literal encountered, in encounter order.
     string_constants: Vec<(String, String, usize)>,
+    /// (param types, return type) for every function in the module, built
+    /// once up front so a function's own body (including recursive calls
+    /// to itself) can resolve any callee without a separate forward-decl
+    /// pass.
+    function_sigs: HashMap<String, (Vec<Ty>, Ty)>,
 }
 
 impl LowerCtx {
@@ -77,18 +92,28 @@ impl LowerCtx {
 type Locals = HashMap<String, (String, Ty)>;
 
 fn lower_function(function: &Function, ctx: &mut LowerCtx) -> Result<String, LowerError> {
-    if !function.params.is_empty() {
-        return Err(LowerError::Unsupported(format!(
-            "function `{}` has parameters; not yet supported",
-            function.name
-        )));
-    }
-
     let is_entry = function.name == "main";
+    if is_entry && !function.params.is_empty() {
+        return Err(LowerError::Unsupported(
+            "`main` may not take parameters".to_string(),
+        ));
+    }
 
     let mut instructions = Vec::new();
     let mut reg = 0usize;
     let mut locals: Locals = HashMap::new();
+
+    // Materialize each parameter into a stack slot so it behaves exactly
+    // like a `let`-bound local for the rest of lowering (one uniform
+    // alloca/load/store model, no separate "is this a param" branching).
+    for param in &function.params {
+        let llvm_ty = map_ty(param.ty);
+        let arg_name = format!("%arg.{}", param.name);
+        let ptr_reg = next_reg(&mut reg);
+        instructions.push(format!("  {ptr_reg} = alloca {llvm_ty}"));
+        instructions.push(format!("  store {llvm_ty} {arg_name}, ptr {ptr_reg}"));
+        locals.insert(param.name.clone(), (ptr_reg, param.ty));
+    }
 
     let terminated = lower_stmts(
         &function.body,
@@ -113,8 +138,15 @@ fn lower_function(function: &Function, ctx: &mut LowerCtx) -> Result<String, Low
         }
     }
 
+    let param_list = function
+        .params
+        .iter()
+        .map(|p| format!("{} %arg.{}", map_ty(p.ty), p.name))
+        .collect::<Vec<_>>()
+        .join(", ");
+
     Ok(format!(
-        "define {} @{}() {{\nentry:\n{}\n}}\n",
+        "define {} @{}({param_list}) {{\nentry:\n{}\n}}\n",
         if is_entry { "i32" } else { map_ty(function.ret_ty) },
         function.name,
         instructions.join("\n")
@@ -148,11 +180,11 @@ fn lower_stmts(
                 lower_print_call(expr, ctx, instructions, reg, locals)?;
             }
             Stmt::Return { value } => {
-                instructions.push(lower_return(value, is_entry, ret_ty, reg, locals)?);
+                instructions.push(lower_return(value, is_entry, ret_ty, ctx, reg, locals)?);
                 return Ok(true);
             }
             Stmt::Let { name, ty, value } => {
-                let operand = lower_expr(value, instructions, reg, locals)?;
+                let operand = lower_expr(value, ctx, instructions, reg, locals)?;
                 let llvm_ty = map_ty(*ty);
                 let ptr_reg = next_reg(reg);
                 instructions.push(format!("  {ptr_reg} = alloca {llvm_ty}"));
@@ -160,7 +192,7 @@ fn lower_stmts(
                 locals.insert(name.clone(), (ptr_reg, *ty));
             }
             Stmt::Assign { name, value } => {
-                let operand = lower_expr(value, instructions, reg, locals)?;
+                let operand = lower_expr(value, ctx, instructions, reg, locals)?;
                 let (ptr_reg, ty) = locals.get(name).cloned().ok_or_else(|| {
                     LowerError::Unsupported(format!(
                         "assignment to unknown variable `{name}` during lowering"
@@ -200,7 +232,7 @@ fn lower_if(
     is_entry: bool,
     ret_ty: Ty,
 ) -> Result<bool, LowerError> {
-    let cond_operand = lower_expr(cond, instructions, reg, locals)?;
+    let cond_operand = lower_expr(cond, ctx, instructions, reg, locals)?;
 
     let id = next_id(reg);
     let then_label = format!("if.then.{id}");
@@ -251,7 +283,7 @@ fn lower_while(
 
     instructions.push(format!("  br label %{cond_label}"));
     instructions.push(format!("{cond_label}:"));
-    let cond_operand = lower_expr(cond, instructions, reg, locals)?;
+    let cond_operand = lower_expr(cond, ctx, instructions, reg, locals)?;
     instructions.push(format!(
         "  br i1 {cond_operand}, label %{body_label}, label %{end_label}"
     ));
@@ -295,13 +327,13 @@ fn lower_print_call(
                     ));
                 }
                 Ty::I64 => {
-                    let operand = lower_expr(arg, instructions, reg, locals)?;
+                    let operand = lower_expr(arg, ctx, instructions, reg, locals)?;
                     instructions.push(format!(
                         "  call i32 (ptr, ...) @printf(ptr @.fmt.i64, i64 {operand})"
                     ));
                 }
                 Ty::F64 => {
-                    let operand = lower_expr(arg, instructions, reg, locals)?;
+                    let operand = lower_expr(arg, ctx, instructions, reg, locals)?;
                     instructions.push(format!(
                         "  call i32 (ptr, ...) @printf(ptr @.fmt.f64, double {operand})"
                     ));
@@ -324,6 +356,7 @@ fn lower_return(
     value: &Option<Expr>,
     is_entry: bool,
     ret_ty: Ty,
+    ctx: &mut LowerCtx,
     reg: &mut usize,
     locals: &Locals,
 ) -> Result<String, LowerError> {
@@ -336,7 +369,7 @@ fn lower_return(
                 ));
             }
             let mut instructions = Vec::new();
-            let operand = lower_expr(expr, &mut instructions, reg, locals)?;
+            let operand = lower_expr(expr, ctx, &mut instructions, reg, locals)?;
             let final_operand = if is_entry {
                 let truncated = next_reg(reg);
                 instructions.push(format!("  {truncated} = trunc i64 {operand} to i32"));
@@ -353,6 +386,7 @@ fn lower_return(
 
 fn lower_expr(
     expr: &Expr,
+    ctx: &mut LowerCtx,
     instructions: &mut Vec<String>,
     reg: &mut usize,
     locals: &Locals,
@@ -374,16 +408,38 @@ fn lower_expr(
             Ok(dest)
         }
         Expr::Binary { op, lhs, rhs, .. } => {
-            let l = lower_expr(lhs, instructions, reg, locals)?;
-            let r = lower_expr(rhs, instructions, reg, locals)?;
+            let l = lower_expr(lhs, ctx, instructions, reg, locals)?;
+            let r = lower_expr(rhs, ctx, instructions, reg, locals)?;
             let instr = binary_instruction(*op, lhs.ty(), &l, &r)?;
             let dest = next_reg(reg);
             instructions.push(format!("  {dest} = {instr}"));
             Ok(dest)
         }
-        Expr::Call { .. } => Err(LowerError::Unsupported(
-            "function calls are only supported as top-level print statements".to_string(),
-        )),
+        Expr::Call { callee, args, .. } => {
+            if callee == PRINT_INTRINSIC {
+                return Err(LowerError::Unsupported(
+                    "print() may only appear as a top-level statement".to_string(),
+                ));
+            }
+            let (param_tys, ret_ty) = ctx.function_sigs.get(callee).cloned().ok_or_else(|| {
+                LowerError::Unsupported(format!("call to unknown function `{callee}` during lowering"))
+            })?;
+            if ret_ty == Ty::Unit {
+                return Err(LowerError::Unsupported(format!(
+                    "calling `{callee}`, which returns unit, as a sub-expression is not yet supported"
+                )));
+            }
+            let mut arg_operands = Vec::with_capacity(args.len());
+            for (arg, param_ty) in args.iter().zip(&param_tys) {
+                let operand = lower_expr(arg, ctx, instructions, reg, locals)?;
+                arg_operands.push(format!("{} {operand}", map_ty(*param_ty)));
+            }
+            let llvm_ret_ty = map_ty(ret_ty);
+            let joined_args = arg_operands.join(", ");
+            let dest = next_reg(reg);
+            instructions.push(format!("  {dest} = call {llvm_ret_ty} @{callee}({joined_args})"));
+            Ok(dest)
+        }
     }
 }
 

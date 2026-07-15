@@ -46,6 +46,14 @@ fn run_hir_backend(input: &Path, output: &Path) {
         }
     };
 
+    if !module.functions.iter().any(|f| f.name == "main") {
+        eprintln!(
+            "naturalc: no `main` function found in `{}`; an executable needs a `main` entry point",
+            input.display()
+        );
+        std::process::exit(1);
+    }
+
     let ir = match lower::lower_module(&module) {
         Ok(ir) => ir,
         Err(e) => {
