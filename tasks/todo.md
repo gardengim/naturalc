@@ -4,8 +4,8 @@ Details, acceptance criteria, and verification per task: `tasks/plan.md`.
 
 ## Phase 1: Walking skeleton
 - [x] Task 1: Project scaffold + CLI argument surface (M)
-- [ ] Task 2: HIR v0 + fixture deserialization (M)
-- [ ] Task 3: Lower "hello world" HIR to `.ll` and link a running binary (M)
+- [x] Task 2: HIR v0 + fixture deserialization (M)
+- [x] Task 3: Lower "hello world" HIR to `.ll` and link a running binary (M)
 - [ ] **Checkpoint A:** tests/clippy green offline; fixture HIR → running binary; human review
 
 ## Phase 2: Language features (fixture-driven vertical slices)
