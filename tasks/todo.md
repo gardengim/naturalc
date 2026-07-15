@@ -17,6 +17,7 @@ Details, acceptance criteria, and verification per task: `tasks/plan.md`.
 ## Phase 3: Front end
 - [x] Task 7: Frontend trait, diagnostics model, validation + retry loop (M)
 - [x] Task 8: Claude API client — `ClaudeFrontend` (M)
+- [ ] Task 8.5: Multi-provider frontend support — OpenAI, Gemini, `--provider` (M)
 - [ ] Task 9: Prompt design + `--emit=hir` + first live end-to-end run (M)
 - [ ] **Checkpoint C:** live `examples/main.txt` → binary; gibberish → error/exit≠0; `cargo test` still offline-green
 

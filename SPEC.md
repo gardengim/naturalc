@@ -19,10 +19,28 @@ HIR via LLVM into a native executable.
 
 - **Language:** Rust, edition 2024
 - **CLI:** `clap` 4 (derive)
-- **LLM:** Anthropic Claude API, model `claude-opus-4-8`, called over raw HTTP
-  (`reqwest` + `tokio` or blocking client) against `POST /v1/messages` with
-  headers `x-api-key: $ANTHROPIC_API_KEY`, `anthropic-version: 2023-06-01`.
-  No official Rust SDK exists; do not use OpenAI-compatible shims.
+- **LLM: multi-provider.** One `Frontend` trait (unchanged), three concrete
+  implementations, all raw HTTP via `reqwest` (blocking client) — no vendor
+  SDKs:
+  - **Claude** (`ClaudeFrontend`): `claude-opus-4-8` against
+    `POST https://api.anthropic.com/v1/messages`, headers
+    `x-api-key: $ANTHROPIC_API_KEY`, `anthropic-version: 2023-06-01`.
+  - **OpenAI, and any OpenAI-compatible proxy** (`OpenAIFrontend`): against
+    `POST {OPENAI_BASE_URL:-https://api.openai.com/v1}/chat/completions`
+    with `Authorization: Bearer $OPENAI_API_KEY`, JSON mode
+    (`response_format: {"type": "json_object"}`) so the model's output is
+    directly the HIR JSON. `OPENAI_BASE_URL` is what makes this the same
+    client for compatible proxies (local servers, gateways, etc.) — no
+    separate provider needed for that case.
+  - **Google Gemini** (`GeminiFrontend`): against
+    `POST https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key=$GEMINI_API_KEY`.
+  - Model name per provider is a constant with an env var override
+    (`OPENAI_MODEL`, `GEMINI_MODEL`) rather than hard-coded only, since
+    provider model lineups move faster than this file does.
+  - **Selection:** `--provider <claude|openai|gemini>` CLI flag; if omitted,
+    auto-detect from whichever of `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` /
+    `GEMINI_API_KEY` is set. Zero or more-than-one set without an explicit
+    `--provider` is a usage error naming the ambiguity.
 - **Serialization:** `serde` / `serde_json` for the HIR
 - **Back end:** LLVM — either programmatic IR construction (`inkwell`) or
   emitting `.ll` text and invoking `clang`/`llc` (open decision, see below).
@@ -32,8 +50,10 @@ HIR via LLVM into a native executable.
 
 ```
 input file ──▶ LLM front end ──▶ JSON HIR ──▶ serde validation ──▶ lowering ──▶ LLVM ──▶ native binary
- (txt/md/…)    (Claude API)       (always      (typed structs +     (deterministic)
-               diagnostics too    fully typed)  semantic checks)
+ (txt/md/…)   (Claude/OpenAI/     (always      (typed structs +     (deterministic)
+               Gemini, selected   fully typed)  semantic checks)
+               by --provider;
+               diagnostics too)
 ```
 
 - **HIR contract:** always fully typed. When input omits types, the LLM infers
@@ -65,12 +85,13 @@ Smoke test: cargo run -- examples/main.txt -o main && ./main
 ### CLI surface (cc/rustc-style)
 
 ```
-naturalc <INPUT>... [-o <OUTPUT>]   # compile and link to executable
-  -o <path>        output path (default: a.out)
-  -c               compile to object file, do not link
-  --emit=hir|llvm  dump intermediate representation instead of linking
-  -O0|-O1|-O2|-O3  optimization level (default -O0)
-  -v, --verbose    show pipeline stages, token usage
+naturalc <INPUT>... [-o <OUTPUT>]        # compile and link to executable
+  -o <path>              output path (default: a.out)
+  -c                     compile to object file, do not link
+  --emit=hir|llvm        dump intermediate representation instead of linking
+  -O0|-O1|-O2|-O3        optimization level (default -O0)
+  --provider <name>      claude|openai|gemini (default: auto-detect from API key env vars)
+  -v, --verbose          show pipeline stages, token usage
 ```
 
 Multiple input files = multiple modules, linked together (symbol
@@ -81,7 +102,11 @@ export/import resolved across them).
 ```
 src/main.rs        → CLI entry point (clap), pipeline orchestration
 src/cli.rs         → argument definitions
-src/frontend.rs    → LLM client (trait `Frontend` + Claude impl), prompts, retry
+src/pipeline.rs    → frontend retry policy, diagnostic gating, lower+link orchestration
+src/frontend/      → `Frontend` trait, `MockFrontend`, provider selection
+src/frontend/claude.rs → Claude Messages API client
+src/frontend/openai.rs → OpenAI (+ compatible proxy) Chat Completions client
+src/frontend/gemini.rs → Google Gemini generateContent client
 src/hir.rs         → JSON HIR type definitions (serde structs) + semantic checks
 src/lower.rs       → HIR → LLVM lowering
 src/link.rs        → object emission, linking via clang, libc
@@ -130,11 +155,14 @@ Every HIR node carries its type explicitly — no `Option<Ty>` in the HIR.
 ## Boundaries
 
 - **Always:** run `cargo test` and `cargo clippy` before commits; keep the HIR
-  fully typed; validate LLM output before lowering; read `ANTHROPIC_API_KEY`
-  from the environment only.
+  fully typed; validate LLM output before lowering; read every provider's API
+  key from its environment variable only (`ANTHROPIC_API_KEY`,
+  `OPENAI_API_KEY`, `GEMINI_API_KEY`); every provider `Frontend` impl exposes
+  a `handle_response`-style pure function so its error paths are unit-testable
+  without a live key.
 - **Ask first:** adding dependencies; changing the HIR schema in a
-  non-backward-compatible way; changing the CLI surface; switching the LLM
-  model or provider.
+  non-backward-compatible way; changing the CLI surface; adding a provider
+  beyond claude/openai/gemini, or changing provider selection/precedence.
 - **Never:** commit API keys or fixture files containing secrets; let tests
   depend on the live API; let the LLM resolve symbol linkage (that is the
   deterministic back end's job); silently truncate or drop LLM diagnostics.

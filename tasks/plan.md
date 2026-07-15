@@ -59,10 +59,11 @@ fast on the risky lowering work), then attach the LLM front end last.
 
 - [ ] Task 7: Frontend trait, diagnostics model, validation + retry loop
 - [ ] Task 8: Claude API client (`ClaudeFrontend`)
+- [ ] Task 8.5: Multi-provider frontend support (OpenAI, Gemini, provider selection)
 - [ ] Task 9: Prompt design + `--emit=hir` + first live end-to-end run
 
 ### Checkpoint C: End-to-end
-- [ ] `cargo run -- examples/main.txt -o main && ./main` works (live API)
+- [ ] `cargo run -- examples/main.txt -o main && ./main` works (live API, whichever provider is configured)
 - [ ] Ambiguous input → warning; gibberish input → compile error, exit ≠ 0, no binary
 - [ ] `cargo test` still passes with no network/API key
 
@@ -260,19 +261,54 @@ logged under `-v`. No API call paths reachable from `cargo test`.
 
 ---
 
+## Task 8.5: Multi-provider frontend support
+
+**Description:** Generalize the front end beyond Claude: `OpenAIFrontend`
+(Chat Completions, JSON mode, `OPENAI_BASE_URL` override so the same client
+covers OpenAI-compatible proxies) and `GeminiFrontend` (`generateContent`),
+each following `ClaudeFrontend`'s shape exactly — a thin `compile_to_hir`
+that sends the request, and a pure `handle_response(status, body_json, file)`
+carrying all the actual logic (status handling, extracting the model's text,
+parsing it as HIR), so every error path is unit-tested with canned JSON, no
+live key needed. Add `--provider <claude|openai|gemini>` to the CLI
+(`clap` `ValueEnum`); when omitted, auto-detect from whichever of
+`ANTHROPIC_API_KEY` / `OPENAI_API_KEY` / `GEMINI_API_KEY` is set — zero or
+more than one without an explicit `--provider` is a usage error naming the
+ambiguity, not a silent pick. This exists because Task 9's live run needs
+*a* working key in whatever environment it runs in, not specifically an
+Anthropic one — inserted before Task 9 for that reason, not after.
+
+**Acceptance criteria:**
+- [ ] `OpenAIFrontend` and `GeminiFrontend` each pass an equivalent test suite to `ClaudeFrontend`'s (success, HTTP error, truncation/finish-reason failure, missing content, malformed HIR in the content, malformed body)
+- [ ] `OPENAI_BASE_URL` is honored (a proxy fixture test, not just the default `api.openai.com`)
+- [ ] Provider selection: explicit `--provider` always wins; auto-detect picks correctly when exactly one key is set; zero keys and 2+ keys (no `--provider`) both produce a clear usage error, not a silent default or a panic
+- [ ] No live network call anywhere in `cargo test`
+
+**Verification:**
+- [ ] `cargo test` passes offline; `cargo clippy` clean
+
+**Dependencies:** Task 8
+**Files likely touched:** `src/frontend/openai.rs`, `src/frontend/gemini.rs`, `src/frontend/mod.rs` (provider selection), `src/cli.rs` (`--provider`), `src/main.rs`, tests
+**Estimated scope:** M
+
+---
+
 ## Task 9: Prompt design + `--emit=hir` + first live end-to-end run
 
 **Description:** System prompt embedding the HIR contract: schema description
 (generated or hand-written, kept adjacent to `hir.rs` with a test that they
 stay in sync), typing rules ("always fully typed; infer with Rust-like
 defaults"), diagnostics policy (warn on ambiguity, error on
-logic-errors/incomprehensible input), few-shot example. Implement
-`--emit=hir` (pretty JSON to stdout/`-o`). Write `examples/main.txt` (a small
-real program in plain English). Run the live pipeline manually and iterate on
+logic-errors/incomprehensible input), few-shot example. Same prompt content
+is shared across all three provider frontends (Task 8.5) — each just embeds
+it as that provider's `system` field. Implement `--emit=hir` (pretty JSON to
+stdout/`-o`). Write `examples/main.txt` (a small real program in plain
+English). Run the live pipeline manually — using whichever provider the
+environment is configured for via `--provider`/auto-detect — and iterate on
 the prompt until it passes.
 
 **Acceptance criteria:**
-- [ ] `cargo run -- examples/main.txt -o main && ./main` produces correct output (live API, manual)
+- [ ] `cargo run -- examples/main.txt -o main && ./main` produces correct output (live API, manual, any configured provider)
 - [ ] `cargo run -- examples/main.txt --emit=hir` prints valid, fully-typed HIR JSON
 - [ ] Gibberish input file → compile error diagnostic, exit ≠ 0; vague-but-comprehensible input → warning + working binary
 - [ ] Prompt/schema sync test passes offline
@@ -280,7 +316,7 @@ the prompt until it passes.
 **Verification:**
 - [ ] Manual live run recorded in PR/commit message; `cargo test` still offline-green
 
-**Dependencies:** Task 8
+**Dependencies:** Task 8.5
 **Files likely touched:** `src/frontend/prompt.rs` (or embedded const), `src/main.rs`, `examples/main.txt`, tests
 **Estimated scope:** M
 
