@@ -6,13 +6,13 @@ Details, acceptance criteria, and verification per task: `tasks/plan.md`.
 - [x] Task 1: Project scaffold + CLI argument surface (M)
 - [x] Task 2: HIR v0 + fixture deserialization (M)
 - [x] Task 3: Lower "hello world" HIR to `.ll` and link a running binary (M)
-- [ ] **Checkpoint A:** tests/clippy green offline; fixture HIR → running binary; human review
+- [x] **Checkpoint A:** tests/clippy green offline; fixture HIR → running binary; human review
 
 ## Phase 2: Language features (fixture-driven vertical slices)
 - [x] Task 4: Expressions, variables, and typed lets (M)
-- [ ] Task 5: Control flow — if/else, while (M)
-- [ ] Task 6: Function definitions and calls within one module (M)
-- [ ] **Checkpoint B:** every HIR node kind has a lowering test; full-feature fixture runs correctly
+- [x] Task 5: Control flow — if/else, while (M)
+- [x] Task 6: Function definitions and calls within one module (M)
+- [x] **Checkpoint B:** every HIR node kind has a lowering test; full-feature fixture runs correctly
 
 ## Phase 3: Front end
 - [ ] Task 7: Frontend trait, diagnostics model, validation + retry loop (M)
