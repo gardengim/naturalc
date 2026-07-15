@@ -2,9 +2,13 @@
 //!
 //! [`Frontend`] is the seam between the deterministic pipeline
 //! ([`crate::pipeline::compile`]) and whatever actually produces HIR --
-//! [`MockFrontend`] here for tests, `ClaudeFrontend` (Task 8) for the real
+//! [`MockFrontend`] here for tests, [`claude::ClaudeFrontend`] for the real
 //! Claude API. Everything downstream of a `Frontend` (retry policy,
 //! diagnostic gating, lowering, linking) is exercised identically for both.
+
+pub mod claude;
+
+pub use claude::ClaudeFrontend;
 
 use std::cell::Cell;
 

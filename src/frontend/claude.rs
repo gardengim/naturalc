@@ -1,0 +1,315 @@
+//! `ClaudeFrontend` -- a [`Frontend`] backed by the real Claude API.
+//!
+//! The network call itself (`compile_to_hir`) is a thin, largely untested
+//! seam: build a request, send it, hand the response to [`handle_response`].
+//! Everything that actually decides success/failure -- status handling,
+//! `stop_reason`, extracting the text block, parsing it as HIR -- lives in
+//! `handle_response`, a pure function over `(status, response_body_json)`
+//! with no network dependency, so every error path is unit-testable with
+//! canned JSON and no live API key. Prompt design (the `system` field's
+//! real content) is Task 9; this module ships with a placeholder.
+
+use reqwest::blocking::Client;
+use serde::{Deserialize, Serialize};
+
+use super::{Frontend, FrontendError, FrontendOutput};
+use crate::hir;
+
+const API_URL: &str = "https://api.anthropic.com/v1/messages";
+const ANTHROPIC_VERSION: &str = "2023-06-01";
+const MODEL: &str = "claude-opus-4-8";
+const MAX_TOKENS: u32 = 16000;
+
+/// Placeholder system prompt -- Task 9 replaces this with one that embeds
+/// the HIR schema, typing rules, and diagnostics policy.
+const SYSTEM_PROMPT: &str =
+    "Translate the user's input into naturalc's JSON HIR format. (Prompt refined in Task 9.)";
+
+#[derive(Debug)]
+pub struct ClaudeFrontend {
+    client: Client,
+    api_key: String,
+    base_url: String,
+}
+
+impl ClaudeFrontend {
+    /// Construct a client using `ANTHROPIC_API_KEY` from the environment.
+    pub fn from_env() -> Result<Self, FrontendError> {
+        Self::from_api_key(std::env::var("ANTHROPIC_API_KEY").ok())
+    }
+
+    fn from_api_key(api_key: Option<String>) -> Result<Self, FrontendError> {
+        let api_key = api_key.ok_or_else(|| {
+            FrontendError::Failed(
+                "ANTHROPIC_API_KEY is not set. Get an API key from \
+                 https://console.anthropic.com/ and set it, e.g. \
+                 `export ANTHROPIC_API_KEY=sk-ant-...`"
+                    .to_string(),
+            )
+        })?;
+        Ok(Self {
+            client: Client::new(),
+            api_key,
+            base_url: API_URL.to_string(),
+        })
+    }
+
+    /// Dev/test hook: point at a different base URL (e.g. a local stub).
+    #[cfg(test)]
+    fn with_base_url(api_key: impl Into<String>, base_url: impl Into<String>) -> Self {
+        Self {
+            client: Client::new(),
+            api_key: api_key.into(),
+            base_url: base_url.into(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct MessagesRequest<'a> {
+    model: &'a str,
+    max_tokens: u32,
+    system: &'a str,
+    thinking: ThinkingConfig<'a>,
+    messages: Vec<MessageParam<'a>>,
+}
+
+#[derive(Serialize)]
+struct ThinkingConfig<'a> {
+    #[serde(rename = "type")]
+    kind: &'a str,
+}
+
+#[derive(Serialize)]
+struct MessageParam<'a> {
+    role: &'a str,
+    content: &'a str,
+}
+
+#[derive(Deserialize)]
+struct MessagesResponse {
+    #[serde(default)]
+    content: Vec<ContentBlock>,
+    #[serde(default)]
+    stop_reason: Option<String>,
+    #[serde(default)]
+    error: Option<ApiError>,
+}
+
+#[derive(Deserialize)]
+struct ContentBlock {
+    #[serde(rename = "type")]
+    kind: String,
+    #[serde(default)]
+    text: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ApiError {
+    message: String,
+}
+
+impl Frontend for ClaudeFrontend {
+    fn compile_to_hir(&self, source: &str, file: &str) -> Result<FrontendOutput, FrontendError> {
+        let request = MessagesRequest {
+            model: MODEL,
+            max_tokens: MAX_TOKENS,
+            system: SYSTEM_PROMPT,
+            thinking: ThinkingConfig { kind: "adaptive" },
+            messages: vec![MessageParam { role: "user", content: source }],
+        };
+
+        let response = self
+            .client
+            .post(&self.base_url)
+            .header("x-api-key", &self.api_key)
+            .header("anthropic-version", ANTHROPIC_VERSION)
+            .json(&request)
+            .send()
+            .map_err(|e| {
+                FrontendError::Failed(format!("{file}: error: request to Claude API failed: {e}"))
+            })?;
+
+        let status = response.status().as_u16();
+        let body_text = response.text().map_err(|e| {
+            FrontendError::Failed(format!(
+                "{file}: error: failed to read Claude API response body: {e}"
+            ))
+        })?;
+
+        handle_response(status, &body_text, file)
+    }
+}
+
+/// Interpret one Claude API response (HTTP status + raw JSON body) as
+/// either a compiled [`FrontendOutput`] or a [`FrontendError`]. Pure and
+/// network-independent -- see the module-level doc comment.
+fn handle_response(status: u16, body_json: &str, file: &str) -> Result<FrontendOutput, FrontendError> {
+    let body: MessagesResponse = serde_json::from_str(body_json).map_err(|e| {
+        FrontendError::Failed(format!("{file}: error: failed to parse Claude API response: {e}"))
+    })?;
+
+    if !(200..300).contains(&status) {
+        let message = body
+            .error
+            .map(|e| e.message)
+            .unwrap_or_else(|| format!("HTTP {status}"));
+        return Err(FrontendError::Failed(format!(
+            "{file}: error: Claude API error: {message}"
+        )));
+    }
+
+    if body.stop_reason.as_deref() == Some("max_tokens") {
+        return Err(FrontendError::Failed(format!(
+            "{file}: error: Claude API response was truncated (hit max_tokens); \
+             try a smaller input or a higher max_tokens"
+        )));
+    }
+
+    let text = body
+        .content
+        .iter()
+        .find(|b| b.kind == "text")
+        .and_then(|b| b.text.as_deref())
+        .ok_or_else(|| {
+            FrontendError::Failed(format!(
+                "{file}: error: Claude API response had no text content"
+            ))
+        })?;
+
+    let hir = hir::parse_module(text)
+        .map_err(|e| FrontendError::Failed(format!("{file}: error: {e}")))?;
+
+    Ok(FrontendOutput { hir, diagnostics: Vec::new() })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hello_world_hir_json() -> String {
+        std::fs::read_to_string("tests/fixtures/hello_world.json").expect("fixture should exist")
+    }
+
+    #[test]
+    fn missing_api_key_fails_fast_with_a_helpful_message() {
+        let err = ClaudeFrontend::from_api_key(None).expect_err("no key should be an error");
+        assert!(matches!(err, FrontendError::Failed(_)));
+        assert!(err.to_string().contains("ANTHROPIC_API_KEY"));
+    }
+
+    #[test]
+    fn present_api_key_constructs_successfully() {
+        ClaudeFrontend::from_api_key(Some("sk-ant-test".to_string()))
+            .expect("a present key should construct a client");
+    }
+
+    #[test]
+    fn with_base_url_is_injectable_for_tests() {
+        let frontend = ClaudeFrontend::with_base_url("sk-ant-test", "http://127.0.0.1:1");
+        assert_eq!(frontend.base_url, "http://127.0.0.1:1");
+    }
+
+    #[test]
+    fn request_serializes_with_expected_shape() {
+        let request = MessagesRequest {
+            model: MODEL,
+            max_tokens: MAX_TOKENS,
+            system: "system prompt",
+            thinking: ThinkingConfig { kind: "adaptive" },
+            messages: vec![MessageParam { role: "user", content: "hello" }],
+        };
+        let json: serde_json::Value = serde_json::to_value(&request).unwrap();
+
+        assert_eq!(json["model"], "claude-opus-4-8");
+        assert_eq!(json["max_tokens"], 16000);
+        assert_eq!(json["thinking"]["type"], "adaptive");
+        assert_eq!(json["messages"][0]["role"], "user");
+        assert_eq!(json["messages"][0]["content"], "hello");
+    }
+
+    #[test]
+    fn successful_response_extracts_hir_from_the_text_block() {
+        let hir_json = hello_world_hir_json();
+        let body = serde_json::json!({
+            "content": [{"type": "text", "text": hir_json}],
+            "stop_reason": "end_turn",
+        })
+        .to_string();
+
+        let output = handle_response(200, &body, "main.txt").expect("should succeed");
+        assert_eq!(output.hir.name, "main");
+        assert!(output.diagnostics.is_empty());
+    }
+
+    #[test]
+    fn a_leading_thinking_block_is_skipped_in_favor_of_the_text_block() {
+        let hir_json = hello_world_hir_json();
+        let body = serde_json::json!({
+            "content": [
+                {"type": "thinking", "thinking": "reasoning...", "signature": "abc"},
+                {"type": "text", "text": hir_json},
+            ],
+            "stop_reason": "end_turn",
+        })
+        .to_string();
+
+        let output = handle_response(200, &body, "main.txt").expect("should succeed");
+        assert_eq!(output.hir.name, "main");
+    }
+
+    #[test]
+    fn http_error_status_surfaces_the_api_error_message() {
+        let body = serde_json::json!({
+            "type": "error",
+            "error": {"type": "authentication_error", "message": "invalid x-api-key"},
+        })
+        .to_string();
+
+        let err = handle_response(401, &body, "main.txt").expect_err("401 should fail");
+        assert!(err.to_string().contains("invalid x-api-key"));
+    }
+
+    #[test]
+    fn max_tokens_stop_reason_is_treated_as_a_failure() {
+        let body = serde_json::json!({
+            "content": [{"type": "text", "text": "{\"truncated"}],
+            "stop_reason": "max_tokens",
+        })
+        .to_string();
+
+        let err = handle_response(200, &body, "main.txt").expect_err("truncation should fail");
+        assert!(err.to_string().contains("max_tokens"));
+    }
+
+    #[test]
+    fn response_with_no_text_block_is_an_error() {
+        let body = serde_json::json!({
+            "content": [{"type": "thinking", "thinking": "just thinking", "signature": "abc"}],
+            "stop_reason": "end_turn",
+        })
+        .to_string();
+
+        let err = handle_response(200, &body, "main.txt").expect_err("no text block should fail");
+        assert!(err.to_string().contains("no text content"));
+    }
+
+    #[test]
+    fn text_block_containing_invalid_hir_is_wrapped_as_an_error() {
+        let body = serde_json::json!({
+            "content": [{"type": "text", "text": "not valid json at all"}],
+            "stop_reason": "end_turn",
+        })
+        .to_string();
+
+        let err = handle_response(200, &body, "main.txt").expect_err("invalid HIR should fail");
+        assert!(err.to_string().contains("main.txt"));
+    }
+
+    #[test]
+    fn malformed_response_body_is_a_clear_parse_error() {
+        let err = handle_response(200, "not even json", "main.txt")
+            .expect_err("malformed body should fail");
+        assert!(err.to_string().contains("failed to parse"));
+    }
+}
