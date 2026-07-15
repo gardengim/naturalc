@@ -1,0 +1,375 @@
+# Implementation Plan: naturalc MVP
+
+Source: `SPEC.md` (root), intent in `docs/intent/naturalc.md`.
+
+## Overview
+
+Build the MVP pipeline: input file → LLM front end (Claude API) → fully typed
+JSON HIR → serde validation → deterministic lowering → LLVM (`.ll` text +
+`clang`) → native executable, behind a cc/rustc-style CLI. Strategy: build the
+deterministic back end first against fixture HIR (testable offline, fails
+fast on the risky lowering work), then attach the LLM front end last.
+
+## Architecture Decisions
+
+- **LLVM path (resolves SPEC open question 2): emit `.ll` text, invoke
+  `clang`.** No native dependency on LLVM headers (`inkwell` pins to a
+  specific LLVM version and complicates builds); the generated IR is a plain
+  text artifact that is diffable and snapshot-testable; `clang` handles
+  assembly + linking against libc in one step. Revisit only if optimization
+  control via `-O` flags proves insufficient.
+- **Control flow (resolves SPEC open question 1): if-based HIR** (`if`/`else`
+  + `while`). Structured if/while lowers directly to LLVM basic blocks and is
+  what LLMs most reliably emit; a `switch` node can be added to the HIR later
+  without breaking existing programs.
+- **Frontend behind a trait.** `trait Frontend { fn compile_to_hir(&self, source) -> Result<FrontendOutput> }`
+  with a `MockFrontend` (fixtures) and `ClaudeFrontend` (live). All tests use
+  the mock; the live impl is exercised only via `cargo run` / env-gated smoke.
+- **Back end first, front end last.** Every language feature lands as a
+  vertical slice against fixture HIR (HIR node → lowering → binary → run
+  assertion), so the HIR schema is proven before the LLM is asked to emit it.
+- **HIR is always fully typed** — every node carries `ty`; no `Option<Ty>`.
+  Serde `deny_unknown_fields` on HIR structs so malformed LLM output fails
+  loudly at deserialization, not mysteriously at lowering.
+
+## Task List
+
+### Phase 1: Walking skeleton (deterministic back end, minimal HIR)
+
+- [ ] Task 1: Project scaffold + CLI argument surface
+- [ ] Task 2: HIR v0 + fixture deserialization
+- [ ] Task 3: Lower "hello world" HIR to `.ll` and link a running binary
+
+### Checkpoint A: Skeleton
+- [ ] `cargo test` green offline, `cargo clippy -- -D warnings` clean
+- [ ] Fixture HIR compiles to a binary that prints and exits 0
+- [ ] Human review before widening the HIR
+
+### Phase 2: Language features (vertical slices over fixture HIR)
+
+- [ ] Task 4: Expressions, variables, and typed lets
+- [ ] Task 5: Control flow (if/else, while)
+- [ ] Task 6: Function definitions and calls within one module
+
+### Checkpoint B: Single-module language complete
+- [ ] A fixture HIR using every v1 node kind compiles and runs correctly
+- [ ] Every HIR node kind has at least one lowering test (SPEC coverage bar)
+
+### Phase 3: Front end
+
+- [ ] Task 7: Frontend trait, diagnostics model, validation + retry loop
+- [ ] Task 8: Claude API client (`ClaudeFrontend`)
+- [ ] Task 9: Prompt design + `--emit=hir` + first live end-to-end run
+
+### Checkpoint C: End-to-end
+- [ ] `cargo run -- examples/main.txt -o main && ./main` works (live API)
+- [ ] Ambiguous input → warning; gibberish input → compile error, exit ≠ 0, no binary
+- [ ] `cargo test` still passes with no network/API key
+
+### Phase 4: Compiler features + polish
+
+- [ ] Task 10: Multi-module compilation and symbol linkage
+- [ ] Task 11: CLI completeness: `-c`, `--emit=llvm`, `-O` levels, `-v`
+- [ ] Task 12: Examples, README, smoke script
+
+### Checkpoint D: MVP complete
+- [ ] All SPEC.md success criteria checked off
+- [ ] Ready for review
+
+## Task Details
+
+---
+
+## Task 1: Project scaffold + CLI argument surface
+
+**Description:** Restructure the crate into the SPEC module layout and
+implement the full clap argument surface (parsing only — stages behind it can
+be `todo!` stubs wired to a `Pipeline` skeleton). Delete `src/ir.rs`. Add
+deps: `serde`, `serde_json`, `thiserror`. Error enum + `Result` alias in place.
+
+**Acceptance criteria:**
+- [ ] `naturalc --help` shows `<INPUT>...`, `-o`, `-c`, `--emit=hir|llvm`, `-O0..-O3`, `-v` per SPEC
+- [ ] Missing input file → clean diagnostic and nonzero exit (no panic)
+- [ ] Crate compiles with the SPEC module skeleton (`cli`, `frontend`, `hir`, `lower`, `link`, `diag`)
+
+**Verification:**
+- [ ] `cargo build` succeeds; `cargo clippy -- -D warnings` clean
+- [ ] Unit tests for arg parsing pass (`cargo test cli`)
+
+**Dependencies:** None
+**Files likely touched:** `Cargo.toml`, `src/main.rs`, `src/cli.rs`, module stubs
+**Estimated scope:** M (3-5 files, mostly skeleton)
+
+---
+
+## Task 2: HIR v0 + fixture deserialization
+
+**Description:** Define the minimal HIR in `src/hir.rs`: `Module` (name,
+exports, imports, functions), `Function`, `Stmt`, `Expr`, `Ty` (i64, f64,
+bool, str-literal-for-print, unit), and a `print` intrinsic call form. Serde
+with `tag = "kind"`, `deny_unknown_fields`. Semantic check pass: every node
+typed, names resolve, call arity matches. Fixture JSON files under
+`tests/fixtures/`.
+
+**Acceptance criteria:**
+- [ ] Well-formed fixture (hello-world module) round-trips through serde
+- [ ] Malformed fixtures (unknown field, missing `ty`, bad arity, unresolved name) each produce a distinct, readable error
+- [ ] HIR structs contain no `Option<Ty>`
+
+**Verification:**
+- [ ] `cargo test hir` passes (good + ≥4 malformed fixtures)
+
+**Dependencies:** Task 1
+**Files likely touched:** `src/hir.rs`, `tests/fixtures/*.json`, `tests/hir_validate.rs`
+**Estimated scope:** M
+
+---
+
+## Task 3: Lower "hello world" HIR to `.ll` and link a running binary
+
+**Description:** The vertical proof of the whole back end. `src/lower.rs`
+emits LLVM IR text for a module containing `main` with a `print` call
+(lowered to libc `printf`/`puts`) and an integer return. `src/link.rs` writes
+the `.ll` to a temp dir and invokes `clang <file>.ll -o <out>`; surfaces
+clang's stderr on failure; detects missing clang with an actionable error.
+Wire into the pipeline behind a hidden/dev path that accepts a HIR JSON file
+directly (e.g. `--emit-from-hir <file>` or reading `.json` inputs) so the
+back end is drivable without any LLM.
+
+**Acceptance criteria:**
+- [ ] Hello-world fixture HIR → executable that prints expected text, exit code 0
+- [ ] Generated `.ll` is deterministic (byte-identical across runs) — snapshot test
+- [ ] Missing `clang` produces a clear error, not a panic
+
+**Verification:**
+- [ ] `cargo test lower link` passes; integration test executes the binary and asserts stdout (skips gracefully if `clang` absent)
+
+**Dependencies:** Task 2
+**Files likely touched:** `src/lower.rs`, `src/link.rs`, `src/main.rs`, `tests/e2e_backend.rs`
+**Estimated scope:** M
+
+---
+
+## Task 4: Expressions, variables, and typed lets
+
+**Description:** HIR + lowering for integer/float/bool literals, `let`
+bindings, assignment, arithmetic (`+ - * / %`), comparison, logical ops, and
+printing integer/float values (printf format selection by type).
+
+**Acceptance criteria:**
+- [ ] Fixture computing and printing arithmetic results runs correctly
+- [ ] Type-mismatched HIR (e.g. i64 + f64 without cast) rejected at semantic check, not at clang
+- [ ] Division and modulo lower correctly for signed i64
+
+**Verification:**
+- [ ] `cargo test` passes; new lowering tests per op kind; run-and-assert-stdout integration test
+
+**Dependencies:** Task 3
+**Files likely touched:** `src/hir.rs`, `src/lower.rs`, fixtures, tests
+**Estimated scope:** M
+
+---
+
+## Task 5: Control flow (if/else, while)
+
+**Description:** If-based control flow per the architecture decision:
+`If { cond, then, else }` and `While { cond, body }` statements; basic-block
+generation with unique labels; early `return` inside blocks handled
+(terminator correctness — no instructions after a block terminator).
+
+**Acceptance criteria:**
+- [ ] FizzBuzz-style fixture (loop + branches + prints) runs with correct output
+- [ ] `return` inside an `if` inside a `while` produces valid LLVM IR (clang accepts, no unreachable-code errors)
+- [ ] Non-bool condition type rejected at semantic check
+
+**Verification:**
+- [ ] `cargo test` passes; fizzbuzz integration test asserts full stdout
+
+**Dependencies:** Task 4
+**Files likely touched:** `src/hir.rs`, `src/lower.rs`, fixtures, tests
+**Estimated scope:** M
+
+---
+
+## Task 6: Function definitions and calls within one module
+
+**Description:** Multiple functions per module: typed params, return values,
+recursion. Semantic checks: signature/arity/type agreement at call sites;
+`main` required for executables.
+
+**Acceptance criteria:**
+- [ ] Fixture with a recursive function (e.g. fibonacci) prints correct results
+- [ ] Call with wrong arg type/arity → semantic error naming the function
+- [ ] Missing `main` → compile error at link stage (not clang gibberish)
+
+**Verification:**
+- [ ] `cargo test` passes; every HIR node kind now has ≥1 lowering test (Checkpoint B bar)
+
+**Dependencies:** Task 5
+**Files likely touched:** `src/hir.rs`, `src/lower.rs`, fixtures, tests
+**Estimated scope:** M
+
+---
+
+## Task 7: Frontend trait, diagnostics model, validation + retry loop
+
+**Description:** `src/frontend.rs`: `Frontend` trait returning
+`FrontendOutput { hir: Module, diagnostics: Vec<Diagnostic> }`;
+`MockFrontend` mapping input paths to fixture HIR. `src/diag.rs`:
+`Diagnostic { severity: Warning|Error, message, file }`, rendered
+cc-style (`file: warning: ...`). Pipeline policy: deserialization/semantic
+failure → retry frontend up to 2 times → compile error; any Error diagnostic
+→ no binary, exit ≠ 0; warnings print to stderr but compilation proceeds.
+
+**Acceptance criteria:**
+- [ ] Pipeline runs end-to-end with `MockFrontend` (input file → binary) in tests
+- [ ] Frontend returning invalid HIR twice then valid HIR succeeds (retry works); three failures → compile error
+- [ ] Error diagnostic → exit ≠ 0 and no output file; warning → binary still produced, warning on stderr
+
+**Verification:**
+- [ ] `cargo test frontend diag` passes offline
+
+**Dependencies:** Task 6 (uses full HIR), Task 1 (pipeline)
+**Files likely touched:** `src/frontend.rs`, `src/diag.rs`, `src/main.rs`, tests
+**Estimated scope:** M
+
+---
+
+## Task 8: Claude API client (`ClaudeFrontend`)
+
+**Description:** Raw-HTTP client per SPEC: `reqwest` (blocking) against
+`POST https://api.anthropic.com/v1/messages`, headers `x-api-key` (from
+`ANTHROPIC_API_KEY`), `anthropic-version: 2023-06-01`; model
+`claude-opus-4-8`. Request asks for a single JSON object (HIR + diagnostics
+envelope); response text extracted from the first `text` content block.
+Handle: missing key (actionable error), 4xx/5xx (surface API error message),
+`stop_reason == "max_tokens"` (treat as failure → retry path). Token usage
+logged under `-v`. No API call paths reachable from `cargo test`.
+
+**Acceptance criteria:**
+- [ ] With `ANTHROPIC_API_KEY` unset, running the pipeline explains how to set it (no panic, no hang)
+- [ ] Request/response types unit-tested against captured JSON fixtures (serialization shape, envelope extraction)
+- [ ] HTTP layer mockable (base URL injectable) — error paths tested against a stub server or canned responses
+
+**Verification:**
+- [ ] `cargo test claude` passes offline; `cargo clippy` clean
+
+**Dependencies:** Task 7
+**Files likely touched:** `src/frontend.rs` (or `src/frontend/claude.rs`), `Cargo.toml` (+reqwest), tests
+**Estimated scope:** M
+
+---
+
+## Task 9: Prompt design + `--emit=hir` + first live end-to-end run
+
+**Description:** System prompt embedding the HIR contract: schema description
+(generated or hand-written, kept adjacent to `hir.rs` with a test that they
+stay in sync), typing rules ("always fully typed; infer with Rust-like
+defaults"), diagnostics policy (warn on ambiguity, error on
+logic-errors/incomprehensible input), few-shot example. Implement
+`--emit=hir` (pretty JSON to stdout/`-o`). Write `examples/main.txt` (a small
+real program in plain English). Run the live pipeline manually and iterate on
+the prompt until it passes.
+
+**Acceptance criteria:**
+- [ ] `cargo run -- examples/main.txt -o main && ./main` produces correct output (live API, manual)
+- [ ] `cargo run -- examples/main.txt --emit=hir` prints valid, fully-typed HIR JSON
+- [ ] Gibberish input file → compile error diagnostic, exit ≠ 0; vague-but-comprehensible input → warning + working binary
+- [ ] Prompt/schema sync test passes offline
+
+**Verification:**
+- [ ] Manual live run recorded in PR/commit message; `cargo test` still offline-green
+
+**Dependencies:** Task 8
+**Files likely touched:** `src/frontend/prompt.rs` (or embedded const), `src/main.rs`, `examples/main.txt`, tests
+**Estimated scope:** M
+
+---
+
+## Task 10: Multi-module compilation and symbol linkage
+
+**Description:** Multiple input files = one module each. HIR `exports` /
+`imports` declared per module; deterministic resolver checks every import has
+exactly one exporter (duplicate/missing → compile error). Lowering emits
+`declare` for imports, external linkage for exports. Each module → own `.ll`;
+single `clang` invocation links all. Front end told each file's role via
+prompt context (module name); linkage is never LLM-resolved (SPEC boundary).
+
+**Acceptance criteria:**
+- [ ] Two-fixture-module program (main calls helper from other module) compiles and runs correctly
+- [ ] Missing import → compile error naming symbol + module; duplicate export → compile error
+- [ ] Live two-file example (`examples/multi/`) works end-to-end (manual)
+
+**Verification:**
+- [ ] `cargo test link_modules` passes offline
+
+**Dependencies:** Task 9 (prompt), Task 6 (functions)
+**Files likely touched:** `src/hir.rs`, `src/link.rs`, `src/lower.rs`, `src/main.rs`, fixtures
+**Estimated scope:** M
+
+---
+
+## Task 11: CLI completeness: `-c`, `--emit=llvm`, `-O` levels, `-v`
+
+**Description:** Finish the cc/rustc surface: `-c` → `clang -c` per module
+(object files, no link); `--emit=llvm` → dump `.ll`; `-O0..-O3` →
+pass-through to clang; `-v` → stage timings + token usage; default output
+`a.out`. Exit codes: 0 success, 1 compile error, 2 usage error.
+
+**Acceptance criteria:**
+- [ ] `-c` produces `.o` files and no executable; they link manually with `clang *.o`
+- [ ] `--emit=llvm` output is accepted by `clang` standalone
+- [ ] `-O2` measurably applies (optimized `.ll`→binary differs from `-O0`, e.g. size/inspect) and binary still correct
+
+**Verification:**
+- [ ] `cargo test cli_flags` passes; manual matrix run over an example
+
+**Dependencies:** Task 10
+**Files likely touched:** `src/cli.rs`, `src/link.rs`, `src/main.rs`, tests
+**Estimated scope:** S
+
+---
+
+## Task 12: Examples, README, smoke script
+
+**Description:** Flesh out `examples/` (hello, fizzbuzz-ish, multi-module,
+one deliberately-vague input showing a warning); rewrite `readme.md` with
+install/use/pipeline diagram; add `scripts/smoke.sh` that runs the live
+end-to-end matrix (gated on `ANTHROPIC_API_KEY`), asserting outputs — the
+manual Checkpoint D gate.
+
+**Acceptance criteria:**
+- [ ] `scripts/smoke.sh` passes against the live API
+- [ ] README quickstart works verbatim on a fresh checkout (given clang + API key)
+- [ ] All SPEC.md success criteria verified and checked off
+
+**Verification:**
+- [ ] `cargo test` + `cargo clippy` green; smoke script run recorded
+
+**Dependencies:** Task 11
+**Files likely touched:** `examples/*`, `readme.md`, `scripts/smoke.sh`
+**Estimated scope:** S
+
+---
+
+## Risks and Mitigations
+
+| Risk | Impact | Mitigation |
+|------|--------|------------|
+| LLM emits HIR that drifts from the schema | High | `deny_unknown_fields` + semantic checks + bounded retry; schema/prompt sync test (Task 9); back end proven on fixtures first so failures are attributable to the front end |
+| LLVM terminator/basic-block bugs (invalid IR) | Med | Task 5 acceptance targets the classic traps (return-inside-nested-blocks); `.ll` snapshots make regressions visible; clang is the final validator |
+| `clang` availability varies across dev machines | Med | Detect + actionable error (Task 3); integration tests skip gracefully |
+| Prompt token cost balloons (full schema per call) | Low (MVP) | Deferred: SPEC open question 3; measure via `-v` token logging (Task 8) before optimizing |
+| Live-API flakiness makes e2e untestable in CI | Med | Live runs are manual/smoke-script only; `cargo test` is hermetic by design |
+
+## Open Questions
+
+- None blocking. SPEC open questions 1 and 2 are resolved above (if-based HIR;
+  `.ll` + clang); question 3 (prompt/schema token strategy) is deliberately
+  deferred until Task 9 provides real measurements.
+
+## Parallelization Notes
+
+The plan is largely a dependency chain (each slice widens HIR + lowering).
+If parallelizing: Task 8 (Claude client) only needs Task 7's trait signature
+and can proceed alongside Tasks 4–6; Task 12's README can start any time.
