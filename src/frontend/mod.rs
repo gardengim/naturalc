@@ -125,6 +125,17 @@ pub fn build_frontend(provider: Provider) -> Result<Box<dyn Frontend>, FrontendE
 pub struct FrontendOutput {
     pub hir: Module,
     pub diagnostics: Vec<Diagnostic>,
+    /// Token usage reported by the provider, if any -- `None` for
+    /// [`MockFrontend`] and the CLI's JSON dev-path frontend, which never
+    /// call an LLM. Surfaced under `-v`.
+    pub usage: Option<TokenUsage>,
+}
+
+/// Token counts for one frontend call, as reported by the provider.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TokenUsage {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
 }
 
 /// A frontend failed to produce any HIR at all for this attempt (as
@@ -213,6 +224,7 @@ impl Frontend for MockFrontend {
                 .clone()
                 .expect("MockFrontend configured to always fail should never reach this branch"),
             diagnostics: self.diagnostics.clone(),
+            usage: None,
         })
     }
 }

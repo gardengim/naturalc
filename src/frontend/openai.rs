@@ -11,7 +11,7 @@
 use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
 
-use super::{Frontend, FrontendError, FrontendOutput, SYSTEM_PROMPT};
+use super::{Frontend, FrontendError, FrontendOutput, TokenUsage, SYSTEM_PROMPT};
 use crate::hir;
 
 const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
@@ -102,6 +102,14 @@ struct ChatCompletionsResponse {
     choices: Vec<Choice>,
     #[serde(default)]
     error: Option<ApiError>,
+    #[serde(default)]
+    usage: Option<Usage>,
+}
+
+#[derive(Deserialize)]
+struct Usage {
+    prompt_tokens: u64,
+    completion_tokens: u64,
 }
 
 #[derive(Deserialize)]
@@ -192,7 +200,12 @@ fn handle_response(status: u16, body_json: &str, file: &str) -> Result<FrontendO
     let hir = hir::parse_module(text)
         .map_err(|e| FrontendError::Failed(format!("{file}: error: {e}")))?;
 
-    Ok(FrontendOutput { hir, diagnostics: Vec::new() })
+    let usage = body.usage.map(|u| TokenUsage {
+        input_tokens: u.prompt_tokens,
+        output_tokens: u.completion_tokens,
+    });
+
+    Ok(FrontendOutput { hir, diagnostics: Vec::new(), usage })
 }
 
 #[cfg(test)]
@@ -271,12 +284,16 @@ mod tests {
         let hir_json = hello_world_hir_json();
         let body = serde_json::json!({
             "choices": [{"message": {"role": "assistant", "content": hir_json}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 200, "completion_tokens": 60},
         })
         .to_string();
 
         let output = handle_response(200, &body, "main.txt").expect("should succeed");
         assert_eq!(output.hir.name, "main");
         assert!(output.diagnostics.is_empty());
+        let usage = output.usage.expect("usage should be extracted");
+        assert_eq!(usage.input_tokens, 200);
+        assert_eq!(usage.output_tokens, 60);
     }
 
     #[test]

@@ -1,0 +1,133 @@
+//! Integration tests for the CLI completeness flags (`-c`, `--emit=llvm`,
+//! `-O`) against the compiled `naturalc` binary, driven through the JSON
+//! dev-path so no live LLM call is needed. See `tests/e2e_backend.rs` for
+//! the broader HIR -> LLVM -> binary pipeline tests.
+
+use std::path::PathBuf;
+use std::process::Command;
+
+fn clang_available() -> bool {
+    Command::new("clang").arg("--version").output().is_ok()
+}
+
+/// A scratch directory (removed on drop) so each test's stem-named output
+/// files (`hello_world.o`, `hello_world.ll`, ...) don't collide with each
+/// other or with a real `cargo build` running concurrently in the repo root.
+struct ScratchDir(PathBuf);
+
+impl ScratchDir {
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("naturalc-cli-flags-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("scratch dir should be creatable");
+        Self(dir)
+    }
+}
+
+impl Drop for ScratchDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn naturalc(args: &[&str], cwd: &std::path::Path) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_naturalc"))
+        .args(args)
+        .current_dir(cwd)
+        .output()
+        .expect("naturalc binary should run")
+}
+
+fn fixture_path(name: &str) -> PathBuf {
+    std::env::current_dir().unwrap().join("tests/fixtures").join(name)
+}
+
+#[test]
+fn compile_only_produces_an_object_file_and_no_executable() {
+    if !clang_available() {
+        eprintln!("skipping: clang not found on PATH");
+        return;
+    }
+    let scratch = ScratchDir::new("compile-only");
+    let input = fixture_path("hello_world.json");
+
+    let run = naturalc(&[input.to_str().unwrap(), "-c"], &scratch.0);
+    assert!(run.status.success(), "compile should succeed: {:?}", run.stderr);
+
+    let object_path = scratch.0.join("hello_world.o");
+    assert!(object_path.exists(), "-c should produce hello_world.o");
+    assert!(!scratch.0.join("a.out").exists(), "-c should not produce a linked executable");
+
+    // The object file links manually into a correct, runnable executable.
+    let exe_path = scratch.0.join("linked");
+    let link = Command::new("clang")
+        .arg(&object_path)
+        .arg("-o")
+        .arg(&exe_path)
+        .output()
+        .expect("clang should run");
+    assert!(link.status.success(), "manual link should succeed: {:?}", link.stderr);
+
+    let program = Command::new(&exe_path).output().expect("linked binary should run");
+    assert_eq!(String::from_utf8_lossy(&program.stdout), "Hello, world!\n");
+    assert_eq!(program.status.code(), Some(0));
+}
+
+#[test]
+fn emit_llvm_output_is_accepted_by_clang_standalone() {
+    if !clang_available() {
+        eprintln!("skipping: clang not found on PATH");
+        return;
+    }
+    let scratch = ScratchDir::new("emit-llvm");
+    let input = fixture_path("hello_world.json");
+
+    let run = naturalc(&[input.to_str().unwrap(), "--emit=llvm"], &scratch.0);
+    assert!(run.status.success(), "compile should succeed: {:?}", run.stderr);
+
+    let ll_path = scratch.0.join("hello_world.ll");
+    assert!(ll_path.exists(), "--emit=llvm should produce hello_world.ll");
+
+    let exe_path = scratch.0.join("from_ll");
+    let compile = Command::new("clang")
+        .arg(&ll_path)
+        .arg("-o")
+        .arg(&exe_path)
+        .output()
+        .expect("clang should run");
+    assert!(compile.status.success(), "clang should accept the emitted IR standalone: {:?}", compile.stderr);
+
+    let program = Command::new(&exe_path).output().expect("compiled binary should run");
+    assert_eq!(String::from_utf8_lossy(&program.stdout), "Hello, world!\n");
+    assert_eq!(program.status.code(), Some(0));
+}
+
+#[test]
+fn optimization_level_2_applies_and_binary_is_still_correct() {
+    if !clang_available() {
+        eprintln!("skipping: clang not found on PATH");
+        return;
+    }
+    let scratch = ScratchDir::new("opt-level");
+    let input = fixture_path("arithmetic.json");
+
+    let o0_path = scratch.0.join("o0");
+    let o2_path = scratch.0.join("o2");
+
+    let run_o0 = naturalc(&[input.to_str().unwrap(), "-O0", "-o", o0_path.to_str().unwrap()], &scratch.0);
+    assert!(run_o0.status.success(), "-O0 compile should succeed: {:?}", run_o0.stderr);
+
+    let run_o2 = naturalc(&[input.to_str().unwrap(), "-O2", "-o", o2_path.to_str().unwrap()], &scratch.0);
+    assert!(run_o2.status.success(), "-O2 compile should succeed: {:?}", run_o2.stderr);
+
+    let o0_bytes = std::fs::read(&o0_path).expect("O0 binary should exist");
+    let o2_bytes = std::fs::read(&o2_path).expect("O2 binary should exist");
+    assert_ne!(o0_bytes, o2_bytes, "-O2 should measurably change the generated binary");
+
+    // (2 + 3) * 4 = 20, regardless of optimization level.
+    for path in [&o0_path, &o2_path] {
+        let program = Command::new(path).output().expect("binary should run");
+        assert_eq!(String::from_utf8_lossy(&program.stdout), "20");
+        assert_eq!(program.status.code(), Some(0));
+    }
+}

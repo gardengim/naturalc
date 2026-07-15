@@ -10,7 +10,7 @@
 use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
 
-use super::{Frontend, FrontendError, FrontendOutput, SYSTEM_PROMPT};
+use super::{Frontend, FrontendError, FrontendOutput, TokenUsage, SYSTEM_PROMPT};
 use crate::hir;
 
 const DEFAULT_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1beta";
@@ -99,6 +99,16 @@ struct GenerateContentResponse {
     candidates: Vec<Candidate>,
     #[serde(default)]
     error: Option<ApiError>,
+    #[serde(rename = "usageMetadata", default)]
+    usage_metadata: Option<UsageMetadata>,
+}
+
+#[derive(Deserialize)]
+struct UsageMetadata {
+    #[serde(rename = "promptTokenCount")]
+    prompt_token_count: u64,
+    #[serde(rename = "candidatesTokenCount")]
+    candidates_token_count: u64,
 }
 
 #[derive(Deserialize)]
@@ -193,7 +203,12 @@ fn handle_response(status: u16, body_json: &str, file: &str) -> Result<FrontendO
     let hir = hir::parse_module(text)
         .map_err(|e| FrontendError::Failed(format!("{file}: error: {e}")))?;
 
-    Ok(FrontendOutput { hir, diagnostics: Vec::new() })
+    let usage = body.usage_metadata.map(|u| TokenUsage {
+        input_tokens: u.prompt_token_count,
+        output_tokens: u.candidates_token_count,
+    });
+
+    Ok(FrontendOutput { hir, diagnostics: Vec::new(), usage })
 }
 
 #[cfg(test)]
@@ -272,12 +287,16 @@ mod tests {
                 "content": {"parts": [{"text": hir_json}], "role": "model"},
                 "finishReason": "STOP",
             }],
+            "usageMetadata": {"promptTokenCount": 80, "candidatesTokenCount": 30},
         })
         .to_string();
 
         let output = handle_response(200, &body, "main.txt").expect("should succeed");
         assert_eq!(output.hir.name, "main");
         assert!(output.diagnostics.is_empty());
+        let usage = output.usage.expect("usage should be extracted");
+        assert_eq!(usage.input_tokens, 80);
+        assert_eq!(usage.output_tokens, 30);
     }
 
     #[test]

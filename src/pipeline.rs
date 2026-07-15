@@ -11,7 +11,7 @@ use std::path::Path;
 use thiserror::Error;
 
 use crate::diag::Diagnostic;
-use crate::frontend::{Frontend, FrontendError};
+use crate::frontend::{Frontend, FrontendError, TokenUsage};
 use crate::hir::Module;
 use crate::{hir, link, lower};
 
@@ -37,32 +37,57 @@ pub enum PipelineError {
 }
 
 /// Compile `source` (attributed to `file` in diagnostics) through
-/// `frontend` and link the result to a native executable at `output_path`.
-/// A thin single-file wrapper over [`compile_modules`].
+/// `frontend` and link the result to a native executable at `output_path`,
+/// at optimization level 0. A thin single-file wrapper over
+/// [`compile_modules`].
 pub fn compile<F: Frontend>(
     frontend: &F,
     source: &str,
     file: &str,
     output_path: &Path,
 ) -> Result<Vec<Diagnostic>, PipelineError> {
-    compile_modules(frontend, &[(file.to_string(), source.to_string())], output_path)
+    compile_modules(frontend, &[(file.to_string(), source.to_string())], output_path, 0)
 }
 
-/// Compile every `(file, source)` pair through `frontend` -- each retried
-/// independently up to [`MAX_FRONTEND_RETRIES`] times if it fails to
-/// produce HIR -- then check cross-module linkage (exactly one `main`
-/// across all modules; every import resolves to exactly one matching
-/// export; see [`hir::validate_linkage`]), then lower and link every
-/// module together into a native executable at `output_path`. Returns
-/// every diagnostic produced, including warnings on an otherwise-successful
-/// compile, so the caller can render them.
+/// Compile every `(file, source)` pair through `frontend`, then lower and
+/// link every module together into a native executable at `output_path`
+/// with `-O<opt_level>`. See [`compile_modules_to_ir`] for the
+/// frontend/diagnostic/linkage-checking phase this builds on.
 pub fn compile_modules<F: Frontend>(
     frontend: &F,
     sources: &[(String, String)],
     output_path: &Path,
+    opt_level: u8,
 ) -> Result<Vec<Diagnostic>, PipelineError> {
+    let (irs, diagnostics, _usage) = compile_modules_to_ir(frontend, sources)?;
+    let ir_refs: Vec<&str> = irs.iter().map(|(_file, ir)| ir.as_str()).collect();
+    link::link_modules_with_opt(&ir_refs, output_path, opt_level)?;
+    Ok(diagnostics)
+}
+
+/// `(file, ir)` pairs in input order, every diagnostic produced, and the
+/// total token usage across all modules that reported any -- see
+/// [`compile_modules_to_ir`].
+type ModulesToIrResult = (Vec<(String, String)>, Vec<Diagnostic>, Option<TokenUsage>);
+
+/// Compile every `(file, source)` pair through `frontend` -- each retried
+/// independently up to [`MAX_FRONTEND_RETRIES`] times if it fails to
+/// produce HIR -- check cross-module linkage (exactly one `main` across all
+/// modules; every import resolves to exactly one matching export; see
+/// [`hir::validate_linkage`]), then lower every module to LLVM IR text.
+/// Does *not* link -- used both by [`compile_modules`] (which does) and by
+/// the CLI's `-c`/`--emit=llvm` paths (which don't). Returns `(file, ir)`
+/// pairs in input order, every diagnostic produced (including warnings on
+/// an otherwise-successful compile), and the total token usage across all
+/// modules that reported any (for `-v`; `None` if none did, e.g. the CLI's
+/// JSON dev-path frontend, which never calls an LLM).
+pub fn compile_modules_to_ir<F: Frontend>(
+    frontend: &F,
+    sources: &[(String, String)],
+) -> Result<ModulesToIrResult, PipelineError> {
     let mut modules: Vec<Module> = Vec::with_capacity(sources.len());
     let mut diagnostics = Vec::new();
+    let mut total_usage: Option<TokenUsage> = None;
 
     for (file, source) in sources {
         let mut last_failure = String::new();
@@ -86,6 +111,13 @@ pub fn compile_modules<F: Frontend>(
         })?;
 
         diagnostics.extend(output.diagnostics);
+        if let Some(usage) = output.usage {
+            let running = total_usage.unwrap_or(TokenUsage { input_tokens: 0, output_tokens: 0 });
+            total_usage = Some(TokenUsage {
+                input_tokens: running.input_tokens + usage.input_tokens,
+                output_tokens: running.output_tokens + usage.output_tokens,
+            });
+        }
         modules.push(output.hir);
     }
 
@@ -125,14 +157,13 @@ pub fn compile_modules<F: Frontend>(
         return Err(PipelineError::Diagnostics(messages));
     }
 
-    let irs: Vec<String> = modules
+    let irs: Vec<(String, String)> = sources
         .iter()
-        .map(lower::lower_module)
-        .collect::<Result<_, _>>()?;
-    let ir_refs: Vec<&str> = irs.iter().map(String::as_str).collect();
-    link::link_modules(&ir_refs, output_path)?;
+        .zip(&modules)
+        .map(|((file, _), module)| lower::lower_module(module).map(|ir| (file.clone(), ir)))
+        .collect::<Result<_, lower::LowerError>>()?;
 
-    Ok(diagnostics)
+    Ok((irs, diagnostics, total_usage))
 }
 
 #[cfg(test)]
@@ -166,7 +197,7 @@ mod tests {
             file: &str,
         ) -> Result<crate::frontend::FrontendOutput, FrontendError> {
             let hir = if file.contains("helper") { self.helper.clone() } else { self.app.clone() };
-            Ok(crate::frontend::FrontendOutput { hir, diagnostics: Vec::new() })
+            Ok(crate::frontend::FrontendOutput { hir, diagnostics: Vec::new(), usage: None })
         }
     }
 
@@ -311,6 +342,7 @@ mod tests {
                 ("helper.txt".to_string(), "irrelevant".to_string()),
             ],
             &output,
+            0,
         );
         let cleanup = std::fs::remove_file(&output);
 
@@ -331,6 +363,7 @@ mod tests {
             &frontend,
             &[("app.txt".to_string(), "irrelevant".to_string())],
             &output,
+            0,
         );
 
         match result {

@@ -12,7 +12,7 @@
 use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
 
-use super::{Frontend, FrontendError, FrontendOutput, SYSTEM_PROMPT};
+use super::{Frontend, FrontendError, FrontendOutput, TokenUsage, SYSTEM_PROMPT};
 use crate::hir;
 
 const API_URL: &str = "https://api.anthropic.com/v1/messages";
@@ -89,6 +89,14 @@ struct MessagesResponse {
     stop_reason: Option<String>,
     #[serde(default)]
     error: Option<ApiError>,
+    #[serde(default)]
+    usage: Option<Usage>,
+}
+
+#[derive(Deserialize)]
+struct Usage {
+    input_tokens: u64,
+    output_tokens: u64,
 }
 
 #[derive(Deserialize)]
@@ -175,7 +183,12 @@ fn handle_response(status: u16, body_json: &str, file: &str) -> Result<FrontendO
     let hir = hir::parse_module(text)
         .map_err(|e| FrontendError::Failed(format!("{file}: error: {e}")))?;
 
-    Ok(FrontendOutput { hir, diagnostics: Vec::new() })
+    let usage = body.usage.map(|u| TokenUsage {
+        input_tokens: u.input_tokens,
+        output_tokens: u.output_tokens,
+    });
+
+    Ok(FrontendOutput { hir, diagnostics: Vec::new(), usage })
 }
 
 #[cfg(test)]
@@ -229,12 +242,16 @@ mod tests {
         let body = serde_json::json!({
             "content": [{"type": "text", "text": hir_json}],
             "stop_reason": "end_turn",
+            "usage": {"input_tokens": 123, "output_tokens": 45},
         })
         .to_string();
 
         let output = handle_response(200, &body, "main.txt").expect("should succeed");
         assert_eq!(output.hir.name, "main");
         assert!(output.diagnostics.is_empty());
+        let usage = output.usage.expect("usage should be extracted");
+        assert_eq!(usage.input_tokens, 123);
+        assert_eq!(usage.output_tokens, 45);
     }
 
     #[test]
