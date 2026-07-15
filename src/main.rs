@@ -2,7 +2,8 @@ use std::path::Path;
 
 use clap::Parser;
 use naturalc::cli::Args;
-use naturalc::{hir, link, lower};
+use naturalc::frontend::{Frontend, FrontendError, FrontendOutput};
+use naturalc::{hir, pipeline};
 
 fn main() {
     let args = Args::parse();
@@ -26,11 +27,22 @@ fn is_hir_json(path: &Path) -> bool {
     path.extension().and_then(|e| e.to_str()) == Some("json")
 }
 
-/// Dev path: compile a HIR JSON file directly, bypassing the LLM front end.
-/// Lets the deterministic back end be exercised end-to-end before the front
-/// end exists (Tasks 7-9).
+/// Dev-only frontend that treats the input file as literal HIR JSON,
+/// bypassing the LLM entirely. Lets the deterministic pipeline (retry
+/// policy, diagnostics, lowering, linking) be exercised end to end before
+/// the real front end exists (Tasks 8-9).
+struct HirJsonFrontend;
+
+impl Frontend for HirJsonFrontend {
+    fn compile_to_hir(&self, source: &str, file: &str) -> Result<FrontendOutput, FrontendError> {
+        hir::parse_module(source)
+            .map(|hir| FrontendOutput { hir, diagnostics: Vec::new() })
+            .map_err(|e| FrontendError::Failed(format!("{file}: error: {e}")))
+    }
+}
+
 fn run_hir_backend(input: &Path, output: &Path) {
-    let json = match std::fs::read_to_string(input) {
+    let source = match std::fs::read_to_string(input) {
         Ok(text) => text,
         Err(e) => {
             eprintln!("naturalc: failed to read `{}`: {e}", input.display());
@@ -38,32 +50,16 @@ fn run_hir_backend(input: &Path, output: &Path) {
         }
     };
 
-    let module = match hir::parse_module(&json) {
-        Ok(m) => m,
+    let file = input.display().to_string();
+    match pipeline::compile(&HirJsonFrontend, &source, &file, output) {
+        Ok(diagnostics) => {
+            for diagnostic in &diagnostics {
+                eprintln!("{diagnostic}");
+            }
+        }
         Err(e) => {
             eprintln!("naturalc: {e}");
             std::process::exit(1);
         }
-    };
-
-    if !module.functions.iter().any(|f| f.name == "main") {
-        eprintln!(
-            "naturalc: no `main` function found in `{}`; an executable needs a `main` entry point",
-            input.display()
-        );
-        std::process::exit(1);
-    }
-
-    let ir = match lower::lower_module(&module) {
-        Ok(ir) => ir,
-        Err(e) => {
-            eprintln!("naturalc: {e}");
-            std::process::exit(1);
-        }
-    };
-
-    if let Err(e) = link::link_ir(&ir, output) {
-        eprintln!("naturalc: {e}");
-        std::process::exit(1);
     }
 }
