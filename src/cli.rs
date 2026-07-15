@@ -7,7 +7,7 @@ use clap::{Parser, ValueEnum};
 use crate::frontend::Provider;
 
 /// Compile natural language to native machine code.
-#[derive(Parser, Debug)]
+#[derive(Parser)]
 #[command(
     name = "naturalc",
     version,
@@ -39,9 +39,33 @@ pub struct Args {
     #[arg(long = "provider", value_enum)]
     pub provider: Option<Provider>,
 
+    /// API key for the selected provider. Overrides the provider's usual
+    /// environment variable (e.g. ANTHROPIC_API_KEY). Prefer the
+    /// environment variable when possible -- a key passed here is visible
+    /// to other processes via the command line / process list.
+    #[arg(long = "api-key")]
+    pub api_key: Option<String>,
+
     /// Print pipeline stage timings and token usage
     #[arg(short = 'v', long = "verbose")]
     pub verbose: bool,
+}
+
+impl std::fmt::Debug for Args {
+    /// Hand-written so `--api-key` is never printed verbatim (e.g. under
+    /// `-v`, which logs `{args:?}`) -- only whether it was set.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Args")
+            .field("inputs", &self.inputs)
+            .field("output", &self.output)
+            .field("compile_only", &self.compile_only)
+            .field("emit", &self.emit)
+            .field("opt_level", &self.opt_level)
+            .field("provider", &self.provider)
+            .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
+            .field("verbose", &self.verbose)
+            .finish()
+    }
 }
 
 /// Intermediate representation that `--emit` can dump instead of linking.
@@ -72,7 +96,22 @@ mod tests {
         assert_eq!(args.emit, None);
         assert_eq!(args.opt_level, 0);
         assert_eq!(args.provider, None);
+        assert_eq!(args.api_key, None);
         assert!(!args.verbose);
+    }
+
+    #[test]
+    fn api_key_flag_is_parsed() {
+        let args = parse(&["input.txt", "--api-key=sk-test-123"]);
+        assert_eq!(args.api_key, Some("sk-test-123".to_string()));
+    }
+
+    #[test]
+    fn debug_output_never_contains_the_raw_api_key() {
+        let args = parse(&["input.txt", "--api-key=sk-super-secret-value"]);
+        let debug = format!("{args:?}");
+        assert!(!debug.contains("sk-super-secret-value"));
+        assert!(debug.contains("redacted"));
     }
 
     #[test]

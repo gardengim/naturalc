@@ -28,9 +28,10 @@ pub struct ClaudeFrontend {
 }
 
 impl ClaudeFrontend {
-    /// Construct a client using `ANTHROPIC_API_KEY` from the environment.
-    pub fn from_env() -> Result<Self, FrontendError> {
-        Self::from_api_key(std::env::var("ANTHROPIC_API_KEY").ok())
+    /// Construct a client using `explicit_key` if given (from `--api-key`),
+    /// otherwise `ANTHROPIC_API_KEY` from the environment.
+    pub fn from_env(explicit_key: Option<String>) -> Result<Self, FrontendError> {
+        Self::from_api_key(explicit_key.or_else(|| std::env::var("ANTHROPIC_API_KEY").ok()))
     }
 
     fn from_api_key(api_key: Option<String>) -> Result<Self, FrontendError> {

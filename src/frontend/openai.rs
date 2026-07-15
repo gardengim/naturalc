@@ -28,12 +28,12 @@ pub struct OpenAIFrontend {
 }
 
 impl OpenAIFrontend {
-    /// Construct a client using `OPENAI_API_KEY` (required), and the
-    /// optional `OPENAI_BASE_URL` / `OPENAI_MODEL` overrides, from the
-    /// environment.
-    pub fn from_env() -> Result<Self, FrontendError> {
+    /// Construct a client using `explicit_key` if given (from `--api-key`),
+    /// otherwise `OPENAI_API_KEY` from the environment; `OPENAI_BASE_URL` /
+    /// `OPENAI_MODEL` overrides also come from the environment.
+    pub fn from_env(explicit_key: Option<String>) -> Result<Self, FrontendError> {
         Self::from_config(
-            std::env::var("OPENAI_API_KEY").ok(),
+            explicit_key.or_else(|| std::env::var("OPENAI_API_KEY").ok()),
             std::env::var("OPENAI_BASE_URL").ok(),
             std::env::var("OPENAI_MODEL").ok(),
         )
