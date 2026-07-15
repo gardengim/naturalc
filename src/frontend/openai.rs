@@ -1,0 +1,340 @@
+//! `OpenAIFrontend` -- a [`Frontend`] backed by the OpenAI Chat Completions
+//! API, and (via `OPENAI_BASE_URL`) any OpenAI-compatible proxy: local
+//! servers, gateways, Azure OpenAI, etc. all speak the same request/response
+//! shape, so one client covers all of them.
+//!
+//! Follows the same shape as `claude.rs`: `compile_to_hir` is a thin,
+//! largely untested network seam; `handle_response` is a pure function over
+//! `(status, response_body_json)` that does all the actual deciding, so
+//! every error path is unit-tested with canned JSON and no live API key.
+
+use reqwest::blocking::Client;
+use serde::{Deserialize, Serialize};
+
+use super::{Frontend, FrontendError, FrontendOutput, SYSTEM_PROMPT};
+use crate::hir;
+
+const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
+/// Configurable via `OPENAI_MODEL` -- OpenAI's model lineup moves faster
+/// than this file does.
+const DEFAULT_MODEL: &str = "gpt-4.1";
+
+#[derive(Debug)]
+pub struct OpenAIFrontend {
+    client: Client,
+    api_key: String,
+    base_url: String,
+    model: String,
+}
+
+impl OpenAIFrontend {
+    /// Construct a client using `OPENAI_API_KEY` (required), and the
+    /// optional `OPENAI_BASE_URL` / `OPENAI_MODEL` overrides, from the
+    /// environment.
+    pub fn from_env() -> Result<Self, FrontendError> {
+        Self::from_config(
+            std::env::var("OPENAI_API_KEY").ok(),
+            std::env::var("OPENAI_BASE_URL").ok(),
+            std::env::var("OPENAI_MODEL").ok(),
+        )
+    }
+
+    fn from_config(
+        api_key: Option<String>,
+        base_url: Option<String>,
+        model: Option<String>,
+    ) -> Result<Self, FrontendError> {
+        let api_key = api_key.ok_or_else(|| {
+            FrontendError::Failed(
+                "OPENAI_API_KEY is not set. Get an API key from \
+                 https://platform.openai.com/api-keys and set it, e.g. \
+                 `export OPENAI_API_KEY=sk-...` (for an OpenAI-compatible proxy, also set \
+                 OPENAI_BASE_URL)"
+                    .to_string(),
+            )
+        })?;
+        Ok(Self {
+            client: Client::new(),
+            api_key,
+            base_url: base_url.unwrap_or_else(|| DEFAULT_BASE_URL.to_string()),
+            model: model.unwrap_or_else(|| DEFAULT_MODEL.to_string()),
+        })
+    }
+
+    /// Dev/test hook: point at a different base URL (e.g. a local stub).
+    #[cfg(test)]
+    fn with_base_url(api_key: impl Into<String>, base_url: impl Into<String>) -> Self {
+        Self {
+            client: Client::new(),
+            api_key: api_key.into(),
+            base_url: base_url.into(),
+            model: DEFAULT_MODEL.to_string(),
+        }
+    }
+}
+
+fn chat_completions_url(base_url: &str) -> String {
+    format!("{}/chat/completions", base_url.trim_end_matches('/'))
+}
+
+#[derive(Serialize)]
+struct ChatCompletionsRequest<'a> {
+    model: &'a str,
+    messages: Vec<ChatMessage<'a>>,
+    response_format: ResponseFormat<'a>,
+}
+
+#[derive(Serialize)]
+struct ChatMessage<'a> {
+    role: &'a str,
+    content: &'a str,
+}
+
+#[derive(Serialize)]
+struct ResponseFormat<'a> {
+    #[serde(rename = "type")]
+    kind: &'a str,
+}
+
+#[derive(Deserialize)]
+struct ChatCompletionsResponse {
+    #[serde(default)]
+    choices: Vec<Choice>,
+    #[serde(default)]
+    error: Option<ApiError>,
+}
+
+#[derive(Deserialize)]
+struct Choice {
+    message: ChoiceMessage,
+    #[serde(default)]
+    finish_reason: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ChoiceMessage {
+    #[serde(default)]
+    content: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ApiError {
+    message: String,
+}
+
+impl Frontend for OpenAIFrontend {
+    fn compile_to_hir(&self, source: &str, file: &str) -> Result<FrontendOutput, FrontendError> {
+        let request = ChatCompletionsRequest {
+            model: &self.model,
+            messages: vec![
+                ChatMessage { role: "system", content: SYSTEM_PROMPT },
+                ChatMessage { role: "user", content: source },
+            ],
+            response_format: ResponseFormat { kind: "json_object" },
+        };
+
+        let response = self
+            .client
+            .post(chat_completions_url(&self.base_url))
+            .header("Authorization", format!("Bearer {}", self.api_key))
+            .json(&request)
+            .send()
+            .map_err(|e| {
+                FrontendError::Failed(format!("{file}: error: request to OpenAI API failed: {e}"))
+            })?;
+
+        let status = response.status().as_u16();
+        let body_text = response.text().map_err(|e| {
+            FrontendError::Failed(format!(
+                "{file}: error: failed to read OpenAI API response body: {e}"
+            ))
+        })?;
+
+        handle_response(status, &body_text, file)
+    }
+}
+
+/// Interpret one OpenAI (or compatible proxy) response as either a compiled
+/// [`FrontendOutput`] or a [`FrontendError`]. Pure and network-independent
+/// -- see the module-level doc comment.
+fn handle_response(status: u16, body_json: &str, file: &str) -> Result<FrontendOutput, FrontendError> {
+    let body: ChatCompletionsResponse = serde_json::from_str(body_json).map_err(|e| {
+        FrontendError::Failed(format!("{file}: error: failed to parse OpenAI API response: {e}"))
+    })?;
+
+    if !(200..300).contains(&status) {
+        let message = body
+            .error
+            .map(|e| e.message)
+            .unwrap_or_else(|| format!("HTTP {status}"));
+        return Err(FrontendError::Failed(format!(
+            "{file}: error: OpenAI API error: {message}"
+        )));
+    }
+
+    let choice = body.choices.first().ok_or_else(|| {
+        FrontendError::Failed(format!("{file}: error: OpenAI API response had no choices"))
+    })?;
+
+    if choice.finish_reason.as_deref() == Some("length") {
+        return Err(FrontendError::Failed(format!(
+            "{file}: error: OpenAI API response was truncated (finish_reason=length); \
+             try a smaller input or a higher token limit"
+        )));
+    }
+
+    let text = choice.message.content.as_deref().ok_or_else(|| {
+        FrontendError::Failed(format!(
+            "{file}: error: OpenAI API response had no text content"
+        ))
+    })?;
+
+    let hir = hir::parse_module(text)
+        .map_err(|e| FrontendError::Failed(format!("{file}: error: {e}")))?;
+
+    Ok(FrontendOutput { hir, diagnostics: Vec::new() })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hello_world_hir_json() -> String {
+        std::fs::read_to_string("tests/fixtures/hello_world.json").expect("fixture should exist")
+    }
+
+    #[test]
+    fn missing_api_key_fails_fast_with_a_helpful_message() {
+        let err = OpenAIFrontend::from_config(None, None, None).expect_err("no key should error");
+        assert!(matches!(err, FrontendError::Failed(_)));
+        assert!(err.to_string().contains("OPENAI_API_KEY"));
+    }
+
+    #[test]
+    fn present_api_key_constructs_with_defaults() {
+        let frontend = OpenAIFrontend::from_config(Some("sk-test".to_string()), None, None)
+            .expect("a present key should construct a client");
+        assert_eq!(frontend.base_url, DEFAULT_BASE_URL);
+        assert_eq!(frontend.model, DEFAULT_MODEL);
+    }
+
+    #[test]
+    fn base_url_and_model_overrides_are_honored() {
+        let frontend = OpenAIFrontend::from_config(
+            Some("sk-test".to_string()),
+            Some("http://localhost:8080/v1".to_string()),
+            Some("local-llama".to_string()),
+        )
+        .expect("should construct");
+        assert_eq!(frontend.base_url, "http://localhost:8080/v1");
+        assert_eq!(frontend.model, "local-llama");
+    }
+
+    #[test]
+    fn with_base_url_is_injectable_for_tests() {
+        let frontend = OpenAIFrontend::with_base_url("sk-test", "http://127.0.0.1:1");
+        assert_eq!(frontend.base_url, "http://127.0.0.1:1");
+    }
+
+    #[test]
+    fn chat_completions_url_appends_the_path_regardless_of_trailing_slash() {
+        assert_eq!(
+            chat_completions_url("https://api.openai.com/v1"),
+            "https://api.openai.com/v1/chat/completions"
+        );
+        assert_eq!(
+            chat_completions_url("http://localhost:8080/v1/"),
+            "http://localhost:8080/v1/chat/completions"
+        );
+    }
+
+    #[test]
+    fn request_serializes_with_expected_shape() {
+        let request = ChatCompletionsRequest {
+            model: DEFAULT_MODEL,
+            messages: vec![
+                ChatMessage { role: "system", content: "system prompt" },
+                ChatMessage { role: "user", content: "hello" },
+            ],
+            response_format: ResponseFormat { kind: "json_object" },
+        };
+        let json: serde_json::Value = serde_json::to_value(&request).unwrap();
+
+        assert_eq!(json["model"], DEFAULT_MODEL);
+        assert_eq!(json["messages"][1]["role"], "user");
+        assert_eq!(json["messages"][1]["content"], "hello");
+        assert_eq!(json["response_format"]["type"], "json_object");
+    }
+
+    #[test]
+    fn successful_response_extracts_hir_from_the_message_content() {
+        let hir_json = hello_world_hir_json();
+        let body = serde_json::json!({
+            "choices": [{"message": {"role": "assistant", "content": hir_json}, "finish_reason": "stop"}],
+        })
+        .to_string();
+
+        let output = handle_response(200, &body, "main.txt").expect("should succeed");
+        assert_eq!(output.hir.name, "main");
+        assert!(output.diagnostics.is_empty());
+    }
+
+    #[test]
+    fn http_error_status_surfaces_the_api_error_message() {
+        let body = serde_json::json!({
+            "error": {"message": "Incorrect API key provided", "type": "invalid_request_error"},
+        })
+        .to_string();
+
+        let err = handle_response(401, &body, "main.txt").expect_err("401 should fail");
+        assert!(err.to_string().contains("Incorrect API key provided"));
+    }
+
+    #[test]
+    fn length_finish_reason_is_treated_as_a_failure() {
+        let body = serde_json::json!({
+            "choices": [{"message": {"role": "assistant", "content": "{\"truncated"}, "finish_reason": "length"}],
+        })
+        .to_string();
+
+        let err = handle_response(200, &body, "main.txt").expect_err("truncation should fail");
+        assert!(err.to_string().contains("length"));
+    }
+
+    #[test]
+    fn response_with_no_choices_is_an_error() {
+        let body = serde_json::json!({ "choices": [] }).to_string();
+
+        let err = handle_response(200, &body, "main.txt").expect_err("no choices should fail");
+        assert!(err.to_string().contains("no choices"));
+    }
+
+    #[test]
+    fn response_with_null_content_is_an_error() {
+        let body = serde_json::json!({
+            "choices": [{"message": {"role": "assistant", "content": null}, "finish_reason": "stop"}],
+        })
+        .to_string();
+
+        let err = handle_response(200, &body, "main.txt").expect_err("null content should fail");
+        assert!(err.to_string().contains("no text content"));
+    }
+
+    #[test]
+    fn content_containing_invalid_hir_is_wrapped_as_an_error() {
+        let body = serde_json::json!({
+            "choices": [{"message": {"role": "assistant", "content": "not valid json"}, "finish_reason": "stop"}],
+        })
+        .to_string();
+
+        let err = handle_response(200, &body, "main.txt").expect_err("invalid HIR should fail");
+        assert!(err.to_string().contains("main.txt"));
+    }
+
+    #[test]
+    fn malformed_response_body_is_a_clear_parse_error() {
+        let err = handle_response(200, "not even json", "main.txt")
+            .expect_err("malformed body should fail");
+        assert!(err.to_string().contains("failed to parse"));
+    }
+}

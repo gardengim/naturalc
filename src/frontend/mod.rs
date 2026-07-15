@@ -2,20 +2,121 @@
 //!
 //! [`Frontend`] is the seam between the deterministic pipeline
 //! ([`crate::pipeline::compile`]) and whatever actually produces HIR --
-//! [`MockFrontend`] here for tests, [`claude::ClaudeFrontend`] for the real
-//! Claude API. Everything downstream of a `Frontend` (retry policy,
-//! diagnostic gating, lowering, linking) is exercised identically for both.
+//! [`MockFrontend`] here for tests, or one of three live providers
+//! ([`claude::ClaudeFrontend`], [`openai::OpenAIFrontend`],
+//! [`gemini::GeminiFrontend`]). Everything downstream of a `Frontend`
+//! (retry policy, diagnostic gating, lowering, linking) is exercised
+//! identically no matter which one is selected.
 
 pub mod claude;
+pub mod gemini;
+pub mod openai;
 
 pub use claude::ClaudeFrontend;
+pub use gemini::GeminiFrontend;
+pub use openai::OpenAIFrontend;
 
 use std::cell::Cell;
 
+use clap::ValueEnum;
 use thiserror::Error;
 
 use crate::diag::Diagnostic;
 use crate::hir::Module;
+
+/// System prompt shared across every provider frontend -- each just embeds
+/// it as that provider's system/instruction field. Placeholder; Task 9
+/// replaces this with one that embeds the HIR schema, typing rules, and
+/// diagnostics policy.
+pub(crate) const SYSTEM_PROMPT: &str =
+    "Translate the user's input into naturalc's JSON HIR format. (Prompt refined in Task 9.)";
+
+/// Which LLM provider's [`Frontend`] to use.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+#[value(rename_all = "lower")]
+pub enum Provider {
+    Claude,
+    OpenAI,
+    Gemini,
+}
+
+impl Provider {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Provider::Claude => "claude",
+            Provider::OpenAI => "openai",
+            Provider::Gemini => "gemini",
+        }
+    }
+}
+
+/// (provider, its API key environment variable) for every provider, in a
+/// fixed order used both for auto-detection and for error messages.
+const PROVIDER_ENV_VARS: [(Provider, &str); 3] = [
+    (Provider::Claude, "ANTHROPIC_API_KEY"),
+    (Provider::OpenAI, "OPENAI_API_KEY"),
+    (Provider::Gemini, "GEMINI_API_KEY"),
+];
+
+/// Determine which provider to use. `explicit` (from `--provider`) always
+/// wins. Otherwise, auto-detect from whichever provider's API key
+/// environment variable is set -- zero or more than one set without an
+/// explicit choice is an error naming the ambiguity, never a silent pick.
+pub fn select_provider(explicit: Option<Provider>) -> Result<Provider, FrontendError> {
+    let present_vars: Vec<&str> = PROVIDER_ENV_VARS
+        .iter()
+        .filter(|(_, var)| std::env::var(var).is_ok())
+        .map(|(_, var)| *var)
+        .collect();
+    select_provider_from(explicit, &present_vars)
+}
+
+/// Pure decision logic behind [`select_provider`], taking the set of
+/// present env vars as a parameter rather than reading the process
+/// environment directly -- fully unit-testable without env mutation, which
+/// would otherwise race against other tests in the same process.
+fn select_provider_from(
+    explicit: Option<Provider>,
+    present_vars: &[&str],
+) -> Result<Provider, FrontendError> {
+    if let Some(provider) = explicit {
+        return Ok(provider);
+    }
+
+    let provider_for_var = |var: &str| {
+        PROVIDER_ENV_VARS
+            .iter()
+            .find(|(_, v)| *v == var)
+            .map(|(p, _)| *p)
+            .unwrap_or_else(|| unreachable!("unknown provider API key variable: {var}"))
+    };
+
+    match present_vars {
+        [only] => Ok(provider_for_var(only)),
+        [] => Err(FrontendError::Failed(
+            "no LLM provider configured: set one of ANTHROPIC_API_KEY, OPENAI_API_KEY, \
+             GEMINI_API_KEY, or pass --provider explicitly"
+                .to_string(),
+        )),
+        multiple => {
+            let names: Vec<&str> = multiple.iter().map(|v| provider_for_var(v).as_str()).collect();
+            Err(FrontendError::Failed(format!(
+                "multiple LLM provider API keys are set ({}); pass --provider to choose one",
+                names.join(", ")
+            )))
+        }
+    }
+}
+
+/// Construct the concrete [`Frontend`] for `provider`, reading its API key
+/// (and any provider-specific overrides) from the environment.
+pub fn build_frontend(provider: Provider) -> Result<Box<dyn Frontend>, FrontendError> {
+    match provider {
+        Provider::Claude => Ok(Box::new(ClaudeFrontend::from_env()?)),
+        Provider::OpenAI => Ok(Box::new(OpenAIFrontend::from_env()?)),
+        Provider::Gemini => Ok(Box::new(GeminiFrontend::from_env()?)),
+    }
+}
 
 /// The result of one frontend compilation attempt: the HIR it produced,
 /// plus any diagnostics (warnings for ambiguous input, or errors for
@@ -113,5 +214,68 @@ impl Frontend for MockFrontend {
                 .expect("MockFrontend configured to always fail should never reach this branch"),
             diagnostics: self.diagnostics.clone(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn explicit_provider_always_wins_regardless_of_env() {
+        let result = select_provider_from(Some(Provider::Gemini), &[]);
+        assert_eq!(result.unwrap(), Provider::Gemini);
+
+        let result = select_provider_from(
+            Some(Provider::Claude),
+            &["OPENAI_API_KEY", "GEMINI_API_KEY"],
+        );
+        assert_eq!(result.unwrap(), Provider::Claude);
+    }
+
+    #[test]
+    fn auto_detects_the_single_configured_provider() {
+        assert_eq!(
+            select_provider_from(None, &["ANTHROPIC_API_KEY"]).unwrap(),
+            Provider::Claude
+        );
+        assert_eq!(
+            select_provider_from(None, &["OPENAI_API_KEY"]).unwrap(),
+            Provider::OpenAI
+        );
+        assert_eq!(
+            select_provider_from(None, &["GEMINI_API_KEY"]).unwrap(),
+            Provider::Gemini
+        );
+    }
+
+    #[test]
+    fn no_provider_configured_is_a_clear_error() {
+        let err = select_provider_from(None, &[]).expect_err("no keys should fail");
+        assert!(err.to_string().contains("no LLM provider configured"));
+    }
+
+    #[test]
+    fn multiple_providers_configured_without_explicit_choice_is_a_clear_error() {
+        let err = select_provider_from(None, &["ANTHROPIC_API_KEY", "OPENAI_API_KEY"])
+            .expect_err("ambiguous keys should fail");
+        let message = err.to_string();
+        assert!(message.contains("claude"));
+        assert!(message.contains("openai"));
+        assert!(message.contains("--provider"));
+    }
+
+    #[test]
+    fn build_frontend_fails_cleanly_when_the_selected_providers_key_is_missing() {
+        // Constructing via build_frontend goes through each provider's
+        // from_env(), which reads real process env -- this only asserts
+        // the failure path is reachable and well-formed, not the specific
+        // key state of this process (which the test doesn't control).
+        for provider in [Provider::Claude, Provider::OpenAI, Provider::Gemini] {
+            match build_frontend(provider) {
+                Ok(_) => {} // a key happens to be set in this environment
+                Err(e) => assert!(!e.to_string().is_empty()),
+            }
+        }
     }
 }

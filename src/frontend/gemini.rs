@@ -1,0 +1,347 @@
+//! `GeminiFrontend` -- a [`Frontend`] backed by Google's Gemini
+//! `generateContent` API.
+//!
+//! Follows the same shape as `claude.rs`/`openai.rs`: `compile_to_hir` is a
+//! thin, largely untested network seam; `handle_response` is a pure
+//! function over `(status, response_body_json)` that does all the actual
+//! deciding, so every error path is unit-tested with canned JSON and no
+//! live API key.
+
+use reqwest::blocking::Client;
+use serde::{Deserialize, Serialize};
+
+use super::{Frontend, FrontendError, FrontendOutput, SYSTEM_PROMPT};
+use crate::hir;
+
+const DEFAULT_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1beta";
+/// Configurable via `GEMINI_MODEL` -- Gemini's model lineup moves faster
+/// than this file does.
+const DEFAULT_MODEL: &str = "gemini-2.5-pro";
+
+#[derive(Debug)]
+pub struct GeminiFrontend {
+    client: Client,
+    api_key: String,
+    base_url: String,
+    model: String,
+}
+
+impl GeminiFrontend {
+    /// Construct a client using `GEMINI_API_KEY` (required) and the
+    /// optional `GEMINI_MODEL` override, from the environment.
+    pub fn from_env() -> Result<Self, FrontendError> {
+        Self::from_config(std::env::var("GEMINI_API_KEY").ok(), std::env::var("GEMINI_MODEL").ok())
+    }
+
+    fn from_config(api_key: Option<String>, model: Option<String>) -> Result<Self, FrontendError> {
+        let api_key = api_key.ok_or_else(|| {
+            FrontendError::Failed(
+                "GEMINI_API_KEY is not set. Get an API key from \
+                 https://aistudio.google.com/apikey and set it, e.g. \
+                 `export GEMINI_API_KEY=...`"
+                    .to_string(),
+            )
+        })?;
+        Ok(Self {
+            client: Client::new(),
+            api_key,
+            base_url: DEFAULT_BASE_URL.to_string(),
+            model: model.unwrap_or_else(|| DEFAULT_MODEL.to_string()),
+        })
+    }
+
+    /// Dev/test hook: point at a different base URL (e.g. a local stub).
+    #[cfg(test)]
+    fn with_base_url(api_key: impl Into<String>, base_url: impl Into<String>) -> Self {
+        Self {
+            client: Client::new(),
+            api_key: api_key.into(),
+            base_url: base_url.into(),
+            model: DEFAULT_MODEL.to_string(),
+        }
+    }
+}
+
+/// Gemini takes the API key as a query parameter rather than a header.
+fn generate_content_url(base_url: &str, model: &str, api_key: &str) -> String {
+    format!(
+        "{}/models/{model}:generateContent?key={api_key}",
+        base_url.trim_end_matches('/')
+    )
+}
+
+#[derive(Serialize)]
+struct GenerateContentRequest<'a> {
+    contents: Vec<Content<'a>>,
+    #[serde(rename = "systemInstruction")]
+    system_instruction: SystemInstruction<'a>,
+}
+
+#[derive(Serialize)]
+struct Content<'a> {
+    role: &'a str,
+    parts: Vec<Part<'a>>,
+}
+
+#[derive(Serialize)]
+struct Part<'a> {
+    text: &'a str,
+}
+
+#[derive(Serialize)]
+struct SystemInstruction<'a> {
+    parts: Vec<Part<'a>>,
+}
+
+#[derive(Deserialize)]
+struct GenerateContentResponse {
+    #[serde(default)]
+    candidates: Vec<Candidate>,
+    #[serde(default)]
+    error: Option<ApiError>,
+}
+
+#[derive(Deserialize)]
+struct Candidate {
+    #[serde(default)]
+    content: Option<CandidateContent>,
+    #[serde(rename = "finishReason", default)]
+    finish_reason: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct CandidateContent {
+    #[serde(default)]
+    parts: Vec<ResponsePart>,
+}
+
+#[derive(Deserialize)]
+struct ResponsePart {
+    #[serde(default)]
+    text: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ApiError {
+    message: String,
+}
+
+impl Frontend for GeminiFrontend {
+    fn compile_to_hir(&self, source: &str, file: &str) -> Result<FrontendOutput, FrontendError> {
+        let request = GenerateContentRequest {
+            contents: vec![Content { role: "user", parts: vec![Part { text: source }] }],
+            system_instruction: SystemInstruction { parts: vec![Part { text: SYSTEM_PROMPT }] },
+        };
+
+        let url = generate_content_url(&self.base_url, &self.model, &self.api_key);
+
+        let response = self.client.post(url).json(&request).send().map_err(|e| {
+            FrontendError::Failed(format!("{file}: error: request to Gemini API failed: {e}"))
+        })?;
+
+        let status = response.status().as_u16();
+        let body_text = response.text().map_err(|e| {
+            FrontendError::Failed(format!(
+                "{file}: error: failed to read Gemini API response body: {e}"
+            ))
+        })?;
+
+        handle_response(status, &body_text, file)
+    }
+}
+
+/// Interpret one Gemini response as either a compiled [`FrontendOutput`] or
+/// a [`FrontendError`]. Pure and network-independent -- see the
+/// module-level doc comment.
+fn handle_response(status: u16, body_json: &str, file: &str) -> Result<FrontendOutput, FrontendError> {
+    let body: GenerateContentResponse = serde_json::from_str(body_json).map_err(|e| {
+        FrontendError::Failed(format!("{file}: error: failed to parse Gemini API response: {e}"))
+    })?;
+
+    if !(200..300).contains(&status) {
+        let message = body
+            .error
+            .map(|e| e.message)
+            .unwrap_or_else(|| format!("HTTP {status}"));
+        return Err(FrontendError::Failed(format!(
+            "{file}: error: Gemini API error: {message}"
+        )));
+    }
+
+    let candidate = body.candidates.first().ok_or_else(|| {
+        FrontendError::Failed(format!("{file}: error: Gemini API response had no candidates"))
+    })?;
+
+    if candidate.finish_reason.as_deref() == Some("MAX_TOKENS") {
+        return Err(FrontendError::Failed(format!(
+            "{file}: error: Gemini API response was truncated (finishReason=MAX_TOKENS); \
+             try a smaller input or a higher token limit"
+        )));
+    }
+
+    let text = candidate
+        .content
+        .as_ref()
+        .and_then(|c| c.parts.first())
+        .and_then(|p| p.text.as_deref())
+        .ok_or_else(|| {
+            FrontendError::Failed(format!(
+                "{file}: error: Gemini API response had no text content"
+            ))
+        })?;
+
+    let hir = hir::parse_module(text)
+        .map_err(|e| FrontendError::Failed(format!("{file}: error: {e}")))?;
+
+    Ok(FrontendOutput { hir, diagnostics: Vec::new() })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hello_world_hir_json() -> String {
+        std::fs::read_to_string("tests/fixtures/hello_world.json").expect("fixture should exist")
+    }
+
+    #[test]
+    fn missing_api_key_fails_fast_with_a_helpful_message() {
+        let err = GeminiFrontend::from_config(None, None).expect_err("no key should error");
+        assert!(matches!(err, FrontendError::Failed(_)));
+        assert!(err.to_string().contains("GEMINI_API_KEY"));
+    }
+
+    #[test]
+    fn present_api_key_constructs_with_defaults() {
+        let frontend = GeminiFrontend::from_config(Some("test-key".to_string()), None)
+            .expect("a present key should construct a client");
+        assert_eq!(frontend.base_url, DEFAULT_BASE_URL);
+        assert_eq!(frontend.model, DEFAULT_MODEL);
+    }
+
+    #[test]
+    fn model_override_is_honored() {
+        let frontend =
+            GeminiFrontend::from_config(Some("test-key".to_string()), Some("gemini-flash".to_string()))
+                .expect("should construct");
+        assert_eq!(frontend.model, "gemini-flash");
+    }
+
+    #[test]
+    fn with_base_url_is_injectable_for_tests() {
+        let frontend = GeminiFrontend::with_base_url("test-key", "http://127.0.0.1:1");
+        assert_eq!(frontend.base_url, "http://127.0.0.1:1");
+    }
+
+    #[test]
+    fn generate_content_url_embeds_model_and_key_regardless_of_trailing_slash() {
+        assert_eq!(
+            generate_content_url(
+                "https://generativelanguage.googleapis.com/v1beta",
+                "gemini-2.5-pro",
+                "secret"
+            ),
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:generateContent?key=secret"
+        );
+        assert_eq!(
+            generate_content_url("http://localhost:8080/", "local-model", "secret"),
+            "http://localhost:8080/models/local-model:generateContent?key=secret"
+        );
+    }
+
+    #[test]
+    fn request_serializes_with_expected_shape() {
+        let request = GenerateContentRequest {
+            contents: vec![Content { role: "user", parts: vec![Part { text: "hello" }] }],
+            system_instruction: SystemInstruction {
+                parts: vec![Part { text: "system prompt" }],
+            },
+        };
+        let json: serde_json::Value = serde_json::to_value(&request).unwrap();
+
+        assert_eq!(json["contents"][0]["role"], "user");
+        assert_eq!(json["contents"][0]["parts"][0]["text"], "hello");
+        assert_eq!(json["systemInstruction"]["parts"][0]["text"], "system prompt");
+    }
+
+    #[test]
+    fn successful_response_extracts_hir_from_the_first_part() {
+        let hir_json = hello_world_hir_json();
+        let body = serde_json::json!({
+            "candidates": [{
+                "content": {"parts": [{"text": hir_json}], "role": "model"},
+                "finishReason": "STOP",
+            }],
+        })
+        .to_string();
+
+        let output = handle_response(200, &body, "main.txt").expect("should succeed");
+        assert_eq!(output.hir.name, "main");
+        assert!(output.diagnostics.is_empty());
+    }
+
+    #[test]
+    fn http_error_status_surfaces_the_api_error_message() {
+        let body = serde_json::json!({
+            "error": {"code": 400, "message": "API key not valid", "status": "INVALID_ARGUMENT"},
+        })
+        .to_string();
+
+        let err = handle_response(400, &body, "main.txt").expect_err("400 should fail");
+        assert!(err.to_string().contains("API key not valid"));
+    }
+
+    #[test]
+    fn max_tokens_finish_reason_is_treated_as_a_failure() {
+        let body = serde_json::json!({
+            "candidates": [{
+                "content": {"parts": [{"text": "{\"truncated"}], "role": "model"},
+                "finishReason": "MAX_TOKENS",
+            }],
+        })
+        .to_string();
+
+        let err = handle_response(200, &body, "main.txt").expect_err("truncation should fail");
+        assert!(err.to_string().contains("MAX_TOKENS"));
+    }
+
+    #[test]
+    fn response_with_no_candidates_is_an_error() {
+        let body = serde_json::json!({ "candidates": [] }).to_string();
+
+        let err = handle_response(200, &body, "main.txt").expect_err("no candidates should fail");
+        assert!(err.to_string().contains("no candidates"));
+    }
+
+    #[test]
+    fn response_with_no_parts_is_an_error() {
+        let body = serde_json::json!({
+            "candidates": [{"content": {"parts": []}, "finishReason": "STOP"}],
+        })
+        .to_string();
+
+        let err = handle_response(200, &body, "main.txt").expect_err("no parts should fail");
+        assert!(err.to_string().contains("no text content"));
+    }
+
+    #[test]
+    fn text_containing_invalid_hir_is_wrapped_as_an_error() {
+        let body = serde_json::json!({
+            "candidates": [{
+                "content": {"parts": [{"text": "not valid json"}], "role": "model"},
+                "finishReason": "STOP",
+            }],
+        })
+        .to_string();
+
+        let err = handle_response(200, &body, "main.txt").expect_err("invalid HIR should fail");
+        assert!(err.to_string().contains("main.txt"));
+    }
+
+    #[test]
+    fn malformed_response_body_is_a_clear_parse_error() {
+        let err = handle_response(200, "not even json", "main.txt")
+            .expect_err("malformed body should fail");
+        assert!(err.to_string().contains("failed to parse"));
+    }
+}

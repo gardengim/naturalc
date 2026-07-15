@@ -12,18 +12,13 @@
 use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
 
-use super::{Frontend, FrontendError, FrontendOutput};
+use super::{Frontend, FrontendError, FrontendOutput, SYSTEM_PROMPT};
 use crate::hir;
 
 const API_URL: &str = "https://api.anthropic.com/v1/messages";
 const ANTHROPIC_VERSION: &str = "2023-06-01";
 const MODEL: &str = "claude-opus-4-8";
 const MAX_TOKENS: u32 = 16000;
-
-/// Placeholder system prompt -- Task 9 replaces this with one that embeds
-/// the HIR schema, typing rules, and diagnostics policy.
-const SYSTEM_PROMPT: &str =
-    "Translate the user's input into naturalc's JSON HIR format. (Prompt refined in Task 9.)";
 
 #[derive(Debug)]
 pub struct ClaudeFrontend {

@@ -4,6 +4,8 @@ use std::path::PathBuf;
 
 use clap::{Parser, ValueEnum};
 
+use crate::frontend::Provider;
+
 /// Compile natural language to native machine code.
 #[derive(Parser, Debug)]
 #[command(
@@ -31,6 +33,11 @@ pub struct Args {
     /// Optimization level (0-3)
     #[arg(short = 'O', default_value = "0", value_parser = clap::value_parser!(u8).range(0..=3))]
     pub opt_level: u8,
+
+    /// Which LLM provider to use. If omitted, auto-detected from whichever
+    /// provider's API key environment variable is set.
+    #[arg(long = "provider", value_enum)]
+    pub provider: Option<Provider>,
 
     /// Print pipeline stage timings and token usage
     #[arg(short = 'v', long = "verbose")]
@@ -64,7 +71,21 @@ mod tests {
         assert!(!args.compile_only);
         assert_eq!(args.emit, None);
         assert_eq!(args.opt_level, 0);
+        assert_eq!(args.provider, None);
         assert!(!args.verbose);
+    }
+
+    #[test]
+    fn provider_flag_is_parsed() {
+        assert_eq!(parse(&["input.txt", "--provider=claude"]).provider, Some(Provider::Claude));
+        assert_eq!(parse(&["input.txt", "--provider=openai"]).provider, Some(Provider::OpenAI));
+        assert_eq!(parse(&["input.txt", "--provider=gemini"]).provider, Some(Provider::Gemini));
+    }
+
+    #[test]
+    fn invalid_provider_value_is_rejected() {
+        let full = ["naturalc", "input.txt", "--provider=llama"];
+        assert!(Args::try_parse_from(full).is_err());
     }
 
     #[test]
