@@ -1,0 +1,23 @@
+{
+  "name": "main",
+  "exports": [],
+  "imports": [],
+  "functions": [
+    {
+      "name": "main",
+      "params": [],
+      "ret_ty": "i64",
+      "body": [
+        {
+          "kind": "assign",
+          "name": "x",
+          "value": { "kind": "int_lit", "value": 5, "ty": "i64" }
+        },
+        {
+          "kind": "return",
+          "value": { "kind": "int_lit", "value": 0, "ty": "i64" }
+        }
+      ]
+    }
+  ]
+}

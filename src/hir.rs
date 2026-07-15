@@ -5,7 +5,7 @@
 //! concrete type even when the input source omits one — untyped-ness exists
 //! only in the input, never in this representation.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -23,7 +23,8 @@ pub enum HirError {
 
 /// Name of the built-in print intrinsic. It is not declared via `imports` —
 /// validation and lowering recognize it directly, taking exactly one
-/// [`Ty::Str`] argument and returning [`Ty::Unit`].
+/// argument of type [`Ty::Str`], [`Ty::I64`], or [`Ty::F64`], and returning
+/// [`Ty::Unit`].
 pub const PRINT_INTRINSIC: &str = "print";
 
 /// A value type in the HIR.
@@ -35,6 +36,29 @@ pub enum Ty {
     Bool,
     Str,
     Unit,
+}
+
+/// A binary operator. Arithmetic operators (`Add`..`Rem`) require operands
+/// of the same numeric type and produce that same type; comparisons
+/// (`Eq`..`Ge`) require numeric operands and produce [`Ty::Bool`]; logical
+/// operators (`And`, `Or`) require [`Ty::Bool`] operands and produce
+/// [`Ty::Bool`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BinOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Rem,
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    And,
+    Or,
 }
 
 /// A single function parameter.
@@ -55,6 +79,7 @@ pub enum Expr {
     StrLit { value: String, ty: Ty },
     Var { name: String, ty: Ty },
     Call { callee: String, args: Vec<Expr>, ty: Ty },
+    Binary { op: BinOp, lhs: Box<Expr>, rhs: Box<Expr>, ty: Ty },
 }
 
 impl Expr {
@@ -66,7 +91,8 @@ impl Expr {
             | Expr::BoolLit { ty, .. }
             | Expr::StrLit { ty, .. }
             | Expr::Var { ty, .. }
-            | Expr::Call { ty, .. } => *ty,
+            | Expr::Call { ty, .. }
+            | Expr::Binary { ty, .. } => *ty,
         }
     }
 }
@@ -81,6 +107,19 @@ pub enum Stmt {
     Return {
         #[serde(default)]
         value: Option<Expr>,
+    },
+    /// Declares a new local variable, initialized from `value`. `ty` must
+    /// match `value`'s type exactly — no implicit coercion.
+    Let {
+        name: String,
+        ty: Ty,
+        value: Expr,
+    },
+    /// Reassigns an already-declared local variable or parameter. The new
+    /// value's type must match the variable's declared type exactly.
+    Assign {
+        name: String,
+        value: Expr,
     },
 }
 
@@ -131,8 +170,11 @@ pub fn parse_module(json: &str) -> Result<Module, HirError> {
 
 /// Run semantic checks over an already-deserialized module: every call
 /// target resolves to a known function (module-local, imported, or the
-/// `print` intrinsic) with matching arity, and every variable reference
-/// resolves to an in-scope parameter.
+/// `print` intrinsic) with matching arity; every variable reference and
+/// assignment resolves to an in-scope, correctly-typed binding; every
+/// binary operator's operands agree in type and the node's declared result
+/// type matches what the operator actually produces; and every literal's
+/// declared type matches its own kind.
 pub fn validate(module: &Module) -> Result<(), HirError> {
     let local_arity: HashMap<&str, usize> = module
         .functions
@@ -146,17 +188,21 @@ pub fn validate(module: &Module) -> Result<(), HirError> {
         .collect();
 
     for function in &module.functions {
-        let scope: HashSet<&str> = function.params.iter().map(|p| p.name.as_str()).collect();
+        let mut scope: HashMap<&str, Ty> = function
+            .params
+            .iter()
+            .map(|p| (p.name.as_str(), p.ty))
+            .collect();
         for stmt in &function.body {
-            validate_stmt(stmt, &scope, &local_arity, &import_arity, &function.name)?;
+            validate_stmt(stmt, &mut scope, &local_arity, &import_arity, &function.name)?;
         }
     }
     Ok(())
 }
 
-fn validate_stmt(
-    stmt: &Stmt,
-    scope: &HashSet<&str>,
+fn validate_stmt<'a>(
+    stmt: &'a Stmt,
+    scope: &mut HashMap<&'a str, Ty>,
     local_arity: &HashMap<&str, usize>,
     import_arity: &HashMap<&str, usize>,
     in_function: &str,
@@ -167,30 +213,71 @@ fn validate_stmt(
             validate_expr(expr, scope, local_arity, import_arity, in_function)
         }
         Stmt::Return { value: None } => Ok(()),
+        Stmt::Let { name, ty, value } => {
+            validate_expr(value, scope, local_arity, import_arity, in_function)?;
+            if value.ty() != *ty {
+                return Err(HirError::Semantic(format!(
+                    "in function `{in_function}`: let `{name}` declared as {:?} but initializer has type {:?}",
+                    ty,
+                    value.ty()
+                )));
+            }
+            scope.insert(name.as_str(), *ty);
+            Ok(())
+        }
+        Stmt::Assign { name, value } => {
+            validate_expr(value, scope, local_arity, import_arity, in_function)?;
+            let declared_ty = scope.get(name.as_str()).copied().ok_or_else(|| {
+                HirError::Semantic(format!(
+                    "in function `{in_function}`: assignment to undeclared variable `{name}`"
+                ))
+            })?;
+            if value.ty() != declared_ty {
+                return Err(HirError::Semantic(format!(
+                    "in function `{in_function}`: cannot assign {:?} to `{name}` of type {:?}",
+                    value.ty(),
+                    declared_ty
+                )));
+            }
+            Ok(())
+        }
     }
 }
 
 fn validate_expr(
     expr: &Expr,
-    scope: &HashSet<&str>,
+    scope: &HashMap<&str, Ty>,
     local_arity: &HashMap<&str, usize>,
     import_arity: &HashMap<&str, usize>,
     in_function: &str,
 ) -> Result<(), HirError> {
     match expr {
-        Expr::IntLit { .. } | Expr::FloatLit { .. } | Expr::BoolLit { .. } | Expr::StrLit { .. } => {
-            Ok(())
-        }
-        Expr::Var { name, .. } => {
-            if scope.contains(name.as_str()) {
-                Ok(())
-            } else {
-                Err(HirError::Semantic(format!(
-                    "in function `{in_function}`: unresolved variable `{name}`"
-                )))
-            }
-        }
-        Expr::Call { callee, args, .. } => {
+        Expr::IntLit { ty, .. } if *ty != Ty::I64 => Err(HirError::Semantic(format!(
+            "in function `{in_function}`: integer literal declared as {ty:?}, expected i64"
+        ))),
+        Expr::IntLit { .. } => Ok(()),
+        Expr::FloatLit { ty, .. } if *ty != Ty::F64 => Err(HirError::Semantic(format!(
+            "in function `{in_function}`: float literal declared as {ty:?}, expected f64"
+        ))),
+        Expr::FloatLit { .. } => Ok(()),
+        Expr::BoolLit { ty, .. } if *ty != Ty::Bool => Err(HirError::Semantic(format!(
+            "in function `{in_function}`: bool literal declared as {ty:?}, expected bool"
+        ))),
+        Expr::BoolLit { .. } => Ok(()),
+        Expr::StrLit { ty, .. } if *ty != Ty::Str => Err(HirError::Semantic(format!(
+            "in function `{in_function}`: string literal declared as {ty:?}, expected str"
+        ))),
+        Expr::StrLit { .. } => Ok(()),
+        Expr::Var { name, ty } => match scope.get(name.as_str()) {
+            None => Err(HirError::Semantic(format!(
+                "in function `{in_function}`: unresolved variable `{name}`"
+            ))),
+            Some(actual_ty) if *actual_ty != *ty => Err(HirError::Semantic(format!(
+                "in function `{in_function}`: variable `{name}` referenced as {ty:?} but declared as {actual_ty:?}"
+            ))),
+            Some(_) => Ok(()),
+        },
+        Expr::Call { callee, args, ty } => {
             for arg in args {
                 validate_expr(arg, scope, local_arity, import_arity, in_function)?;
             }
@@ -210,8 +297,64 @@ fn validate_expr(
                     "in function `{in_function}`: `{callee}` expects {expected} argument(s), got {}",
                     args.len()
                 ))),
-                Some(_) => Ok(()),
+                Some(_) => {
+                    if callee == PRINT_INTRINSIC
+                        && !matches!(args[0].ty(), Ty::Str | Ty::I64 | Ty::F64)
+                    {
+                        return Err(HirError::Semantic(format!(
+                            "in function `{in_function}`: print does not support arguments of type {:?}",
+                            args[0].ty()
+                        )));
+                    }
+                    let _ = ty;
+                    Ok(())
+                }
             }
+        }
+        Expr::Binary { op, lhs, rhs, ty } => {
+            validate_expr(lhs, scope, local_arity, import_arity, in_function)?;
+            validate_expr(rhs, scope, local_arity, import_arity, in_function)?;
+
+            let (lhs_ty, rhs_ty) = (lhs.ty(), rhs.ty());
+            if lhs_ty != rhs_ty {
+                return Err(HirError::Semantic(format!(
+                    "in function `{in_function}`: `{op:?}` operands have mismatched types {lhs_ty:?} and {rhs_ty:?}"
+                )));
+            }
+
+            let expected_result_ty = match op {
+                BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem => {
+                    if !matches!(lhs_ty, Ty::I64 | Ty::F64) {
+                        return Err(HirError::Semantic(format!(
+                            "in function `{in_function}`: `{op:?}` requires numeric operands, got {lhs_ty:?}"
+                        )));
+                    }
+                    lhs_ty
+                }
+                BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+                    if !matches!(lhs_ty, Ty::I64 | Ty::F64) {
+                        return Err(HirError::Semantic(format!(
+                            "in function `{in_function}`: `{op:?}` requires numeric operands, got {lhs_ty:?}"
+                        )));
+                    }
+                    Ty::Bool
+                }
+                BinOp::And | BinOp::Or => {
+                    if lhs_ty != Ty::Bool {
+                        return Err(HirError::Semantic(format!(
+                            "in function `{in_function}`: `{op:?}` requires bool operands, got {lhs_ty:?}"
+                        )));
+                    }
+                    Ty::Bool
+                }
+            };
+
+            if *ty != expected_result_ty {
+                return Err(HirError::Semantic(format!(
+                    "in function `{in_function}`: `{op:?}` result declared as {ty:?} but should be {expected_result_ty:?}"
+                )));
+            }
+            Ok(())
         }
     }
 }

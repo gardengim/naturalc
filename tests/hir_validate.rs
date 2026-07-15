@@ -51,6 +51,51 @@ fn unresolved_name_is_rejected_with_a_semantic_error() {
 }
 
 #[test]
+fn binary_operand_type_mismatch_is_rejected_with_a_semantic_error() {
+    let json = fixture("malformed_type_mismatch.json");
+    let err = hir::parse_module(&json).expect_err("i64 + f64 should fail validation");
+
+    assert!(matches!(err, HirError::Semantic(_)));
+    assert!(err.to_string().contains("mismatched types"));
+}
+
+#[test]
+fn assign_to_undeclared_variable_is_rejected_with_a_semantic_error() {
+    let json = fixture("malformed_assign_undeclared.json");
+    let err = hir::parse_module(&json).expect_err("assign to undeclared variable should fail");
+
+    assert!(matches!(err, HirError::Semantic(_)));
+    assert!(err.to_string().contains("undeclared variable"));
+}
+
+#[test]
+fn let_type_mismatch_is_rejected_with_a_semantic_error() {
+    let json = fixture("malformed_let_type_mismatch.json");
+    let err = hir::parse_module(&json).expect_err("let with mismatched initializer should fail");
+
+    assert!(matches!(err, HirError::Semantic(_)));
+    assert!(err.to_string().contains("initializer has type"));
+}
+
+#[test]
+fn arithmetic_fixture_parses_and_validates() {
+    let json = fixture("arithmetic.json");
+    hir::parse_module(&json).expect("arithmetic fixture should parse and validate");
+}
+
+#[test]
+fn div_mod_fixture_parses_and_validates() {
+    let json = fixture("div_mod.json");
+    hir::parse_module(&json).expect("div_mod fixture should parse and validate");
+}
+
+#[test]
+fn float_arithmetic_fixture_parses_and_validates() {
+    let json = fixture("float_arithmetic.json");
+    hir::parse_module(&json).expect("float_arithmetic fixture should parse and validate");
+}
+
+#[test]
 fn all_four_malformed_fixtures_produce_distinct_error_messages() {
     let names = [
         "malformed_unknown_field.json",
