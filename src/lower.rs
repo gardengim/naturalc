@@ -89,37 +89,16 @@ fn lower_function(function: &Function, ctx: &mut LowerCtx) -> Result<String, Low
     let mut instructions = Vec::new();
     let mut reg = 0usize;
     let mut locals: Locals = HashMap::new();
-    let mut terminated = false;
 
-    for stmt in &function.body {
-        match stmt {
-            Stmt::Expr { expr } => {
-                lower_print_call(expr, ctx, &mut instructions, &mut reg, &locals)?;
-            }
-            Stmt::Return { value } => {
-                instructions.push(lower_return(value, is_entry, function.ret_ty, &mut reg, &locals)?);
-                terminated = true;
-            }
-            Stmt::Let { name, ty, value } => {
-                let operand = lower_expr(value, &mut instructions, &mut reg, &locals)?;
-                let llvm_ty = map_ty(*ty);
-                let ptr_reg = next_reg(&mut reg);
-                instructions.push(format!("  {ptr_reg} = alloca {llvm_ty}"));
-                instructions.push(format!("  store {llvm_ty} {operand}, ptr {ptr_reg}"));
-                locals.insert(name.clone(), (ptr_reg, *ty));
-            }
-            Stmt::Assign { name, value } => {
-                let operand = lower_expr(value, &mut instructions, &mut reg, &locals)?;
-                let (ptr_reg, ty) = locals.get(name).cloned().ok_or_else(|| {
-                    LowerError::Unsupported(format!(
-                        "assignment to unknown variable `{name}` during lowering"
-                    ))
-                })?;
-                let llvm_ty = map_ty(ty);
-                instructions.push(format!("  store {llvm_ty} {operand}, ptr {ptr_reg}"));
-            }
-        }
-    }
+    let terminated = lower_stmts(
+        &function.body,
+        ctx,
+        &mut instructions,
+        &mut reg,
+        &mut locals,
+        is_entry,
+        function.ret_ty,
+    )?;
 
     if !terminated {
         if is_entry {
@@ -140,6 +119,151 @@ fn lower_function(function: &Function, ctx: &mut LowerCtx) -> Result<String, Low
         function.name,
         instructions.join("\n")
     ))
+}
+
+/// Lower a straight-line sequence of statements into `instructions`.
+/// Returns `true` if control can never fall through past the end of this
+/// sequence (it always ends in a `return`) -- callers use this to stop
+/// lowering anything that would follow, since LLVM requires exactly one
+/// terminator per basic block and nothing after it.
+///
+/// `locals` is shared (not cloned) across nested blocks: `hir::validate`
+/// already enforces that a `let` inside one branch isn't visible outside
+/// it, so any HIR reaching this function is trusted to never reference a
+/// branch-local variable from outside that branch. Lowering doesn't
+/// re-derive that guarantee -- it assumes validated input, the same
+/// division of responsibility used for type-checking.
+fn lower_stmts(
+    stmts: &[Stmt],
+    ctx: &mut LowerCtx,
+    instructions: &mut Vec<String>,
+    reg: &mut usize,
+    locals: &mut Locals,
+    is_entry: bool,
+    ret_ty: Ty,
+) -> Result<bool, LowerError> {
+    for stmt in stmts {
+        match stmt {
+            Stmt::Expr { expr } => {
+                lower_print_call(expr, ctx, instructions, reg, locals)?;
+            }
+            Stmt::Return { value } => {
+                instructions.push(lower_return(value, is_entry, ret_ty, reg, locals)?);
+                return Ok(true);
+            }
+            Stmt::Let { name, ty, value } => {
+                let operand = lower_expr(value, instructions, reg, locals)?;
+                let llvm_ty = map_ty(*ty);
+                let ptr_reg = next_reg(reg);
+                instructions.push(format!("  {ptr_reg} = alloca {llvm_ty}"));
+                instructions.push(format!("  store {llvm_ty} {operand}, ptr {ptr_reg}"));
+                locals.insert(name.clone(), (ptr_reg, *ty));
+            }
+            Stmt::Assign { name, value } => {
+                let operand = lower_expr(value, instructions, reg, locals)?;
+                let (ptr_reg, ty) = locals.get(name).cloned().ok_or_else(|| {
+                    LowerError::Unsupported(format!(
+                        "assignment to unknown variable `{name}` during lowering"
+                    ))
+                })?;
+                let llvm_ty = map_ty(ty);
+                instructions.push(format!("  store {llvm_ty} {operand}, ptr {ptr_reg}"));
+            }
+            Stmt::If { cond, then, else_branch } => {
+                let terminated =
+                    lower_if(cond, then, else_branch, ctx, instructions, reg, locals, is_entry, ret_ty)?;
+                if terminated {
+                    return Ok(true);
+                }
+            }
+            Stmt::While { cond, body } => {
+                lower_while(cond, body, ctx, instructions, reg, locals, is_entry, ret_ty)?;
+                // A while loop's condition can always be false on entry, so
+                // it never unconditionally terminates the containing block.
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// Lowers an `if`. Returns `true` if both branches unconditionally return
+/// (so the merge block is unreachable and is not emitted at all).
+#[allow(clippy::too_many_arguments)]
+fn lower_if(
+    cond: &Expr,
+    then: &[Stmt],
+    else_branch: &[Stmt],
+    ctx: &mut LowerCtx,
+    instructions: &mut Vec<String>,
+    reg: &mut usize,
+    locals: &mut Locals,
+    is_entry: bool,
+    ret_ty: Ty,
+) -> Result<bool, LowerError> {
+    let cond_operand = lower_expr(cond, instructions, reg, locals)?;
+
+    let id = next_id(reg);
+    let then_label = format!("if.then.{id}");
+    let else_label = format!("if.else.{id}");
+    let merge_label = format!("if.merge.{id}");
+
+    instructions.push(format!(
+        "  br i1 {cond_operand}, label %{then_label}, label %{else_label}"
+    ));
+
+    instructions.push(format!("{then_label}:"));
+    let then_terminated = lower_stmts(then, ctx, instructions, reg, locals, is_entry, ret_ty)?;
+    if !then_terminated {
+        instructions.push(format!("  br label %{merge_label}"));
+    }
+
+    instructions.push(format!("{else_label}:"));
+    let else_terminated = lower_stmts(else_branch, ctx, instructions, reg, locals, is_entry, ret_ty)?;
+    if !else_terminated {
+        instructions.push(format!("  br label %{merge_label}"));
+    }
+
+    let both_terminated = then_terminated && else_terminated;
+    if !both_terminated {
+        instructions.push(format!("{merge_label}:"));
+    }
+    Ok(both_terminated)
+}
+
+/// Lowers a `while`. Always returns `Ok(())` -- unlike `if`, a loop can
+/// always fall through immediately (the condition may be false on the
+/// first check), so it never unconditionally terminates its block.
+#[allow(clippy::too_many_arguments)]
+fn lower_while(
+    cond: &Expr,
+    body: &[Stmt],
+    ctx: &mut LowerCtx,
+    instructions: &mut Vec<String>,
+    reg: &mut usize,
+    locals: &mut Locals,
+    is_entry: bool,
+    ret_ty: Ty,
+) -> Result<(), LowerError> {
+    let id = next_id(reg);
+    let cond_label = format!("while.cond.{id}");
+    let body_label = format!("while.body.{id}");
+    let end_label = format!("while.end.{id}");
+
+    instructions.push(format!("  br label %{cond_label}"));
+    instructions.push(format!("{cond_label}:"));
+    let cond_operand = lower_expr(cond, instructions, reg, locals)?;
+    instructions.push(format!(
+        "  br i1 {cond_operand}, label %{body_label}, label %{end_label}"
+    ));
+
+    instructions.push(format!("{body_label}:"));
+    let body_terminated = lower_stmts(body, ctx, instructions, reg, locals, is_entry, ret_ty)?;
+    if !body_terminated {
+        instructions.push(format!("  br label %{cond_label}"));
+    }
+
+    instructions.push(format!("{end_label}:"));
+    Ok(())
 }
 
 fn lower_print_call(
@@ -299,15 +423,24 @@ fn binary_instruction(op: BinOp, ty: Ty, l: &str, r: &str) -> Result<String, Low
     Ok(instr)
 }
 
+/// Allocates the next unique numeric ID from a function-local counter.
+/// Shared between register names and basic-block labels: they're distinct
+/// name strings ("%t3" vs. "if.then.3") even when they share a number, so
+/// reusing one counter for both is safe and avoids threading two counters
+/// through every lowering function.
+fn next_id(reg: &mut usize) -> usize {
+    let id = *reg;
+    *reg += 1;
+    id
+}
+
 /// Register names are prefixed (`%t0`, `%t1`, ...) rather than bare numbers.
 /// LLVM's textual IR requires purely numeric unnamed registers (`%0`, `%1`,
 /// ...) to be assigned in strict, gap-free order matching every implicit
 /// value slot in the function; a letter prefix makes them "named" values
 /// instead, which carry no such ordering constraint.
 fn next_reg(reg: &mut usize) -> String {
-    let name = format!("%t{reg}");
-    *reg += 1;
-    name
+    format!("%t{}", next_id(reg))
 }
 
 fn map_ty(ty: Ty) -> &'static str {
@@ -414,6 +547,68 @@ mod tests {
         assert!(ir.contains("mul i64"));
         assert!(ir.contains("alloca i64"));
         assert!(ir.contains("call i32 (ptr, ...) @printf(ptr @.fmt.i64,"));
+    }
+
+    #[test]
+    fn fizzbuzz_fixture_lowers_to_valid_basic_block_structure() {
+        let module = fixture_module("fizzbuzz.json");
+        let ir = lower_module(&module).expect("should lower");
+
+        // A while loop's three labels and its back-edge.
+        assert!(ir.contains("while.cond."));
+        assert!(ir.contains("while.body."));
+        assert!(ir.contains("while.end."));
+        assert!(ir.contains("br label %while.cond."));
+
+        // Nested if/else emit their own then/else/merge labels.
+        assert!(ir.contains("if.then."));
+        assert!(ir.contains("if.else."));
+        assert!(ir.contains("if.merge."));
+    }
+
+    #[test]
+    fn return_inside_if_inside_while_has_no_instructions_after_a_terminator() {
+        let module = fixture_module("return_in_nested_while.json");
+        let ir = lower_module(&module).expect("should lower");
+
+        // Walk each basic block (a label line up to the next label or the
+        // closing brace) and assert its terminator (`ret`/`br`) is the last
+        // instruction -- nothing may follow it in the same block.
+        let mut in_block = false;
+        let mut terminated = false;
+        let mut violations = Vec::new();
+        for line in ir.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with(';') || trimmed.starts_with('@') {
+                continue;
+            }
+            if trimmed.starts_with("define") || trimmed.starts_with("declare") {
+                continue;
+            }
+            if trimmed == "}" {
+                in_block = false;
+                continue;
+            }
+            if trimmed.ends_with(':') {
+                in_block = true;
+                terminated = false;
+                continue;
+            }
+            if !in_block {
+                continue;
+            }
+            if terminated {
+                violations.push(trimmed.to_string());
+            }
+            if trimmed.starts_with("ret") || trimmed.starts_with("br ") {
+                terminated = true;
+            }
+        }
+
+        assert!(
+            violations.is_empty(),
+            "instructions found after a block terminator: {violations:?}"
+        );
     }
 
     #[test]

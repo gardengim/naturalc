@@ -7,9 +7,9 @@ fn clang_available() -> bool {
 }
 
 /// Compile a fixture through the full HIR -> LLVM IR -> native binary
-/// pipeline and return its captured stdout. Returns `None` if clang isn't
-/// available on this machine, so callers can skip gracefully.
-fn compile_and_run(fixture_name: &str) -> Option<String> {
+/// pipeline and return its captured stdout and exit code. Returns `None` if
+/// clang isn't available on this machine, so callers can skip gracefully.
+fn compile_and_run(fixture_name: &str) -> Option<(String, i32)> {
     if !clang_available() {
         eprintln!("skipping: clang not found on PATH");
         return None;
@@ -33,41 +33,67 @@ fn compile_and_run(fixture_name: &str) -> Option<String> {
 
     let _ = std::fs::remove_file(&output_path);
 
-    assert!(run.status.success(), "binary for {fixture_name} exited non-zero");
-    Some(String::from_utf8_lossy(&run.stdout).into_owned())
+    let code = run.status.code().expect("process should exit normally");
+    Some((String::from_utf8_lossy(&run.stdout).into_owned(), code))
 }
 
 #[test]
 fn hello_world_fixture_compiles_and_runs() {
-    let Some(stdout) = compile_and_run("hello_world.json") else {
+    let Some((stdout, code)) = compile_and_run("hello_world.json") else {
         return;
     };
     assert_eq!(stdout, "Hello, world!\n");
+    assert_eq!(code, 0);
 }
 
 #[test]
 fn arithmetic_fixture_computes_and_prints_correctly() {
     // (2 + 3) * 4 = 20
-    let Some(stdout) = compile_and_run("arithmetic.json") else {
+    let Some((stdout, code)) = compile_and_run("arithmetic.json") else {
         return;
     };
     assert_eq!(stdout, "20");
+    assert_eq!(code, 0);
 }
 
 #[test]
 fn div_mod_fixture_truncates_toward_zero_like_c() {
     // -7 / 2 = -3, -7 % 2 = -1 (signed truncating division, C/LLVM semantics)
-    let Some(stdout) = compile_and_run("div_mod.json") else {
+    let Some((stdout, code)) = compile_and_run("div_mod.json") else {
         return;
     };
     assert_eq!(stdout, "-3-1");
+    assert_eq!(code, 0);
 }
 
 #[test]
 fn float_arithmetic_fixture_prints_with_printf_f_formatting() {
     // 1.5 + 2.5 = 4.0, printed via "%f" (six fractional digits, C default)
-    let Some(stdout) = compile_and_run("float_arithmetic.json") else {
+    let Some((stdout, code)) = compile_and_run("float_arithmetic.json") else {
         return;
     };
     assert_eq!(stdout, "4.000000");
+    assert_eq!(code, 0);
+}
+
+#[test]
+fn fizzbuzz_fixture_produces_correct_output_through_nested_if_else_and_while() {
+    let Some((stdout, code)) = compile_and_run("fizzbuzz.json") else {
+        return;
+    };
+    let expected = "1\n2\nFizz\n4\nBuzz\nFizz\n7\n8\nFizz\nBuzz\n11\nFizz\n13\n14\nFizzBuzz\n";
+    assert_eq!(stdout, expected);
+    assert_eq!(code, 0);
+}
+
+#[test]
+fn return_inside_if_inside_while_produces_valid_ir_and_exits_correctly() {
+    let Some((stdout, code)) = compile_and_run("return_in_nested_while.json") else {
+        return;
+    };
+    // Prints i = 0, 1, 2 (no separators), then returns 3 from inside the
+    // if once i == 3 -- proving the nested return produced valid,
+    // clang-accepted LLVM IR with no dead code after a terminator.
+    assert_eq!(stdout, "012");
+    assert_eq!(code, 3);
 }

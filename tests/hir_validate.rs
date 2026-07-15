@@ -96,6 +96,27 @@ fn float_arithmetic_fixture_parses_and_validates() {
 }
 
 #[test]
+fn non_bool_if_condition_is_rejected_with_a_semantic_error() {
+    let json = fixture("malformed_if_condition_not_bool.json");
+    let err = hir::parse_module(&json).expect_err("i64 if condition should fail validation");
+
+    assert!(matches!(err, HirError::Semantic(_)));
+    assert!(err.to_string().contains("if condition must be bool"));
+}
+
+#[test]
+fn fizzbuzz_fixture_parses_and_validates() {
+    let json = fixture("fizzbuzz.json");
+    hir::parse_module(&json).expect("fizzbuzz fixture should parse and validate");
+}
+
+#[test]
+fn return_in_nested_while_fixture_parses_and_validates() {
+    let json = fixture("return_in_nested_while.json");
+    hir::parse_module(&json).expect("return_in_nested_while fixture should parse and validate");
+}
+
+#[test]
 fn all_four_malformed_fixtures_produce_distinct_error_messages() {
     let names = [
         "malformed_unknown_field.json",

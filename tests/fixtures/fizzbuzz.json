@@ -1,0 +1,145 @@
+{
+  "name": "main",
+  "exports": [],
+  "imports": [],
+  "functions": [
+    {
+      "name": "main",
+      "params": [],
+      "ret_ty": "i64",
+      "exported": true,
+      "body": [
+        { "kind": "let", "name": "i", "ty": "i64", "value": { "kind": "int_lit", "value": 1, "ty": "i64" } },
+        {
+          "kind": "while",
+          "cond": {
+            "kind": "binary",
+            "op": "le",
+            "lhs": { "kind": "var", "name": "i", "ty": "i64" },
+            "rhs": { "kind": "int_lit", "value": 15, "ty": "i64" },
+            "ty": "bool"
+          },
+          "body": [
+            {
+              "kind": "if",
+              "cond": {
+                "kind": "binary",
+                "op": "eq",
+                "lhs": {
+                  "kind": "binary",
+                  "op": "rem",
+                  "lhs": { "kind": "var", "name": "i", "ty": "i64" },
+                  "rhs": { "kind": "int_lit", "value": 15, "ty": "i64" },
+                  "ty": "i64"
+                },
+                "rhs": { "kind": "int_lit", "value": 0, "ty": "i64" },
+                "ty": "bool"
+              },
+              "then": [
+                {
+                  "kind": "expr",
+                  "expr": {
+                    "kind": "call",
+                    "callee": "print",
+                    "args": [{ "kind": "str_lit", "value": "FizzBuzz\n", "ty": "str" }],
+                    "ty": "unit"
+                  }
+                }
+              ],
+              "else": [
+                {
+                  "kind": "if",
+                  "cond": {
+                    "kind": "binary",
+                    "op": "eq",
+                    "lhs": {
+                      "kind": "binary",
+                      "op": "rem",
+                      "lhs": { "kind": "var", "name": "i", "ty": "i64" },
+                      "rhs": { "kind": "int_lit", "value": 3, "ty": "i64" },
+                      "ty": "i64"
+                    },
+                    "rhs": { "kind": "int_lit", "value": 0, "ty": "i64" },
+                    "ty": "bool"
+                  },
+                  "then": [
+                    {
+                      "kind": "expr",
+                      "expr": {
+                        "kind": "call",
+                        "callee": "print",
+                        "args": [{ "kind": "str_lit", "value": "Fizz\n", "ty": "str" }],
+                        "ty": "unit"
+                      }
+                    }
+                  ],
+                  "else": [
+                    {
+                      "kind": "if",
+                      "cond": {
+                        "kind": "binary",
+                        "op": "eq",
+                        "lhs": {
+                          "kind": "binary",
+                          "op": "rem",
+                          "lhs": { "kind": "var", "name": "i", "ty": "i64" },
+                          "rhs": { "kind": "int_lit", "value": 5, "ty": "i64" },
+                          "ty": "i64"
+                        },
+                        "rhs": { "kind": "int_lit", "value": 0, "ty": "i64" },
+                        "ty": "bool"
+                      },
+                      "then": [
+                        {
+                          "kind": "expr",
+                          "expr": {
+                            "kind": "call",
+                            "callee": "print",
+                            "args": [{ "kind": "str_lit", "value": "Buzz\n", "ty": "str" }],
+                            "ty": "unit"
+                          }
+                        }
+                      ],
+                      "else": [
+                        {
+                          "kind": "expr",
+                          "expr": {
+                            "kind": "call",
+                            "callee": "print",
+                            "args": [{ "kind": "var", "name": "i", "ty": "i64" }],
+                            "ty": "unit"
+                          }
+                        },
+                        {
+                          "kind": "expr",
+                          "expr": {
+                            "kind": "call",
+                            "callee": "print",
+                            "args": [{ "kind": "str_lit", "value": "\n", "ty": "str" }],
+                            "ty": "unit"
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "kind": "assign",
+              "name": "i",
+              "value": {
+                "kind": "binary",
+                "op": "add",
+                "lhs": { "kind": "var", "name": "i", "ty": "i64" },
+                "rhs": { "kind": "int_lit", "value": 1, "ty": "i64" },
+                "ty": "i64"
+              }
+            }
+          ]
+        },
+        { "kind": "return", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } }
+      ]
+    }
+  ]
+}

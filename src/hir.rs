@@ -121,6 +121,19 @@ pub enum Stmt {
         name: String,
         value: Expr,
     },
+    /// A conditional. `cond` must have type [`Ty::Bool`]. `else_branch` is
+    /// empty when there is no `else` clause.
+    If {
+        cond: Expr,
+        then: Vec<Stmt>,
+        #[serde(rename = "else", default)]
+        else_branch: Vec<Stmt>,
+    },
+    /// A loop that runs `body` while `cond` (type [`Ty::Bool`]) holds.
+    While {
+        cond: Expr,
+        body: Vec<Stmt>,
+    },
 }
 
 /// A function definition.
@@ -238,6 +251,41 @@ fn validate_stmt<'a>(
                     value.ty(),
                     declared_ty
                 )));
+            }
+            Ok(())
+        }
+        Stmt::If { cond, then, else_branch } => {
+            validate_expr(cond, scope, local_arity, import_arity, in_function)?;
+            if cond.ty() != Ty::Bool {
+                return Err(HirError::Semantic(format!(
+                    "in function `{in_function}`: if condition must be bool, got {:?}",
+                    cond.ty()
+                )));
+            }
+            // Each branch gets its own scope clone: a `let` inside `then`
+            // must not leak into `else` or past the `if`.
+            let mut then_scope = scope.clone();
+            for stmt in then {
+                validate_stmt(stmt, &mut then_scope, local_arity, import_arity, in_function)?;
+            }
+            let mut else_scope = scope.clone();
+            for stmt in else_branch {
+                validate_stmt(stmt, &mut else_scope, local_arity, import_arity, in_function)?;
+            }
+            Ok(())
+        }
+        Stmt::While { cond, body } => {
+            validate_expr(cond, scope, local_arity, import_arity, in_function)?;
+            if cond.ty() != Ty::Bool {
+                return Err(HirError::Semantic(format!(
+                    "in function `{in_function}`: while condition must be bool, got {:?}",
+                    cond.ty()
+                )));
+            }
+            // A `let` inside the loop body must not leak past the loop.
+            let mut body_scope = scope.clone();
+            for stmt in body {
+                validate_stmt(stmt, &mut body_scope, local_arity, import_arity, in_function)?;
             }
             Ok(())
         }
