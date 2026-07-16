@@ -790,14 +790,21 @@ if it constrains optimization). No heap allocation.
 ## Task 21: `--model` override + Claude parity
 
 **Description:** Per SPEC §"Model Selection & Reasoning Effort" §1. Add
-`--model <NAME>` to `Args` (`cli.rs`). Rename `claude.rs`'s hardcoded `MODEL`
-const to `DEFAULT_MODEL` (matching `gemini.rs`/`openai.rs`'s existing
-naming) and give `ClaudeFrontend` a `CLAUDE_MODEL` env var + `from_config`
-constructor mirroring the other two's `(api_key, model)` shape. Thread a
-`model: Option<String>` parameter through `build_frontend`
-(`frontend/mod.rs`) into all three providers' `from_env` calls; `main.rs`
-passes `args.model` through. Precedence: `--model` flag > provider's env var
-> provider's `DEFAULT_MODEL`, matching `--api-key`'s existing precedence.
+`#[arg(long = "model")] pub model: Option<String>` to `Args` (`cli.rs`),
+same shape as `api_key` but no redaction needed (a model name isn't a
+secret). Rename `claude.rs`'s hardcoded `const MODEL` to `const
+DEFAULT_MODEL` (matching `gemini.rs`/`openai.rs`'s existing naming); give
+`ClaudeFrontend` a `model: String` field and a `from_config(api_key,
+model)` constructor mirroring `GeminiFrontend::from_config`
+(`src/frontend/gemini.rs:39`) exactly, with `from_env` reading
+`CLAUDE_MODEL` the way `gemini.rs:35` reads `GEMINI_MODEL`; `MessagesRequest
+.model` uses `&self.model` instead of the const. Thread a `model:
+Option<String>` parameter through `build_frontend` (`frontend/mod.rs`) into
+all three providers' `from_env` calls; `main.rs` passes `args.model.clone()`
+through at the existing `frontend::build_frontend(provider,
+args.api_key.clone())` call site (`src/main.rs:28`). Precedence: `--model`
+flag > provider's env var > provider's `DEFAULT_MODEL`, matching
+`--api-key`'s existing precedence.
 
 **Acceptance criteria:**
 - [ ] `--model` overrides the default for all three providers
