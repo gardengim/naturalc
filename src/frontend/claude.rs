@@ -12,7 +12,7 @@
 use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
 
-use super::{Frontend, FrontendError, FrontendOutput, TokenUsage, SYSTEM_PROMPT};
+use super::{Frontend, FrontendError, FrontendOutput, ModelInfo, TokenUsage, SYSTEM_PROMPT};
 
 const API_URL: &str = "https://api.anthropic.com/v1/messages";
 const ANTHROPIC_VERSION: &str = "2023-06-01";
@@ -20,6 +20,15 @@ const ANTHROPIC_VERSION: &str = "2023-06-01";
 /// than this file does.
 const DEFAULT_MODEL: &str = "claude-opus-4-8";
 const MAX_TOKENS: u32 = 16000;
+
+/// Known model(s) for `--list-models`. Static today (this provider's single
+/// hardcoded default); needs no API key.
+pub fn known_models() -> Result<Vec<ModelInfo>, FrontendError> {
+    Ok(vec![ModelInfo {
+        name: DEFAULT_MODEL,
+        description: "Default Claude model used by naturalc's front end",
+    }])
+}
 
 #[derive(Debug)]
 pub struct ClaudeFrontend {
@@ -240,6 +249,14 @@ mod tests {
         )
         .expect("should construct");
         assert_eq!(frontend.model, "claude-haiku-4-5");
+    }
+
+    #[test]
+    fn known_models_lists_the_default_and_needs_no_api_key() {
+        let models = known_models().expect("static listing never fails");
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].name, DEFAULT_MODEL);
+        assert!(!models[0].description.is_empty());
     }
 
     #[test]

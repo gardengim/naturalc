@@ -10,12 +10,21 @@
 use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
 
-use super::{Frontend, FrontendError, FrontendOutput, TokenUsage, SYSTEM_PROMPT};
+use super::{Frontend, FrontendError, FrontendOutput, ModelInfo, TokenUsage, SYSTEM_PROMPT};
 
 const DEFAULT_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1beta";
 /// Configurable via `GEMINI_MODEL` -- Gemini's model lineup moves faster
 /// than this file does.
 const DEFAULT_MODEL: &str = "gemini-2.5-pro";
+
+/// Known model(s) for `--list-models`. Static today (this provider's single
+/// hardcoded default); needs no API key.
+pub fn known_models() -> Result<Vec<ModelInfo>, FrontendError> {
+    Ok(vec![ModelInfo {
+        name: DEFAULT_MODEL,
+        description: "Default Gemini model used by naturalc's front end",
+    }])
+}
 
 #[derive(Debug)]
 pub struct GeminiFrontend {
@@ -265,6 +274,14 @@ mod tests {
             GeminiFrontend::from_config(Some("test-key".to_string()), Some("gemini-flash".to_string()))
                 .expect("should construct");
         assert_eq!(frontend.model, "gemini-flash");
+    }
+
+    #[test]
+    fn known_models_lists_the_default_and_needs_no_api_key() {
+        let models = known_models().expect("static listing never fails");
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].name, DEFAULT_MODEL);
+        assert!(!models[0].description.is_empty());
     }
 
     #[test]

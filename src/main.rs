@@ -17,6 +17,11 @@ fn main() {
         eprintln!("naturalc: {args:?}");
     }
 
+    if args.list_models {
+        print_model_list(args.provider);
+        return;
+    }
+
     if args.inputs.iter().all(|p| is_hir_json(p)) {
         // The dev-path never calls an LLM, so there's nothing to cache --
         // and never wrapping it means it never creates `.naturalc/`.
@@ -55,6 +60,17 @@ fn exit_on_error<T, E: std::fmt::Display>(result: Result<T, E>) -> T {
         Err(e) => {
             eprintln!("naturalc: {e}");
             std::process::exit(1);
+        }
+    }
+}
+
+/// `--list-models`: print known model(s) per provider (or just `provider`
+/// if given) and let `main` return -- needs no API key and no `<INPUT>`.
+fn print_model_list(provider: Option<naturalc::frontend::Provider>) {
+    let listing = exit_on_error(frontend::list_models(provider));
+    for (provider, models) in listing {
+        for model in models {
+            println!("{}: {} — {}", provider.as_str(), model.name, model.description);
         }
     }
 }
@@ -217,6 +233,7 @@ mod tests {
             provider: None,
             api_key: None,
             model: None,
+            list_models: false,
             no_cache,
             verbose: false,
         }

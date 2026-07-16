@@ -14,8 +14,9 @@ use crate::frontend::Provider;
     about = "Compile natural language to native machine code"
 )]
 pub struct Args {
-    /// Input files to compile (each file is one module)
-    #[arg(required = true)]
+    /// Input files to compile (each file is one module). Not required when
+    /// `--list-models` is passed.
+    #[arg(required_unless_present = "list_models")]
     pub inputs: Vec<PathBuf>,
 
     /// Output path for the linked executable (or object file with -c)
@@ -53,6 +54,11 @@ pub struct Args {
     #[arg(long = "model")]
     pub model: Option<String>,
 
+    /// Print known model(s) per provider (or the selected `--provider`) and
+    /// exit. Needs no API key and no <INPUTS>.
+    #[arg(long = "list-models")]
+    pub list_models: bool,
+
     /// Bypass HIR caching for this invocation: always call the live
     /// frontend, and never read or write `.naturalc/cache/`.
     #[arg(long = "no-cache")]
@@ -76,6 +82,7 @@ impl std::fmt::Debug for Args {
             .field("provider", &self.provider)
             .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
             .field("model", &self.model)
+            .field("list_models", &self.list_models)
             .field("no_cache", &self.no_cache)
             .field("verbose", &self.verbose)
             .finish()
@@ -112,6 +119,7 @@ mod tests {
         assert_eq!(args.provider, None);
         assert_eq!(args.api_key, None);
         assert_eq!(args.model, None);
+        assert!(!args.list_models);
         assert!(!args.no_cache);
         assert!(!args.verbose);
     }
@@ -214,5 +222,21 @@ mod tests {
     #[test]
     fn missing_input_file_is_rejected() {
         assert!(Args::try_parse_from(["naturalc"]).is_err());
+    }
+
+    #[test]
+    fn list_models_flag_is_parsed_and_needs_no_input_file() {
+        let args =
+            Args::try_parse_from(["naturalc", "--list-models"]).expect("should parse without <INPUT>");
+        assert!(args.list_models);
+        assert!(args.inputs.is_empty());
+    }
+
+    #[test]
+    fn list_models_flag_composes_with_provider() {
+        let args = Args::try_parse_from(["naturalc", "--list-models", "--provider=gemini"])
+            .expect("should parse");
+        assert!(args.list_models);
+        assert_eq!(args.provider, Some(Provider::Gemini));
     }
 }

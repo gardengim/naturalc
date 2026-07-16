@@ -48,6 +48,18 @@ impl Provider {
     }
 }
 
+/// One model a provider is known to support -- used by `--list-models`.
+/// Static today (each provider's single hardcoded default), but the
+/// `Result`-returning functions that produce these (`claude::known_models`
+/// etc.) are shaped so a later live version (an actual call to the
+/// provider's models-list endpoint) can replace the body without touching
+/// any call site.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ModelInfo {
+    pub name: &'static str,
+    pub description: &'static str,
+}
+
 /// (provider, its API key environment variable) for every provider, in a
 /// fixed order used both for auto-detection and for error messages.
 const PROVIDER_ENV_VARS: [(Provider, &str); 3] = [
@@ -123,6 +135,28 @@ pub fn build_frontend(
         Provider::OpenAI => Ok(Box::new(OpenAIFrontend::from_env(api_key, model)?)),
         Provider::Gemini => Ok(Box::new(GeminiFrontend::from_env(api_key, model)?)),
     }
+}
+
+/// List known model(s) for `provider`, or for all three providers (in
+/// `PROVIDER_ENV_VARS`'s fixed order) if `None`. Needs no API key and
+/// constructs no `Frontend` -- `--list-models` must work with zero
+/// configuration, before the user has picked a provider/key.
+pub fn list_models(provider: Option<Provider>) -> Result<Vec<(Provider, Vec<ModelInfo>)>, FrontendError> {
+    let providers: Vec<Provider> = match provider {
+        Some(p) => vec![p],
+        None => PROVIDER_ENV_VARS.iter().map(|(p, _)| *p).collect(),
+    };
+    providers
+        .into_iter()
+        .map(|p| {
+            let models = match p {
+                Provider::Claude => claude::known_models()?,
+                Provider::OpenAI => openai::known_models()?,
+                Provider::Gemini => gemini::known_models()?,
+            };
+            Ok((p, models))
+        })
+        .collect()
 }
 
 /// The result of one frontend compilation attempt: the HIR it produced,
@@ -329,6 +363,32 @@ mod tests {
         for provider in [Provider::Claude, Provider::OpenAI, Provider::Gemini] {
             let frontend = build_frontend(provider, Some("explicit-test-key".to_string()), None);
             assert!(frontend.is_ok(), "explicit key should be sufficient for {provider:?}");
+        }
+    }
+
+    #[test]
+    fn list_models_with_no_provider_lists_all_three_in_fixed_order() {
+        let listing = list_models(None).expect("static listing never fails");
+        let providers: Vec<Provider> = listing.iter().map(|(p, _)| *p).collect();
+        assert_eq!(providers, vec![Provider::Claude, Provider::OpenAI, Provider::Gemini]);
+        for (_, models) in &listing {
+            assert!(!models.is_empty());
+        }
+    }
+
+    #[test]
+    fn list_models_with_a_provider_lists_only_that_provider() {
+        let listing = list_models(Some(Provider::Gemini)).expect("static listing never fails");
+        assert_eq!(listing.len(), 1);
+        assert_eq!(listing[0].0, Provider::Gemini);
+    }
+
+    #[test]
+    fn list_models_needs_no_api_key() {
+        // Unlike build_frontend, list_models must succeed with zero
+        // configuration -- it doesn't touch the environment at all.
+        for provider in [Provider::Claude, Provider::OpenAI, Provider::Gemini] {
+            assert!(list_models(Some(provider)).is_ok());
         }
     }
 }
