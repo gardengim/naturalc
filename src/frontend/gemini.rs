@@ -78,6 +78,17 @@ struct GenerateContentRequest<'a> {
     contents: Vec<Content<'a>>,
     #[serde(rename = "systemInstruction")]
     system_instruction: SystemInstruction<'a>,
+    #[serde(rename = "generationConfig")]
+    generation_config: GenerationConfig,
+}
+
+/// Forces Gemini to reply with a bare JSON document -- no markdown code
+/// fences, no leading/trailing prose -- instead of relying solely on the
+/// prompt's own instruction to that effect (models don't always follow it).
+#[derive(Serialize)]
+struct GenerationConfig {
+    #[serde(rename = "responseMimeType")]
+    response_mime_type: &'static str,
 }
 
 #[derive(Serialize)]
@@ -144,6 +155,7 @@ impl Frontend for GeminiFrontend {
         let request = GenerateContentRequest {
             contents: vec![Content { role: "user", parts: vec![Part { text: source }] }],
             system_instruction: SystemInstruction { parts: vec![Part { text: SYSTEM_PROMPT }] },
+            generation_config: GenerationConfig { response_mime_type: "application/json" },
         };
 
         let url = generate_content_url(&self.base_url, &self.model, &self.api_key);
@@ -280,12 +292,14 @@ mod tests {
             system_instruction: SystemInstruction {
                 parts: vec![Part { text: "system prompt" }],
             },
+            generation_config: GenerationConfig { response_mime_type: "application/json" },
         };
         let json: serde_json::Value = serde_json::to_value(&request).unwrap();
 
         assert_eq!(json["contents"][0]["role"], "user");
         assert_eq!(json["contents"][0]["parts"][0]["text"], "hello");
         assert_eq!(json["systemInstruction"]["parts"][0]["text"], "system prompt");
+        assert_eq!(json["generationConfig"]["responseMimeType"], "application/json");
     }
 
     #[test]

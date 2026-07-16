@@ -147,11 +147,34 @@ struct EnvelopeDiagnostic {
     message: String,
 }
 
+/// Strips a leading/trailing markdown code fence (`` ```json ... ``` `` or
+/// bare `` ``` ... ``` ``) if `text` is wrapped in one, otherwise returns
+/// `text` unchanged. Despite [`SYSTEM_PROMPT`] explicitly asking for a bare
+/// JSON document, models sometimes wrap it in a fence anyway -- this is a
+/// defensive fallback alongside Gemini's `responseMimeType` request-side
+/// enforcement (which OpenAI's `response_format: json_object` also
+/// provides, but Claude has no equivalent hard mode for).
+fn strip_markdown_fence(text: &str) -> &str {
+    let trimmed = text.trim();
+    let Some(after_open) = trimmed.strip_prefix("```") else {
+        return trimmed;
+    };
+    let after_lang_tag = match after_open.find('\n') {
+        Some(i) => &after_open[i + 1..],
+        None => return trimmed,
+    };
+    match after_lang_tag.trim_end().strip_suffix("```") {
+        Some(inner) => inner.trim(),
+        None => trimmed,
+    }
+}
+
 /// Parse one model reply (`text`) into a validated [`Module`] and the
 /// [`Diagnostic`]s it carried. Pure and network-independent, like the
 /// `handle_response` functions that call it -- unit-tested with canned
 /// text, no live API key needed.
 pub(crate) fn parse_envelope(text: &str, file: &str) -> Result<(Module, Vec<Diagnostic>), FrontendError> {
+    let text = strip_markdown_fence(text);
     let envelope: ResponseEnvelope = serde_json::from_str(text).map_err(|e| {
         FrontendError::Failed(format!(
             "{file}: error: model reply was not a valid {{diagnostics, hir}} envelope: {e}"
@@ -368,6 +391,48 @@ mod tests {
             let (_hir, _diags) = parse_envelope(example, "prompt-example")
                 .unwrap_or_else(|e| panic!("SYSTEM_PROMPT example failed to parse/validate: {e}\n{example}"));
         }
+    }
+
+    #[test]
+    fn strip_markdown_fence_removes_a_json_tagged_fence() {
+        let fenced = "```json\n{\"a\": 1}\n```";
+        assert_eq!(strip_markdown_fence(fenced), "{\"a\": 1}");
+    }
+
+    #[test]
+    fn strip_markdown_fence_removes_a_bare_fence() {
+        let fenced = "```\n{\"a\": 1}\n```";
+        assert_eq!(strip_markdown_fence(fenced), "{\"a\": 1}");
+    }
+
+    #[test]
+    fn strip_markdown_fence_leaves_unfenced_text_unchanged() {
+        assert_eq!(strip_markdown_fence("{\"a\": 1}"), "{\"a\": 1}");
+    }
+
+    #[test]
+    fn parse_envelope_recovers_from_a_markdown_fenced_reply() {
+        let envelope = serde_json::json!({
+            "diagnostics": [],
+            "hir": {
+                "name": "main",
+                "exports": [],
+                "imports": [],
+                "functions": [{
+                    "name": "main",
+                    "params": [],
+                    "ret_ty": "i64",
+                    "body": [{"kind": "return", "value": {"kind": "int_lit", "value": 0, "ty": "i64"}}]
+                }]
+            }
+        })
+        .to_string();
+        let fenced = format!("```json\n{envelope}\n```");
+
+        let (hir, diagnostics) = parse_envelope(&fenced, "main.txt")
+            .expect("a markdown-fenced envelope should still parse");
+        assert_eq!(hir.name, "main");
+        assert!(diagnostics.is_empty());
     }
 
     #[test]
