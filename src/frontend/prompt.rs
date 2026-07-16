@@ -1,0 +1,451 @@
+//! The system prompt shared by every provider frontend, and the response
+//! envelope it asks the model to produce.
+//!
+//! Every provider embeds [`SYSTEM_PROMPT`] as its `system`/instruction
+//! field verbatim (see `claude.rs`, `openai.rs`, `gemini.rs`) so the
+//! contract -- schema, typing rules, diagnostics policy -- is defined once.
+//! [`parse_envelope`] is the matching reader: it expects the model's reply
+//! to be a single JSON object `{"diagnostics": [...], "hir": {...}}`, not a
+//! bare [`Module`], so a model can flag a problem (ambiguity, nonsense
+//! input) in-band alongside best-effort HIR.
+
+use serde::Deserialize;
+
+use crate::diag::Diagnostic;
+use crate::hir::{self, Module};
+#[cfg(test)]
+use crate::hir::{BinOp, Expr, Stmt, Ty};
+
+use super::FrontendError;
+
+/// The contract every provider frontend gives the model. Kept in sync with
+/// `hir.rs` by the exhaustive `*_kind_name` matches below -- see
+/// `prompt_mentions_every_hir_node_kind` in this module's tests, which
+/// fails if a variant is added to `hir.rs` and this text isn't updated to
+/// match.
+pub(crate) const SYSTEM_PROMPT: &str = r#"You are the front end of naturalc, a compiler that translates a plain-English (or pseudocode) description of a program into a strongly typed intermediate representation (HIR) that a deterministic backend then compiles to a native binary.
+
+Reply with exactly one JSON object and nothing else -- no markdown fences, no prose before or after it. Its shape is:
+
+{
+  "diagnostics": [ { "severity": "warning" | "error", "message": "..." }, ... ],
+  "hir": { ... }
+}
+
+"diagnostics" is always present (an empty array if there is nothing to flag). Use "warning" when the input is ambiguous but you can still produce a reasonable, working program -- explain what you assumed. Use "error" when the input cannot be turned into a program at all (incomprehensible, contradictory, or describes something outside what this language can express) -- in this case still return syntactically valid "hir" (a minimal placeholder, e.g. a `main` that returns 0), because compilation will stop on the error diagnostic regardless of what "hir" contains.
+
+"hir" is always a complete, valid Module, matching this schema exactly. Every object below is a JSON object; extra fields are rejected, so do not add anything not listed here.
+
+Module: { "name": string, "exports": [string], "imports": [Import], "functions": [Function] }
+  - "exports" lists the names of functions in this module that other modules may call. Leave it [] for a single-file program.
+  - "imports" lists functions this module calls that are defined in a different module (see Import below). Leave it [] unless the input clearly describes multiple separate modules/files.
+
+Import: { "name": string, "params": [Ty], "ret_ty": Ty }
+  - Declares an externally defined function's signature so it can be called from this module. Linkage across modules is resolved by the compiler, never by you.
+
+Function: { "name": string, "params": [Param], "ret_ty": Ty, "body": [Stmt] }
+Param: { "name": string, "ty": Ty }
+
+Ty is always fully explicit -- one of these five lowercase strings: "i64", "f64", "bool", "str", "unit". There is no "untyped" or "unknown"; if the input doesn't state a type, infer the most natural one the way a typical statically typed language would (integer literals -> "i64", literals with a decimal point -> "f64", true/false -> "bool", quoted text -> "str", "nothing"/no return value -> "unit"). Every expression node carries its own "ty"; it must exactly match the type its value actually produces -- no implicit coercions anywhere (e.g. never mix "i64" and "f64" in one arithmetic operation; convert one side explicitly with intent, or pick the type that matches the input's intent).
+
+Stmt is a tagged union on "kind":
+  - { "kind": "expr", "expr": Expr } -- evaluate an expression for its side effect (e.g. a call to "print").
+  - { "kind": "return", "value": Expr | omitted } -- omit "value" entirely for a function returning "unit".
+  - { "kind": "let", "name": string, "ty": Ty, "value": Expr } -- declares a new local variable; "ty" must exactly match "value"'s type.
+  - { "kind": "assign", "name": string, "value": Expr } -- reassigns an already-declared local or parameter; "value"'s type must match the variable's declared type.
+  - { "kind": "if", "cond": Expr, "then": [Stmt], "else": [Stmt] } -- "cond" must have type "bool"; omit "else" (or use []) when there is no else-branch.
+  - { "kind": "while", "cond": Expr, "body": [Stmt] } -- "cond" must have type "bool".
+
+Expr is a tagged union on "kind", and every variant carries "ty":
+  - { "kind": "int_lit", "value": <integer>, "ty": "i64" }
+  - { "kind": "float_lit", "value": <number>, "ty": "f64" }
+  - { "kind": "bool_lit", "value": <true|false>, "ty": "bool" }
+  - { "kind": "str_lit", "value": <string>, "ty": "str" }
+  - { "kind": "var", "name": <string>, "ty": Ty } -- a reference to a local, parameter, or (see below) nothing else.
+  - { "kind": "call", "callee": <string>, "args": [Expr], "ty": Ty } -- calls a function defined in this module, imported via "imports", or the built-in "print" intrinsic.
+  - { "kind": "binary", "op": BinOp, "lhs": Expr, "rhs": Expr, "ty": Ty }
+
+BinOp is one of these lowercase strings: "add", "sub", "mul", "div", "rem" (arithmetic -- operands must be the same numeric type, "i64" or "f64", producing that same type); "eq", "ne", "lt", "le", "gt", "ge" (comparisons -- numeric operands, producing "bool"); "and", "or" (logical -- "bool" operands, producing "bool").
+
+Built-in intrinsic: "print" is always callable without being declared in "imports". It takes exactly one argument of type "str", "i64", or "f64", and its call expression has "ty": "unit". Use it for any "print"/"output"/"display" behavior described in the input. Include a trailing "\n" in string literals you print if the input describes separate lines of output.
+
+Every program needs a "main" function with "ret_ty": "i64", returning 0 for a normal/successful exit unless the input specifies a different exit code.
+
+Example -- input: "Print Hello, world! and exit with code 0."
+{
+  "diagnostics": [],
+  "hir": {
+    "name": "main",
+    "exports": [],
+    "imports": [],
+    "functions": [
+      {
+        "name": "main",
+        "params": [],
+        "ret_ty": "i64",
+        "body": [
+          { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "str_lit", "value": "Hello, world!\n", "ty": "str" } ], "ty": "unit" } },
+          { "kind": "return", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } }
+        ]
+      }
+    ]
+  }
+}
+
+Example -- input: "Add two numbers and print the result." (ambiguous: no numbers given)
+{
+  "diagnostics": [ { "severity": "warning", "message": "No specific numbers were given; used 2 and 3 as a working example." } ],
+  "hir": {
+    "name": "main",
+    "exports": [],
+    "imports": [],
+    "functions": [
+      {
+        "name": "main",
+        "params": [],
+        "ret_ty": "i64",
+        "body": [
+          { "kind": "let", "name": "sum", "ty": "i64", "value": { "kind": "binary", "op": "add", "lhs": { "kind": "int_lit", "value": 2, "ty": "i64" }, "rhs": { "kind": "int_lit", "value": 3, "ty": "i64" }, "ty": "i64" } },
+          { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "var", "name": "sum", "ty": "i64" } ], "ty": "unit" } },
+          { "kind": "return", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } }
+        ]
+      }
+    ]
+  }
+}
+
+Example -- input: "asdkfj qwer 1234 blah blah" (incomprehensible)
+{
+  "diagnostics": [ { "severity": "error", "message": "Input does not describe a program -- no recognizable action, computation, or output was stated." } ],
+  "hir": {
+    "name": "main",
+    "exports": [],
+    "imports": [],
+    "functions": [
+      {
+        "name": "main",
+        "params": [],
+        "ret_ty": "i64",
+        "body": [ { "kind": "return", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } } ]
+      }
+    ]
+  }
+}"#;
+
+/// The model's reply, before its `hir` object has been validated. Mirrors
+/// the envelope [`SYSTEM_PROMPT`] asks for: HIR plus in-band diagnostics.
+#[derive(Deserialize)]
+struct ResponseEnvelope {
+    #[serde(default)]
+    diagnostics: Vec<EnvelopeDiagnostic>,
+    hir: serde_json::Value,
+}
+
+#[derive(Deserialize)]
+struct EnvelopeDiagnostic {
+    severity: String,
+    message: String,
+}
+
+/// Parse one model reply (`text`) into a validated [`Module`] and the
+/// [`Diagnostic`]s it carried. Pure and network-independent, like the
+/// `handle_response` functions that call it -- unit-tested with canned
+/// text, no live API key needed.
+pub(crate) fn parse_envelope(text: &str, file: &str) -> Result<(Module, Vec<Diagnostic>), FrontendError> {
+    let envelope: ResponseEnvelope = serde_json::from_str(text).map_err(|e| {
+        FrontendError::Failed(format!(
+            "{file}: error: model reply was not a valid {{diagnostics, hir}} envelope: {e}"
+        ))
+    })?;
+
+    let diagnostics = envelope
+        .diagnostics
+        .into_iter()
+        .map(|d| match d.severity.as_str() {
+            "warning" => Ok(Diagnostic::warning(file, d.message)),
+            "error" => Ok(Diagnostic::error(file, d.message)),
+            other => Err(FrontendError::Failed(format!(
+                "{file}: error: model reply used an unknown diagnostic severity `{other}` \
+                 (expected \"warning\" or \"error\")"
+            ))),
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let hir_text = serde_json::to_string(&envelope.hir).unwrap_or_default();
+    let hir = hir::parse_module(&hir_text).map_err(|e| {
+        FrontendError::Failed(format!("{file}: error: {e}"))
+    })?;
+
+    Ok((hir, diagnostics))
+}
+
+/// The `kind` string [`Ty`] serializes as. No wildcard arm: adding a `Ty`
+/// variant without updating this function is a compile error, which is the
+/// forcing function that keeps [`SYSTEM_PROMPT`] from silently drifting out
+/// of sync with `hir.rs`. Test-only: exists solely to back
+/// `prompt_mentions_every_hir_node_kind` below.
+#[cfg(test)]
+fn ty_kind_name(ty: Ty) -> &'static str {
+    match ty {
+        Ty::I64 => "i64",
+        Ty::F64 => "f64",
+        Ty::Bool => "bool",
+        Ty::Str => "str",
+        Ty::Unit => "unit",
+    }
+}
+
+#[cfg(test)]
+fn bin_op_kind_name(op: BinOp) -> &'static str {
+    match op {
+        BinOp::Add => "add",
+        BinOp::Sub => "sub",
+        BinOp::Mul => "mul",
+        BinOp::Div => "div",
+        BinOp::Rem => "rem",
+        BinOp::Eq => "eq",
+        BinOp::Ne => "ne",
+        BinOp::Lt => "lt",
+        BinOp::Le => "le",
+        BinOp::Gt => "gt",
+        BinOp::Ge => "ge",
+        BinOp::And => "and",
+        BinOp::Or => "or",
+    }
+}
+
+#[cfg(test)]
+fn expr_kind_name(expr: &Expr) -> &'static str {
+    match expr {
+        Expr::IntLit { .. } => "int_lit",
+        Expr::FloatLit { .. } => "float_lit",
+        Expr::BoolLit { .. } => "bool_lit",
+        Expr::StrLit { .. } => "str_lit",
+        Expr::Var { .. } => "var",
+        Expr::Call { .. } => "call",
+        Expr::Binary { .. } => "binary",
+    }
+}
+
+#[cfg(test)]
+fn stmt_kind_name(stmt: &Stmt) -> &'static str {
+    match stmt {
+        Stmt::Expr { .. } => "expr",
+        Stmt::Return { .. } => "return",
+        Stmt::Let { .. } => "let",
+        Stmt::Assign { .. } => "assign",
+        Stmt::If { .. } => "if",
+        Stmt::While { .. } => "while",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One instance of every `Ty`, `BinOp`, `Expr`, and `Stmt` variant --
+    /// deliberately constructed, not derived, so `ty_kind_name` etc. above
+    /// stay the single source of truth enforced by the compiler.
+    fn every_ty() -> Vec<Ty> {
+        vec![Ty::I64, Ty::F64, Ty::Bool, Ty::Str, Ty::Unit]
+    }
+
+    fn every_bin_op() -> Vec<BinOp> {
+        vec![
+            BinOp::Add, BinOp::Sub, BinOp::Mul, BinOp::Div, BinOp::Rem,
+            BinOp::Eq, BinOp::Ne, BinOp::Lt, BinOp::Le, BinOp::Gt, BinOp::Ge,
+            BinOp::And, BinOp::Or,
+        ]
+    }
+
+    fn every_expr() -> Vec<Expr> {
+        vec![
+            Expr::IntLit { value: 0, ty: Ty::I64 },
+            Expr::FloatLit { value: 0.0, ty: Ty::F64 },
+            Expr::BoolLit { value: true, ty: Ty::Bool },
+            Expr::StrLit { value: String::new(), ty: Ty::Str },
+            Expr::Var { name: "x".to_string(), ty: Ty::I64 },
+            Expr::Call { callee: "f".to_string(), args: vec![], ty: Ty::Unit },
+            Expr::Binary {
+                op: BinOp::Add,
+                lhs: Box::new(Expr::IntLit { value: 0, ty: Ty::I64 }),
+                rhs: Box::new(Expr::IntLit { value: 0, ty: Ty::I64 }),
+                ty: Ty::I64,
+            },
+        ]
+    }
+
+    fn every_stmt() -> Vec<Stmt> {
+        vec![
+            Stmt::Expr { expr: Expr::IntLit { value: 0, ty: Ty::I64 } },
+            Stmt::Return { value: None },
+            Stmt::Let { name: "x".to_string(), ty: Ty::I64, value: Expr::IntLit { value: 0, ty: Ty::I64 } },
+            Stmt::Assign { name: "x".to_string(), value: Expr::IntLit { value: 0, ty: Ty::I64 } },
+            Stmt::If { cond: Expr::BoolLit { value: true, ty: Ty::Bool }, then: vec![], else_branch: vec![] },
+            Stmt::While { cond: Expr::BoolLit { value: true, ty: Ty::Bool }, body: vec![] },
+        ]
+    }
+
+    #[test]
+    fn prompt_mentions_every_hir_node_kind() {
+        for ty in every_ty() {
+            let name = ty_kind_name(ty);
+            assert!(
+                SYSTEM_PROMPT.contains(&format!("\"{name}\"")),
+                "SYSTEM_PROMPT is missing Ty variant `{name}`"
+            );
+        }
+        for op in every_bin_op() {
+            let name = bin_op_kind_name(op);
+            assert!(
+                SYSTEM_PROMPT.contains(&format!("\"{name}\"")),
+                "SYSTEM_PROMPT is missing BinOp variant `{name}`"
+            );
+        }
+        for expr in every_expr() {
+            let name = expr_kind_name(&expr);
+            assert!(
+                SYSTEM_PROMPT.contains(&format!("\"kind\": \"{name}\"")),
+                "SYSTEM_PROMPT is missing Expr variant `{name}`"
+            );
+        }
+        for stmt in every_stmt() {
+            let name = stmt_kind_name(&stmt);
+            assert!(
+                SYSTEM_PROMPT.contains(&format!("\"kind\": \"{name}\"")),
+                "SYSTEM_PROMPT is missing Stmt variant `{name}`"
+            );
+        }
+    }
+
+    #[test]
+    fn prompt_mentions_the_print_intrinsic_and_envelope_shape() {
+        assert!(SYSTEM_PROMPT.contains(hir::PRINT_INTRINSIC));
+        assert!(SYSTEM_PROMPT.contains("\"diagnostics\""));
+        assert!(SYSTEM_PROMPT.contains("\"hir\""));
+    }
+
+    /// Extracts the first balanced top-level `{...}` JSON object starting
+    /// at or after `from` in `text`.
+    fn extract_json_object(text: &str, from: usize) -> &str {
+        let region = &text[from..];
+        let open = region.find('{').expect("expected a `{` after the marker");
+        let mut depth = 0i32;
+        for (i, c) in region[open..].char_indices() {
+            match c {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return &region[open..=open + i];
+                    }
+                }
+                _ => {}
+            }
+        }
+        panic!("unbalanced braces while extracting a JSON example");
+    }
+
+    #[test]
+    fn every_prompt_example_is_itself_a_valid_envelope() {
+        // Each "Example --" block's JSON must itself parse and validate --
+        // otherwise the few-shot examples would be teaching the model to
+        // produce invalid output. Scoped to just those markers (rather than
+        // every balanced `{...}` in the prompt) so inline schema
+        // descriptions like `Module: { "name": string, ... }`, which are
+        // not themselves valid JSON, aren't mistaken for examples.
+        let marker = "Example --";
+        let mut examples = Vec::new();
+        let mut search_from = 0;
+        while let Some(rel) = SYSTEM_PROMPT[search_from..].find(marker) {
+            let marker_at = search_from + rel;
+            examples.push(extract_json_object(SYSTEM_PROMPT, marker_at));
+            search_from = marker_at + marker.len();
+        }
+
+        assert!(examples.len() >= 3, "expected at least 3 \"Example --\" blocks in SYSTEM_PROMPT");
+        for example in examples {
+            let (_hir, _diags) = parse_envelope(example, "prompt-example")
+                .unwrap_or_else(|e| panic!("SYSTEM_PROMPT example failed to parse/validate: {e}\n{example}"));
+        }
+    }
+
+    #[test]
+    fn parses_a_well_formed_envelope_with_a_warning() {
+        let text = serde_json::json!({
+            "diagnostics": [{"severity": "warning", "message": "assumed defaults"}],
+            "hir": {
+                "name": "main",
+                "exports": [],
+                "imports": [],
+                "functions": [{
+                    "name": "main",
+                    "params": [],
+                    "ret_ty": "i64",
+                    "body": [{"kind": "return", "value": {"kind": "int_lit", "value": 0, "ty": "i64"}}]
+                }]
+            }
+        })
+        .to_string();
+
+        let (hir, diagnostics) = parse_envelope(&text, "main.txt").expect("should parse");
+        assert_eq!(hir.name, "main");
+        assert_eq!(diagnostics.len(), 1);
+        assert!(!diagnostics[0].is_error());
+        assert_eq!(diagnostics[0].message, "assumed defaults");
+    }
+
+    #[test]
+    fn parses_an_envelope_with_an_error_diagnostic_and_placeholder_hir() {
+        let text = serde_json::json!({
+            "diagnostics": [{"severity": "error", "message": "incomprehensible input"}],
+            "hir": {
+                "name": "main",
+                "exports": [],
+                "imports": [],
+                "functions": [{
+                    "name": "main",
+                    "params": [],
+                    "ret_ty": "i64",
+                    "body": [{"kind": "return", "value": {"kind": "int_lit", "value": 0, "ty": "i64"}}]
+                }]
+            }
+        })
+        .to_string();
+
+        let (_hir, diagnostics) = parse_envelope(&text, "main.txt").expect("should still parse");
+        assert_eq!(diagnostics.len(), 1);
+        assert!(diagnostics[0].is_error());
+    }
+
+    #[test]
+    fn unknown_severity_is_rejected() {
+        let text = serde_json::json!({
+            "diagnostics": [{"severity": "info", "message": "huh"}],
+            "hir": {"name": "main", "exports": [], "imports": [], "functions": []}
+        })
+        .to_string();
+
+        let err = parse_envelope(&text, "main.txt").expect_err("unknown severity should fail");
+        assert!(err.to_string().contains("unknown diagnostic severity"));
+    }
+
+    #[test]
+    fn missing_hir_field_is_a_clear_error() {
+        let text = serde_json::json!({"diagnostics": []}).to_string();
+        let err = parse_envelope(&text, "main.txt").expect_err("missing hir should fail");
+        assert!(err.to_string().contains("main.txt"));
+    }
+
+    #[test]
+    fn invalid_hir_inside_a_valid_envelope_is_a_clear_error() {
+        let text = serde_json::json!({
+            "diagnostics": [],
+            "hir": {"name": "main", "exports": [], "imports": [], "functions": [], "bogus": true}
+        })
+        .to_string();
+
+        let err = parse_envelope(&text, "main.txt").expect_err("unknown HIR field should fail");
+        assert!(err.to_string().contains("main.txt"));
+    }
+}

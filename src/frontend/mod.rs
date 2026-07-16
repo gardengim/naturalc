@@ -11,10 +11,13 @@
 pub mod claude;
 pub mod gemini;
 pub mod openai;
+mod prompt;
 
 pub use claude::ClaudeFrontend;
 pub use gemini::GeminiFrontend;
 pub use openai::OpenAIFrontend;
+
+pub(crate) use prompt::{parse_envelope, SYSTEM_PROMPT};
 
 use std::cell::Cell;
 
@@ -23,13 +26,6 @@ use thiserror::Error;
 
 use crate::diag::Diagnostic;
 use crate::hir::Module;
-
-/// System prompt shared across every provider frontend -- each just embeds
-/// it as that provider's system/instruction field. Placeholder; Task 9
-/// replaces this with one that embeds the HIR schema, typing rules, and
-/// diagnostics policy.
-pub(crate) const SYSTEM_PROMPT: &str =
-    "Translate the user's input into naturalc's JSON HIR format. (Prompt refined in Task 9.)";
 
 /// Which LLM provider's [`Frontend`] to use.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]

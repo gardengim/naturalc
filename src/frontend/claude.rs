@@ -13,7 +13,6 @@ use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
 
 use super::{Frontend, FrontendError, FrontendOutput, TokenUsage, SYSTEM_PROMPT};
-use crate::hir;
 
 const API_URL: &str = "https://api.anthropic.com/v1/messages";
 const ANTHROPIC_VERSION: &str = "2023-06-01";
@@ -181,15 +180,14 @@ fn handle_response(status: u16, body_json: &str, file: &str) -> Result<FrontendO
             ))
         })?;
 
-    let hir = hir::parse_module(text)
-        .map_err(|e| FrontendError::Failed(format!("{file}: error: {e}")))?;
+    let (hir, diagnostics) = super::parse_envelope(text, file)?;
 
     let usage = body.usage.map(|u| TokenUsage {
         input_tokens: u.input_tokens,
         output_tokens: u.output_tokens,
     });
 
-    Ok(FrontendOutput { hir, diagnostics: Vec::new(), usage })
+    Ok(FrontendOutput { hir, diagnostics, usage })
 }
 
 #[cfg(test)]
@@ -198,6 +196,13 @@ mod tests {
 
     fn hello_world_hir_json() -> String {
         std::fs::read_to_string("tests/fixtures/hello_world.json").expect("fixture should exist")
+    }
+
+    /// Wraps a bare HIR JSON string in the `{diagnostics, hir}` envelope
+    /// [`parse_envelope`](super::super::parse_envelope) expects.
+    fn envelope_json(hir_json: &str, diagnostics: serde_json::Value) -> String {
+        let hir: serde_json::Value = serde_json::from_str(hir_json).unwrap();
+        serde_json::json!({ "diagnostics": diagnostics, "hir": hir }).to_string()
     }
 
     #[test]
@@ -239,9 +244,9 @@ mod tests {
 
     #[test]
     fn successful_response_extracts_hir_from_the_text_block() {
-        let hir_json = hello_world_hir_json();
+        let envelope = envelope_json(&hello_world_hir_json(), serde_json::json!([]));
         let body = serde_json::json!({
-            "content": [{"type": "text", "text": hir_json}],
+            "content": [{"type": "text", "text": envelope}],
             "stop_reason": "end_turn",
             "usage": {"input_tokens": 123, "output_tokens": 45},
         })
@@ -256,12 +261,30 @@ mod tests {
     }
 
     #[test]
+    fn a_warning_diagnostic_in_the_envelope_is_surfaced_on_the_output() {
+        let envelope = envelope_json(
+            &hello_world_hir_json(),
+            serde_json::json!([{"severity": "warning", "message": "assumed defaults"}]),
+        );
+        let body = serde_json::json!({
+            "content": [{"type": "text", "text": envelope}],
+            "stop_reason": "end_turn",
+        })
+        .to_string();
+
+        let output = handle_response(200, &body, "main.txt").expect("should succeed");
+        assert_eq!(output.diagnostics.len(), 1);
+        assert!(!output.diagnostics[0].is_error());
+        assert_eq!(output.diagnostics[0].message, "assumed defaults");
+    }
+
+    #[test]
     fn a_leading_thinking_block_is_skipped_in_favor_of_the_text_block() {
-        let hir_json = hello_world_hir_json();
+        let envelope = envelope_json(&hello_world_hir_json(), serde_json::json!([]));
         let body = serde_json::json!({
             "content": [
                 {"type": "thinking", "thinking": "reasoning...", "signature": "abc"},
-                {"type": "text", "text": hir_json},
+                {"type": "text", "text": envelope},
             ],
             "stop_reason": "end_turn",
         })

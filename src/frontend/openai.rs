@@ -12,7 +12,6 @@ use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
 
 use super::{Frontend, FrontendError, FrontendOutput, TokenUsage, SYSTEM_PROMPT};
-use crate::hir;
 
 const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
 /// Configurable via `OPENAI_MODEL` -- OpenAI's model lineup moves faster
@@ -197,15 +196,14 @@ fn handle_response(status: u16, body_json: &str, file: &str) -> Result<FrontendO
         ))
     })?;
 
-    let hir = hir::parse_module(text)
-        .map_err(|e| FrontendError::Failed(format!("{file}: error: {e}")))?;
+    let (hir, diagnostics) = super::parse_envelope(text, file)?;
 
     let usage = body.usage.map(|u| TokenUsage {
         input_tokens: u.prompt_tokens,
         output_tokens: u.completion_tokens,
     });
 
-    Ok(FrontendOutput { hir, diagnostics: Vec::new(), usage })
+    Ok(FrontendOutput { hir, diagnostics, usage })
 }
 
 #[cfg(test)]
@@ -214,6 +212,13 @@ mod tests {
 
     fn hello_world_hir_json() -> String {
         std::fs::read_to_string("tests/fixtures/hello_world.json").expect("fixture should exist")
+    }
+
+    /// Wraps a bare HIR JSON string in the `{diagnostics, hir}` envelope
+    /// [`parse_envelope`](super::super::parse_envelope) expects.
+    fn envelope_json(hir_json: &str, diagnostics: serde_json::Value) -> String {
+        let hir: serde_json::Value = serde_json::from_str(hir_json).unwrap();
+        serde_json::json!({ "diagnostics": diagnostics, "hir": hir }).to_string()
     }
 
     #[test]
@@ -281,9 +286,9 @@ mod tests {
 
     #[test]
     fn successful_response_extracts_hir_from_the_message_content() {
-        let hir_json = hello_world_hir_json();
+        let envelope = envelope_json(&hello_world_hir_json(), serde_json::json!([]));
         let body = serde_json::json!({
-            "choices": [{"message": {"role": "assistant", "content": hir_json}, "finish_reason": "stop"}],
+            "choices": [{"message": {"role": "assistant", "content": envelope}, "finish_reason": "stop"}],
             "usage": {"prompt_tokens": 200, "completion_tokens": 60},
         })
         .to_string();
@@ -294,6 +299,23 @@ mod tests {
         let usage = output.usage.expect("usage should be extracted");
         assert_eq!(usage.input_tokens, 200);
         assert_eq!(usage.output_tokens, 60);
+    }
+
+    #[test]
+    fn a_warning_diagnostic_in_the_envelope_is_surfaced_on_the_output() {
+        let envelope = envelope_json(
+            &hello_world_hir_json(),
+            serde_json::json!([{"severity": "warning", "message": "assumed defaults"}]),
+        );
+        let body = serde_json::json!({
+            "choices": [{"message": {"role": "assistant", "content": envelope}, "finish_reason": "stop"}],
+        })
+        .to_string();
+
+        let output = handle_response(200, &body, "main.txt").expect("should succeed");
+        assert_eq!(output.diagnostics.len(), 1);
+        assert!(!output.diagnostics[0].is_error());
+        assert_eq!(output.diagnostics[0].message, "assumed defaults");
     }
 
     #[test]
