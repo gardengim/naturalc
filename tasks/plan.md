@@ -91,6 +91,41 @@ fast on the risky lowering work), then attach the LLM front end last.
       same input twice with `-v` — second run reports `cache hit` and makes no
       API call
 
+### Phase 6: Post-MVP language features (SPEC "Post-MVP Language Features", confirmed 2026-07-16)
+
+Build order follows the SPEC section's dependency ordering: spans (zero
+type-system contact) → string ops → arrays (two slices: schema, then
+lowering) → structs (two slices; array-typed fields become legal because
+arrays land first).
+
+- [ ] Task 15: Diagnostics with source spans — `line: Option<u32>`
+- [ ] Task 16: String operations — `BinOp::Concat` + `to_str`, print-only
+
+### Checkpoint F: Spans + string ops
+- [ ] `cargo test` offline-green, clippy clean; every existing envelope/cache
+      fixture still parses (no-`line` compatibility)
+- [ ] Live check (user-run): a program printing `Sum: 15`-style composed
+      output compiles and runs correctly; an ambiguous input's warning shows
+      a `file:line:` prefix when the model supplies one
+
+- [ ] Task 17: Arrays — HIR schema + validation (`Ty::Array`, `ArrayLit`, `Index`)
+- [ ] Task 18: Arrays — lowering + runtime bounds trap
+
+### Checkpoint G: Arrays
+- [ ] Array fixture compiles, links, runs, prints correct elements (offline e2e)
+- [ ] Runtime out-of-range index traps with nonzero exit (integration test)
+
+- [ ] Task 19: Structs — HIR schema + validation (`StructDef`, `StructLit`, `FieldAccess`)
+- [ ] Task 20: Structs — lowering + e2e
+
+### Checkpoint H: Language features complete
+- [ ] All acceptance criteria in SPEC's "Post-MVP Language Features" section
+      checked off (offline-verifiable ones)
+- [ ] `cargo test` + clippy green; every HIR node kind (old and new) still has
+      a lowering test (Checkpoint B's invariant, re-verified)
+- [ ] Live check (user-run): one plain-English input exercising strings +
+      arrays + structs together compiles and runs correctly
+
 ## Task Details
 
 ---
@@ -501,6 +536,228 @@ file; `main.rs` reads it after the pipeline runs — an interior-mutability
 **Dependencies:** Task 13
 **Files likely touched:** `src/cli.rs`, `src/main.rs`, `src/frontend/cache.rs`, `tests/cli_flags.rs`
 **Estimated scope:** S
+
+---
+
+## Task 15: Diagnostics with source spans — `line: Option<u32>`
+
+**Description:** Add an optional, best-effort 1-indexed line number to
+diagnostics, per SPEC §"1. Diagnostics with source spans". `Diagnostic`
+gains `line: Option<u32>`; `Display` renders `file:line: severity: message`
+when present, today's `file: severity: message` when not. The envelope's
+`EnvelopeDiagnostic` gains `#[serde(default)] line`, and `SYSTEM_PROMPT`
+tells the model to include `"line"` only when it can actually point at a
+spot (omit rather than guess). Deterministic `link`-file diagnostics are
+never constructed with a line.
+
+*Planning discovery — the SPEC's "none of the four touch `cache.rs`" claim
+is slightly wrong for this one:* `CachedDiagnostic` in `src/frontend/cache.rs`
+stores `{severity, message}` and re-attributes `file` on read; without a
+`line` field, a cache hit would silently drop the line a live call produced.
+Give `CachedDiagnostic` an optional `line` too (`#[serde(default)]`, so
+every existing on-disk entry still parses — no `CACHE_FORMAT_VERSION` bump
+needed, since old entries just read back as `line: None`, which is exactly
+what they were written with).
+
+**Acceptance criteria:**
+- [ ] `Diagnostic::warning`/`::error` keep today's signatures (line-less);
+      new `warning_with_line`/`error_with_line` (or equivalent) construct
+      the rest — every existing call site compiles unchanged
+- [ ] `Display`: both formats exact (unit tests for each); envelope replies
+      with and without `"line"` both parse; all existing envelope tests pass
+      unmodified
+- [ ] Cache round-trip preserves `line`; a pre-existing entry without one
+      reads back as `None` (test writes an old-shape entry by hand)
+- [ ] `SYSTEM_PROMPT` mentions `"line"` with the omit-rather-than-guess
+      instruction; at least one few-shot diagnostic example carries a line
+
+**Verification:**
+- [ ] `cargo test` offline-green; `cargo clippy -- -D warnings` clean
+
+**Dependencies:** None
+**Files likely touched:** `src/diag.rs`, `src/frontend/prompt.rs`, `src/frontend/cache.rs`
+**Estimated scope:** S
+
+---
+
+## Task 16: String operations — `BinOp::Concat` + `to_str`, print-only
+
+**Description:** Per SPEC §"2. String operations": `BinOp::Concat`
+(`(str, str) -> str`) and a `to_str` intrinsic (`i64|f64|bool -> str`,
+recognized like `PRINT_INTRINSIC`, no import needed), both restricted to
+print-argument position. Validation (not lowering) rejects `Concat`/`to_str`
+anywhere else — a stricter stance than the existing string-literal
+restriction, which today surfaces at lowering time (`lower.rs`: "string
+literals may only appear as the argument to `print`"); this task adds the
+position check in `hir::validate` where it belongs. Lowering flattens the
+`print` argument's concat tree left-to-right into one `printf` call per
+leaf: `str_lit` leaves use the existing string-global machinery, `to_str(i64)`
+→ `%lld`, `to_str(f64)` → `%f`. `to_str(bool)` has no printf format —
+lower it as a compare-and-branch selecting between two string globals
+(`"true"`/`"false"`), same basic-block discipline as `if` lowering.
+
+*Prompt-sync note:* `bin_op_kind_name` in `prompt.rs` has a no-wildcard
+match — adding `BinOp::Concat` fails compilation until the prompt text and
+that match are updated together. That's the forcing function working as
+designed; update both in this task.
+
+**Acceptance criteria:**
+- [ ] `Concat` type-checks `(str, str) -> str`; other operand types rejected
+      with the existing mismatch error shape; `to_str` arity/argument-type
+      checked like `print` is today
+- [ ] `Concat`/`to_str` outside a `print` argument (in `let`, `assign`,
+      `return`, non-print call arg) → semantic error at validation naming
+      the restriction — covered per position by malformed fixtures
+- [ ] `print("Sum: " concat to_str(x) concat "\n")`-shaped fixture compiles,
+      links, runs, prints exactly `Sum: <value>\n` (offline e2e); a
+      `to_str(bool)` fixture prints `true`/`false`
+- [ ] No `malloc` anywhere in emitted IR (assert on the `.ll` text)
+- [ ] `SYSTEM_PROMPT`: new operator + intrinsic documented, print-only
+      restriction stated, few-shot example added; prompt sync tests updated
+
+**Verification:**
+- [ ] `cargo test` offline-green (unit + e2e); clippy clean
+
+**Dependencies:** None (independent of Task 15)
+**Files likely touched:** `src/hir.rs`, `src/lower.rs`, `src/frontend/prompt.rs`, `tests/fixtures/*`, `tests/e2e_backend.rs`
+**Estimated scope:** M
+
+---
+
+## Task 17: Arrays — HIR schema + validation
+
+**Description:** Per SPEC §"3. Arrays", the schema half: `Ty::Array { elem:
+Box<Ty>, len: u32 }`, `Expr::ArrayLit { elements, ty }` (element count must
+equal the declared `len`, every element's type must equal `elem`),
+`Expr::Index { array, index, ty }` (`index` is `i64`, `ty` equals the
+array's `elem`). Compile-time-constant out-of-range index (`int_lit`
+outside `[0, len)`) is a semantic error at validation. No indexed
+assignment exists — `Stmt::Assign` still targets a plain name only, so
+there is nothing to reject; it's absent by construction.
+
+*Schema note:* `Ty` is currently `Clone, Copy` — `Ty::Array(Box<Ty>, …)`
+ends `Copy` (and `Copy` on `Param`/signature tables that hold `Ty` by
+value). Expect a mechanical ripple through `hir.rs`/`lower.rs`
+(`function_sigs`, `ExportSig`, `Import.params`) replacing copies with
+clones. Do it in this task so Task 18 starts from a compiling baseline.
+`ty_kind_name` in `prompt.rs` is also a no-wildcard match on `Ty` — the
+prompt text/sync test must be updated here, not deferred to Task 18.
+
+**Acceptance criteria:**
+- [ ] Well-formed array fixture (literal, indexed reads in a loop) parses
+      and validates; `serde` round-trips `Ty::Array` (JSON shape documented
+      in the prompt schema text)
+- [ ] Malformed fixtures each rejected with a distinct semantic error:
+      wrong element count, mismatched element type, non-`i64` index,
+      indexing a non-array, literal index out of range
+- [ ] `SYSTEM_PROMPT` documents the array type/literal/index JSON shape with
+      a few-shot example; prompt sync tests cover the new `Ty`/`Expr` variants
+- [ ] Lowering explicitly returns `Unsupported` (not a panic) for array
+      nodes in this task — the backend half is Task 18
+
+**Verification:**
+- [ ] `cargo test` offline-green; clippy clean
+
+**Dependencies:** None (Tasks 15/16 independent)
+**Files likely touched:** `src/hir.rs`, `src/frontend/prompt.rs`, `src/lower.rs` (Copy-ripple + `Unsupported` stubs), `tests/fixtures/*`, `tests/hir_validate.rs`
+**Estimated scope:** M
+
+---
+
+## Task 18: Arrays — lowering + runtime bounds trap
+
+**Description:** The backend half of SPEC §"3. Arrays": `ArrayLit` lowers
+to a stack `alloca [N x T]` plus per-element `getelementptr`/`store`;
+`Index` lowers to bounds check → `getelementptr`/`load`. The bounds check
+is compare-and-branch: index `< 0 || >= len` branches to a trap block that
+calls libc `abort()` (declare it like `printf` is declared today), else
+falls through to the load. Same `%tN` register / labeled-block conventions
+as `if`/`while` lowering.
+
+**Acceptance criteria:**
+- [ ] Array fixture (build a fixed list, loop-and-print via `Index`)
+      compiles, links, runs, prints the expected elements (offline e2e,
+      clang-gated like the rest of `tests/e2e_backend.rs`)
+- [ ] Runtime-computed out-of-range index → process aborts with nonzero
+      exit and prints nothing past the trap (integration test asserts exit
+      status ≠ 0)
+- [ ] Emitted `.ll` contains `alloca` for the array and no `malloc`
+      (assert on IR text)
+- [ ] Every new node kind has a lowering unit test (Checkpoint B invariant)
+
+**Verification:**
+- [ ] `cargo test` offline-green; clippy clean
+
+**Dependencies:** Task 17
+**Files likely touched:** `src/lower.rs`, `tests/e2e_backend.rs`, `tests/fixtures/*`
+**Estimated scope:** M
+
+---
+
+## Task 19: Structs — HIR schema + validation
+
+**Description:** Per SPEC §"4. Structs", the schema half:
+`Module.structs: Vec<StructDef>` (`#[serde(default)]` — every existing
+fixture parses unchanged), `StructDef { name, fields: Vec<Param> }`,
+`Ty::Struct(String)` resolving to a same-module `StructDef`,
+`Expr::StructLit { name, fields, ty }` (every declared field exactly once,
+types matching — missing/extra/mistyped each named in the error),
+`Expr::FieldAccess { base, field, ty }`. Self-referential `StructDef`
+(direct or transitive) is a semantic error — detect via a visited-set walk
+over field types, not unbounded recursion. No field assignment exists in
+the schema (same by-construction stance as arrays' indexed assignment).
+Since Task 17 landed first, `Ty::Array` is a legal field type; include one
+fixture proving it.
+
+**Acceptance criteria:**
+- [ ] Well-formed struct fixture (def, literal, field reads, struct-typed
+      param + return, whole-value reassign, one array-typed field) parses
+      and validates; modules without `"structs"` still parse
+- [ ] Malformed fixtures each rejected with a distinct error naming the
+      offender: unresolved `Ty::Struct` name, missing field, extra field,
+      mistyped field, unknown field access, direct self-reference,
+      transitive (A→B→A) self-reference
+- [ ] `SYSTEM_PROMPT` documents struct def/literal/field-access JSON shape
+      with a few-shot example; prompt sync tests cover the new variants
+- [ ] Lowering returns `Unsupported` (not a panic) for struct nodes — the
+      backend half is Task 20
+
+**Verification:**
+- [ ] `cargo test` offline-green; clippy clean
+
+**Dependencies:** Task 17 (array-typed fields; also inherits the
+non-`Copy` `Ty` ripple already done there)
+**Files likely touched:** `src/hir.rs`, `src/frontend/prompt.rs`, `src/lower.rs` (stubs), `tests/fixtures/*`, `tests/hir_validate.rs`
+**Estimated scope:** M
+
+---
+
+## Task 20: Structs — lowering + e2e
+
+**Description:** The backend half of SPEC §"4. Structs": one named LLVM
+struct type (`%struct.Name = type { ... }`) per `StructDef`; `StructLit`
+lowers to `alloca` + per-field `getelementptr`/`store`; `FieldAccess` to
+`getelementptr` + `load`; struct-typed params/returns pass by value
+(LLVM first-class aggregate values are fine at these sizes — revisit only
+if it constrains optimization). No heap allocation.
+
+**Acceptance criteria:**
+- [ ] Struct fixture (construct, pass to a function, return one, read
+      fields, print derived values) compiles, links, runs, prints expected
+      output (offline e2e, clang-gated)
+- [ ] A struct containing an array-typed field lowers and runs correctly
+      (composition with Task 18)
+- [ ] Emitted `.ll` contains the named struct type and no `malloc`
+- [ ] Every new node kind has a lowering unit test; lowering the same
+      module twice is still byte-identical (existing determinism test
+      extended to a struct fixture)
+
+**Verification:**
+- [ ] `cargo test` offline-green; clippy clean; Checkpoint H review
+
+**Dependencies:** Task 19 (and Task 18 for the array-field e2e criterion)
+**Files likely touched:** `src/lower.rs`, `tests/e2e_backend.rs`, `tests/fixtures/*`
+**Estimated scope:** M
 
 ---
 

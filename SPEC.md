@@ -166,6 +166,256 @@ editing one file in a multi-module project).
   an accepted tradeoff to avoid a new hashing dependency (see Boundaries:
   "ask first: adding dependencies").
 
+## Post-MVP Language Features
+
+Four post-MVP features, confirmed 2026-07-16, speced together in **build
+order** because each is a real prerequisite or interacts with the ones after
+it:
+
+1. **Diagnostics with source spans** — foundational, zero interaction with
+   the other three (touches only the diagnostics/prompt layer, not the type
+   system). Smallest scope; do first.
+2. **String operations** — closes a gap already felt twice (writing
+   `examples/main.txt`, and the print-newline prompt fix). Independent of
+   the type-system work below.
+3. **Arrays** — a standalone fixed-size collection type. Independent of
+   String operations; independent of Structs *except* that Structs (next)
+   can optionally use array-typed fields once this lands.
+4. **Structs** — the largest scope. **Depends on Arrays for one thing
+   only:** if Arrays hasn't landed, struct fields are restricted to
+   non-array types (scalar or other struct); once Arrays exists, `Ty::Array`
+   becomes a valid field type with no further changes needed in this
+   section. Otherwise independent of the first three.
+
+None of the four touch `src/frontend/cache.rs` (caching is keyed on raw
+source + prompt text, not on which HIR node kinds exist) or the CLI surface
+— each is purely a `hir.rs` / `lower.rs` / `frontend/prompt.rs` change,
+unlike HIR Caching above, which needed new files.
+
+### 1. Diagnostics with source spans
+
+**Objective:** diagnostics currently carry only `{severity, file, message}`
+— no position, so a warning about "line 12" reads as prose inside `message`
+rather than structured data. Add an optional line number so tooling (and
+the user) can jump to the spot.
+
+- **Scope decision:** *line only, no column, and best-effort.* naturalc's
+  front end has no lexer/parser with exact source positions — the LLM is
+  estimating a line number in the input text it was given, not computing
+  one deterministically. Claiming column-level precision would overstate
+  what's actually available. Treat `line` as a hint.
+- **Deterministic diagnostics never get a line.** Diagnostics from
+  `hir::validate_linkage` (missing `main`, unresolved import, etc.) check
+  properties of the *validated HIR*, which has no mapping back to the
+  original source text without a much larger schema change (per-node
+  source line tracking) — out of scope here. These diagnostics keep
+  rendering exactly as today, with no line.
+- **Envelope schema:** `EnvelopeDiagnostic` gains an optional `"line"`
+  integer field (1-indexed), `#[serde(default)]` so entries without it
+  (including every existing test fixture) keep parsing unchanged.
+- **Rendering:** `Display for Diagnostic` renders `file:line: severity:
+  message` when a line is present, `file: severity: message` (today's
+  format) when it isn't.
+
+**Acceptance criteria:**
+- [ ] `Diagnostic` gains `line: Option<u32>`; existing call sites
+      (`Diagnostic::warning`/`::error`) keep working via a line-less
+      constructor, plus a new `_with_line` variant
+- [ ] Envelope parsing accepts a reply with or without `"line"`; a reply
+      without one still parses exactly as before (regression-tested against
+      the existing envelope fixtures)
+- [ ] `Display` output matches the two formats above exactly
+- [ ] Deterministic (`link`-file) diagnostics never carry a line, by
+      construction — not asserted defensively, just never constructed that way
+- [ ] `SYSTEM_PROMPT` updated: instructs the model to include `"line"` when
+      it can identify roughly where in the input an ambiguity/error is, and
+      explicitly says to omit it rather than guess when it can't
+
+**Boundaries specific to this feature:**
+- **Always:** treat `line` as a hint — never reject a diagnostic or fail a
+  build because a line number looks out of range for the input.
+- **Never:** attempt to derive a line for deterministic backend
+  diagnostics; never add column tracking in this feature (a separate,
+  larger change if ever wanted).
+
+**Dependencies:** none. **Files likely touched:** `src/diag.rs`,
+`src/frontend/prompt.rs`, `src/frontend/{claude,openai,gemini}.rs` (envelope
+field only, no per-provider logic change).
+
+### 2. String operations
+
+**Objective:** let a program build a string from pieces instead of only
+printing pre-formed literals — closes the exact gap that forced the
+print-then-separate-newline workaround (`SYSTEM_PROMPT`'s "print never
+appends a newline" section) and blocked output like `"Sum: 15"`.
+
+- **Two new pieces, both intentionally print-only (see restriction below):**
+  - `BinOp::Concat`: `(str, str) -> str`.
+  - Built-in `to_str` intrinsic (alongside the existing `print` intrinsic,
+    same "callable without an import" rule): `i64 | f64 | bool -> str`.
+- **Restriction — print-argument position only.** `Concat` and `to_str`
+  results may only appear as (part of) the direct argument expression to a
+  `print` call — never in a `let`, `assign`, function argument, or
+  `return`. This is the deliberate MVP scope cut: it lets lowering handle
+  string-building as a sequence of `printf` calls (one per leaf value, e.g.
+  `print("Sum: " concat to_str(sum) concat "\n")` becomes three `printf`
+  calls in order) with **zero heap allocation and no runtime string
+  value** — consistent with the rest of the backend's libc-only, no-malloc
+  design. Genuine runtime string values (storable, passable, growable) are
+  a separate, larger feature, not this one.
+- **Validation:** a `Concat`/`to_str` node appearing anywhere other than
+  inside a `print` call's argument expression is a semantic error at HIR
+  validation time, naming the restriction — never a lowering-time panic.
+
+**Acceptance criteria:**
+- [ ] `BinOp::Concat` type-checks `(str, str) -> str`; rejected for any
+      other operand types with the existing "operand type mismatch" error shape
+- [ ] `to_str` resolves without an `imports` entry, takes exactly one
+      `i64`/`f64`/`bool` argument, returns `str` — mirrors `print`'s
+      existing intrinsic-recognition code path
+- [ ] `print(<expression using Concat/to_str>)` lowers to a sequence of
+      `printf` calls, one per leaf literal/value, no allocation
+- [ ] `Concat`/`to_str` used in a `let`, `assign`, non-`print` call
+      argument, or `return` is a semantic error at validation, not a
+      lowering panic or silent miscompile
+- [ ] `SYSTEM_PROMPT` updated with the new operator/intrinsic, the
+      print-only restriction stated explicitly, and a few-shot example
+      (`print("Sum: " concat to_str(sum) concat "\n")`)
+
+**Boundaries specific to this feature:**
+- **Always:** reject out-of-position `Concat`/`to_str` at validation time,
+  with a message naming the restriction.
+- **Ask first:** allowing `Concat`/`to_str` results to be stored in
+  variables or passed as normal arguments — that's genuine runtime string
+  values, a separate feature with real heap-allocation tradeoffs to decide.
+- **Never:** introduce `malloc`/heap allocation to implement this
+  feature's scope — the print-only restriction is specifically what avoids
+  needing it.
+
+**Dependencies:** none. **Files likely touched:** `src/hir.rs` (new
+`BinOp::Concat`, `to_str` intrinsic recognition alongside `PRINT_INTRINSIC`),
+`src/lower.rs` (print-call lowering), `src/frontend/prompt.rs`.
+
+### 3. Arrays
+
+**Objective:** a first collection type — fixed-size, compile-time-length
+arrays (`[T; N]`-shaped, like Rust's array type, not a growable `Vec`).
+
+- **`Ty::Array { elem: Box<Ty>, len: u32 }`** — length is part of the
+  type, known at compile time. This is the scope decision that keeps
+  lowering simple: a fixed-size array lowers directly to an LLVM array type
+  and a stack `alloca`, no allocator needed.
+- **New `Expr` variants:** `ArrayLit { elements: Vec<Expr>, ty: Ty }`
+  (element count must exactly equal the type's declared `len`, each
+  element's type must match `elem`); `Index { array: Box<Expr>, index:
+  Box<Expr>, ty: Ty }` (`index` must be `i64`; `ty` is the array's element type).
+- **Read-only after construction, same MVP stance as Structs below.** No
+  indexed-assignment syntax (`a[i] = x`) in this feature's HIR —
+  `Stmt::Assign` continues to only target a plain variable name. Whole-array
+  reassignment (`a = <new array literal>`) still works, since that's
+  ordinary variable reassignment.
+- **Bounds checking:** a compile-time-constant out-of-range index (the
+  index expression is an `int_lit` outside `[0, len)`) is a semantic error
+  at validation time. A runtime-computed out-of-range index traps (calls
+  libc `abort()`) rather than reading out-of-bounds stack memory — a
+  compare-and-branch-to-a-trap-block at lowering, not a silent bug.
+- **No special array-printing sugar.** Printing an array's contents is an
+  ordinary `while` loop over `Index` calls, using the language's existing
+  control flow — no new intrinsic.
+
+**Acceptance criteria:**
+- [ ] `Ty::Array { elem, len }` type-checks; `ArrayLit` requires exactly
+      `len` elements, each matching `elem`
+- [ ] `Index` requires an `i64` index against an array-typed base; result
+      type is `elem`
+- [ ] A literal out-of-range index is a semantic error at validation
+- [ ] A runtime-computed out-of-range index traps at execution, verified by
+      an integration test (nonzero exit, no OOB read)
+- [ ] No indexed-assignment syntax exists in the HIR schema (validation has
+      nothing to reject here — it's absent by construction, same as
+      Structs' field-assignment restriction)
+- [ ] Lowering uses a stack `alloca` of a fixed-size LLVM array type — no
+      `malloc`
+- [ ] `SYSTEM_PROMPT` updated with the array literal/index schema and a
+      few-shot example (small fixed list, loop-and-print via `Index`)
+
+**Boundaries specific to this feature:**
+- **Always:** bounds-check every runtime index; trap, never read OOB memory.
+- **Ask first:** dynamic-length/growable arrays, indexed assignment,
+  heap-allocated collections — each is a separate, larger feature.
+- **Never:** silently truncate, wrap, or clamp an out-of-range index.
+
+**Dependencies:** none (but see the note at the top of this section —
+Structs can optionally depend on this one). **Files likely touched:**
+`src/hir.rs`, `src/lower.rs`, `src/frontend/prompt.rs`.
+
+### 4. Structs
+
+**Objective:** user-defined named product types — the biggest step toward
+a fuller type system, previously called out explicitly in "Out of Scope
+(MVP)" below (which this section now supersedes for structs specifically;
+generics and closures remain out of scope).
+
+- **New top-level schema:** `Module.structs: Vec<StructDef>` (new field,
+  `#[serde(default)]` so every existing fixture/module without it keeps
+  parsing unchanged), where `StructDef { name: String, fields: Vec<Param> }`
+  reuses the existing `Param { name, ty }` shape.
+- **New `Ty::Struct(String)`** — names a `StructDef` that must exist in the
+  *same* module. Cross-module struct export/import is explicitly out of
+  scope for this feature (matches the existing "ask first: HIR schema
+  change" conservatism); a struct type is only usable within the module
+  that defines it.
+- **New `Expr` variants:** `StructLit { name: String, fields: Vec<(String,
+  Expr)>, ty: Ty }` (every declared field must appear exactly once, with a
+  matching type — extra, missing, or mistyped fields are semantic errors
+  naming which); `FieldAccess { base: Box<Expr>, field: String, ty: Ty }`
+  (`base` must be struct-typed; `field` must exist on that struct).
+- **Read-only fields after construction, same MVP stance as Arrays.** No
+  `s.field = x` syntax. Whole-value reassignment (`s = <new struct
+  literal>`) still works via ordinary `Stmt::Assign`.
+- **No self-reference.** A `StructDef` whose field type is, directly or
+  transitively, its own struct name is a semantic error at validation —
+  the HIR has no pointer/indirection mechanism, so a self-referential
+  struct would be an infinite-size type.
+- **No struct comparison.** Arithmetic/comparison `BinOp`s remain
+  numeric-only (existing HIR semantics, unchanged); struct values support
+  only construction, passing around (locals, params, return values), and
+  field reads.
+- **Composes with Arrays (see the section-4 dependency note above):** once
+  Arrays exists, a struct field's type may be `Ty::Array`; if Arrays hasn't
+  landed, struct field types are restricted to scalars and other struct
+  types.
+
+**Acceptance criteria:**
+- [ ] `Module.structs` parses (and defaults to `[]` for fixtures without it)
+- [ ] `Ty::Struct(name)` resolves to exactly one same-module `StructDef`;
+      an unresolved name is a semantic error
+- [ ] `StructLit` field-set validation (missing/extra/mistyped) produces a
+      clear semantic error naming the offending field(s)
+- [ ] `FieldAccess` validates base type and field existence; an unknown
+      field names itself in the error
+- [ ] Structs work as function params/return types/`let` values; whole-value
+      `Stmt::Assign` works; no field-assignment syntax exists in the schema
+- [ ] Self-referential `StructDef` (direct or transitive) is a semantic
+      error at validation, not infinite recursion in the validator
+- [ ] Lowering emits one LLVM struct type per `StructDef`; `FieldAccess`
+      uses `getelementptr` + `load`; no heap allocation
+- [ ] `SYSTEM_PROMPT` updated with the struct definition/literal/field-access
+      schema and a few-shot example
+
+**Boundaries specific to this feature:**
+- **Always:** validate every struct literal and field access against the
+  module's own `StructDef`s at HIR-validation time — never LLM-trusted.
+- **Ask first:** cross-module struct export/import, field mutation,
+  generics/type parameters.
+- **Never:** allow a struct field type to create a self-referential
+  (infinite-size) type without an indirection mechanism that doesn't exist
+  yet.
+
+**Dependencies:** none required; optionally benefits from Arrays existing
+first (array-typed fields). **Files likely touched:** `src/hir.rs`,
+`src/lower.rs`, `src/frontend/prompt.rs`.
+
 ## Project Structure
 
 ```
@@ -250,10 +500,11 @@ Every HIR node carries its type explicitly — no `Option<Ty>` in the HIR.
 
 ## Out of Scope (MVP)
 
-Dynamic typing/runtime; structs, generics, closures, full type system;
-LLM-drives-LLVM-via-tool-calls; stdlib beyond libc. HIR caching is now
-speced separately (see "HIR Caching" above) but remains post-MVP — it is
-not part of the MVP Success Criteria below.
+Dynamic typing/runtime; generics, closures, a full type system;
+LLM-drives-LLVM-via-tool-calls; stdlib beyond libc. HIR caching, diagnostic
+source spans, string operations, arrays, and structs are now speced
+separately (see "HIR Caching" and "Post-MVP Language Features" above) but
+all remain post-MVP — none are part of the MVP Success Criteria below.
 
 ## Open Questions
 

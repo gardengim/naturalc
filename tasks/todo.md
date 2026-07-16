@@ -31,3 +31,14 @@ Details, acceptance criteria, and verification per task: `tasks/plan.md`.
 - [x] Task 13: `CachingFrontend` decorator + on-disk cache entries (M)
 - [x] Task 14: CLI wiring — `--no-cache`, `main.rs` integration, `-v` hit/miss reporting (S)
 - [~] **Checkpoint E:** SPEC "HIR Caching" acceptance criteria all met; tests/clippy offline-green — done. Live same-input-twice check (user-run) showing `cache hit` + no API call on the second run — **pending user, same protocol as Checkpoint C**
+
+## Phase 6: Post-MVP language features (SPEC "Post-MVP Language Features")
+- [ ] Task 15: Diagnostics with source spans — `line: Option<u32>` (S)
+- [ ] Task 16: String operations — `BinOp::Concat` + `to_str`, print-only (M)
+- [ ] **Checkpoint F:** spans + string ops offline-green; live `Sum: 15`-style check (user-run)
+- [ ] Task 17: Arrays — HIR schema + validation (M)
+- [ ] Task 18: Arrays — lowering + runtime bounds trap (M)
+- [ ] **Checkpoint G:** array fixture e2e green; runtime OOB index traps with nonzero exit
+- [ ] Task 19: Structs — HIR schema + validation (M)
+- [ ] Task 20: Structs — lowering + e2e (M)
+- [ ] **Checkpoint H:** SPEC "Post-MVP Language Features" criteria met; every HIR node kind has a lowering test; live combined check (user-run)
