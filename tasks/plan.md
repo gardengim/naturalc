@@ -116,12 +116,12 @@ arrays land first).
 - [x] Runtime out-of-range index traps with nonzero exit (integration test)
 
 - [x] Task 19: Structs — HIR schema + validation (`StructDef`, `StructLit`, `FieldAccess`)
-- [ ] Task 20: Structs — lowering + e2e
+- [x] Task 20: Structs — lowering + e2e
 
 ### Checkpoint H: Language features complete
-- [ ] All acceptance criteria in SPEC's "Post-MVP Language Features" section
+- [x] All acceptance criteria in SPEC's "Post-MVP Language Features" section
       checked off (offline-verifiable ones)
-- [ ] `cargo test` + clippy green; every HIR node kind (old and new) still has
+- [x] `cargo test` + clippy green; every HIR node kind (old and new) still has
       a lowering test (Checkpoint B's invariant, re-verified)
 - [ ] Live check (user-run): one plain-English input exercising strings +
       arrays + structs together compiles and runs correctly
@@ -747,18 +747,18 @@ lowers to `alloca` + per-field `getelementptr`/`store`; `FieldAccess` to
 if it constrains optimization). No heap allocation.
 
 **Acceptance criteria:**
-- [ ] Struct fixture (construct, pass to a function, return one, read
+- [x] Struct fixture (construct, pass to a function, return one, read
       fields, print derived values) compiles, links, runs, prints expected
       output (offline e2e, clang-gated)
-- [ ] A struct containing an array-typed field lowers and runs correctly
+- [x] A struct containing an array-typed field lowers and runs correctly
       (composition with Task 18)
-- [ ] Emitted `.ll` contains the named struct type and no `malloc`
-- [ ] Every new node kind has a lowering unit test; lowering the same
+- [x] Emitted `.ll` contains the named struct type and no `malloc`
+- [x] Every new node kind has a lowering unit test; lowering the same
       module twice is still byte-identical (existing determinism test
       extended to a struct fixture)
 
 **Verification:**
-- [ ] `cargo test` offline-green; clippy clean; Checkpoint H review
+- [x] `cargo test` offline-green; clippy clean; Checkpoint H review
 
 **Dependencies:** Task 19 (and Task 18 for the array-field e2e criterion)
 **Files likely touched:** `src/lower.rs`, `tests/e2e_backend.rs`, `tests/fixtures/*`

@@ -80,6 +80,20 @@ fn arrays_fixture_builds_a_list_and_prints_each_element_via_index() {
 }
 
 #[test]
+fn structs_fixture_constructs_passes_returns_and_reads_fields_correctly() {
+    // structs.json builds a Point via a function call (construct + pass +
+    // return by value), composes it into a Line struct (nested struct
+    // fields + an array-typed field), and prints `line.start.x` via chained
+    // field_access -- exercises every Task 20 acceptance criterion in one
+    // fixture.
+    let Some((stdout, code)) = compile_and_run("structs.json") else {
+        return;
+    };
+    assert_eq!(stdout, "3");
+    assert_eq!(code, 0);
+}
+
+#[test]
 fn a_runtime_out_of_range_index_traps_instead_of_reading_out_of_bounds_memory() {
     let Some(output_path) = compile_fixture("array_index_runtime_out_of_range.json") else {
         return;
