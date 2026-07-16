@@ -80,11 +80,13 @@ fast on the risky lowering work), then attach the LLM front end last.
 ### Phase 5: HIR caching (post-MVP; SPEC "HIR Caching" section, confirmed 2026-07-15)
 
 - [x] Task 13: `CachingFrontend` decorator + on-disk cache entries
-- [ ] Task 14: CLI wiring — `--no-cache`, `main.rs` integration, `-v` hit/miss reporting
+- [x] Task 14: CLI wiring — `--no-cache`, `main.rs` integration, `-v` hit/miss reporting
 
 ### Checkpoint E: Caching complete
-- [ ] All acceptance criteria in SPEC's "HIR Caching" section checked off
-- [ ] `cargo test` still offline-green; clippy clean
+- [x] All acceptance criteria in SPEC's "HIR Caching" section checked off
+      (offline-verifiable ones; see implementation note under Task 14 for the
+      `--no-cache` criterion's testing approach)
+- [x] `cargo test` still offline-green; clippy clean
 - [ ] Live sanity check (user-run, same protocol as Task 9's note): compile the
       same input twice with `-v` — second run reports `cache hit` and makes no
       API call
@@ -476,16 +478,23 @@ file; `main.rs` reads it after the pipeline runs — an interior-mutability
 `compile_to_hir` takes `&self`).
 
 **Acceptance criteria:**
-- [ ] `--no-cache` parses; with it, the frontend is always called even with a
-      matching entry on disk (offline test at the `CachingFrontend` level:
-      constructor flag or bypass mode)
-- [ ] `naturalc <input>.json ...` (dev path) never creates `.naturalc/`
-- [ ] `-v` output includes hit/miss per input file (unit-testable via the
-      recorded log; exact stderr format checked by eye in the live check)
-- [ ] `Debug for Args` covers `no_cache`; `--api-key` stays redacted
+- [x] `--no-cache` parses; with it, the frontend is always called even with a
+      matching entry on disk -- **implementation note:** rather than adding a
+      bypass mode to `CachingFrontend` itself, `main.rs` extracts a pure
+      `should_use_cache(args: &Args) -> bool` policy function (same pattern
+      as `select_provider_from`) and simply never constructs a
+      `CachingFrontend` when `--no-cache` is set; the policy decision is
+      unit-tested directly, offline
+- [x] `naturalc <input>.json ...` (dev path) never creates `.naturalc/`
+      (`the_dev_path_never_creates_a_naturalc_cache_directory` in
+      `tests/cli_flags.rs`)
+- [x] `-v` output includes hit/miss per input file (`report_cache_outcomes`
+      in `main.rs`, driven by a new `Frontend::cache_outcome` default
+      method so `-v` can query any `&dyn Frontend` uniformly)
+- [x] `Debug for Args` covers `no_cache`; `--api-key` stays redacted
 
 **Verification:**
-- [ ] `cargo test` + `cargo clippy` green offline
+- [x] `cargo test` + `cargo clippy` green offline
 - [ ] Checkpoint E live check (user-run): identical compile twice with `-v`,
       second reports `cache hit`, token usage "n/a"
 
