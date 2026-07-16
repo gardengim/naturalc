@@ -57,6 +57,15 @@ fn arithmetic_fixture_computes_and_prints_correctly() {
 }
 
 #[test]
+fn string_ops_fixture_prints_composed_output_via_concat_and_to_str() {
+    let Some((stdout, code)) = compile_and_run("string_ops.json") else {
+        return;
+    };
+    assert_eq!(stdout, "Sum: 15\ntrue\nfalse\n");
+    assert_eq!(code, 0);
+}
+
+#[test]
 fn div_mod_fixture_truncates_toward_zero_like_c() {
     // -7 / 2 = -3, -7 % 2 = -1 (signed truncating division, C/LLVM semantics)
     let Some((stdout, code)) = compile_and_run("div_mod.json") else {

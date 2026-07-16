@@ -62,12 +62,16 @@ Expr is a tagged union on "kind", and every variant carries "ty":
   - { "kind": "bool_lit", "value": <true|false>, "ty": "bool" }
   - { "kind": "str_lit", "value": <string>, "ty": "str" }
   - { "kind": "var", "name": <string>, "ty": Ty } -- a reference to a local, parameter, or (see below) nothing else.
-  - { "kind": "call", "callee": <string>, "args": [Expr], "ty": Ty } -- calls a function defined in this module, imported via "imports", or the built-in "print" intrinsic.
+  - { "kind": "call", "callee": <string>, "args": [Expr], "ty": Ty } -- calls a function defined in this module, imported via "imports", or a built-in intrinsic ("print" or "to_str", below).
   - { "kind": "binary", "op": BinOp, "lhs": Expr, "rhs": Expr, "ty": Ty }
 
-BinOp is one of these lowercase strings: "add", "sub", "mul", "div", "rem" (arithmetic -- operands must be the same numeric type, "i64" or "f64", producing that same type); "eq", "ne", "lt", "le", "gt", "ge" (comparisons -- numeric operands, producing "bool"); "and", "or" (logical -- "bool" operands, producing "bool").
+BinOp is one of these lowercase strings: "add", "sub", "mul", "div", "rem" (arithmetic -- operands must be the same numeric type, "i64" or "f64", producing that same type); "eq", "ne", "lt", "le", "gt", "ge" (comparisons -- numeric operands, producing "bool"); "and", "or" (logical -- "bool" operands, producing "bool"); "concat" (string concatenation -- both operands "str", producing "str"; see the print-only restriction below).
 
 Built-in intrinsic: "print" is always callable without being declared in "imports". It takes exactly one argument of type "str", "i64", or "f64", and its call expression has "ty": "unit". Use it for any "print"/"output"/"display" behavior described in the input. "print" NEVER appends a trailing newline itself, regardless of argument type -- output from consecutive "print" calls runs together with nothing between them unless you put something there yourself. For a "str" argument, include "\n" inside the string literal wherever the input describes a line break. For an "i64" or "f64" argument (which can't contain "\n" the way a string literal can), follow it with a separate `{ "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "str_lit", "value": "\n", "ty": "str" } ], "ty": "unit" } }` statement immediately after, if the input describes that value being on its own line.
+
+Built-in intrinsic: "to_str" converts a single "i64", "f64", or "bool" argument to "str", with "ty": "str" on the call. Like "print", it needs no "imports" entry. Use it together with "concat" to build composed output, e.g. "Sum: 15\n" from a literal piece and a computed number: `{ "kind": "binary", "op": "concat", "lhs": { "kind": "str_lit", "value": "Sum: ", "ty": "str" }, "rhs": { "kind": "binary", "op": "concat", "lhs": { "kind": "call", "callee": "to_str", "args": [ { "kind": "var", "name": "sum", "ty": "i64" } ], "ty": "str" }, "rhs": { "kind": "str_lit", "value": "\n", "ty": "str" }, "ty": "str" }, "ty": "str" }`.
+
+Restriction: "concat" and "to_str" may ONLY appear as (part of) the direct argument expression of a "print" call -- nested "concat" pieces of that same argument are fine, but never in a "let", "assign", "return", or as an argument to any function other than "print" (this includes "to_str" itself being disallowed outside a "print" argument, even though "to_str"'s own argument does not need to satisfy this rule). There is no way to store or pass around a composed string value -- build it directly as the "print" argument every time.
 
 Every program needs a "main" function with "ret_ty": "i64", returning 0 for a normal/successful exit unless the input specifies a different exit code.
 
@@ -136,6 +140,50 @@ Example -- input: "Print the numbers from 1 to 3, one per line." (shows the prin
               { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "str_lit", "value": "\n", "ty": "str" } ], "ty": "unit" } },
               { "kind": "assign", "name": "i", "value": { "kind": "binary", "op": "add", "lhs": { "kind": "var", "name": "i", "ty": "i64" }, "rhs": { "kind": "int_lit", "value": 1, "ty": "i64" }, "ty": "i64" } }
             ]
+          },
+          { "kind": "return", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } }
+        ]
+      }
+    ]
+  }
+}
+
+Example -- input: "Add 7 and 8 and print the result as 'Sum: <value>'." (shows concat + to_str, both print-only)
+{
+  "diagnostics": [],
+  "hir": {
+    "name": "main",
+    "exports": [],
+    "imports": [],
+    "functions": [
+      {
+        "name": "main",
+        "params": [],
+        "ret_ty": "i64",
+        "body": [
+          { "kind": "let", "name": "sum", "ty": "i64", "value": { "kind": "binary", "op": "add", "lhs": { "kind": "int_lit", "value": 7, "ty": "i64" }, "rhs": { "kind": "int_lit", "value": 8, "ty": "i64" }, "ty": "i64" } },
+          {
+            "kind": "expr",
+            "expr": {
+              "kind": "call",
+              "callee": "print",
+              "args": [
+                {
+                  "kind": "binary",
+                  "op": "concat",
+                  "lhs": { "kind": "str_lit", "value": "Sum: ", "ty": "str" },
+                  "rhs": {
+                    "kind": "binary",
+                    "op": "concat",
+                    "lhs": { "kind": "call", "callee": "to_str", "args": [ { "kind": "var", "name": "sum", "ty": "i64" } ], "ty": "str" },
+                    "rhs": { "kind": "str_lit", "value": "\n", "ty": "str" },
+                    "ty": "str"
+                  },
+                  "ty": "str"
+                }
+              ],
+              "ty": "unit"
+            }
           },
           { "kind": "return", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } }
         ]
@@ -270,6 +318,7 @@ fn bin_op_kind_name(op: BinOp) -> &'static str {
         BinOp::Ge => "ge",
         BinOp::And => "and",
         BinOp::Or => "or",
+        BinOp::Concat => "concat",
     }
 }
 
@@ -313,7 +362,7 @@ mod tests {
         vec![
             BinOp::Add, BinOp::Sub, BinOp::Mul, BinOp::Div, BinOp::Rem,
             BinOp::Eq, BinOp::Ne, BinOp::Lt, BinOp::Le, BinOp::Gt, BinOp::Ge,
-            BinOp::And, BinOp::Or,
+            BinOp::And, BinOp::Or, BinOp::Concat,
         ]
     }
 

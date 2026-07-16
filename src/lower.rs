@@ -16,7 +16,7 @@ use std::collections::HashMap;
 
 use thiserror::Error;
 
-use crate::hir::{BinOp, Expr, Function, Module, Stmt, Ty, PRINT_INTRINSIC};
+use crate::hir::{BinOp, Expr, Function, Module, Stmt, Ty, PRINT_INTRINSIC, TO_STR_INTRINSIC};
 
 /// Errors produced while lowering HIR to LLVM IR text.
 #[derive(Debug, Error)]
@@ -354,39 +354,120 @@ fn lower_print_call(
             }
             let arg = &args[0];
             match arg.ty() {
-                Ty::Str => {
-                    let Expr::StrLit { value, .. } = arg else {
-                        return Err(LowerError::Unsupported(
-                            "print(str) only supports a literal string argument".to_string(),
-                        ));
-                    };
-                    let name = ctx.intern_string(value);
-                    instructions.push(format!(
-                        "  call i32 (ptr, ...) @printf(ptr @.fmt.s, ptr @{name})"
-                    ));
-                }
+                Ty::Str => lower_print_piece(arg, ctx, instructions, reg, locals),
                 Ty::I64 => {
                     let operand = lower_expr(arg, ctx, instructions, reg, locals)?;
                     instructions.push(format!(
                         "  call i32 (ptr, ...) @printf(ptr @.fmt.i64, i64 {operand})"
                     ));
+                    Ok(())
                 }
                 Ty::F64 => {
                     let operand = lower_expr(arg, ctx, instructions, reg, locals)?;
                     instructions.push(format!(
                         "  call i32 (ptr, ...) @printf(ptr @.fmt.f64, double {operand})"
                     ));
+                    Ok(())
                 }
-                other => {
-                    return Err(LowerError::Unsupported(format!(
-                        "print does not support arguments of type {other:?}"
-                    )));
-                }
+                other => Err(LowerError::Unsupported(format!(
+                    "print does not support arguments of type {other:?}"
+                ))),
             }
-            Ok(())
         }
         other => Err(LowerError::Unsupported(format!(
             "expression statement `{other:?}` not yet supported"
+        ))),
+    }
+}
+
+/// Lowers one `str`-typed piece of a `print` call's argument -- a bare
+/// string literal, or (recursively) a `Concat`/`to_str` tree -- into one or
+/// more `printf` calls, left to right, with no intermediate `str` value
+/// ever materialized. This is the lowering side of `hir::validate`'s
+/// `in_print_arg` restriction: nothing reaches here except what that check
+/// already allowed.
+fn lower_print_piece(
+    expr: &Expr,
+    ctx: &mut LowerCtx,
+    instructions: &mut Vec<String>,
+    reg: &mut usize,
+    locals: &Locals,
+) -> Result<(), LowerError> {
+    match expr {
+        Expr::StrLit { value, .. } => {
+            let name = ctx.intern_string(value);
+            instructions.push(format!(
+                "  call i32 (ptr, ...) @printf(ptr @.fmt.s, ptr @{name})"
+            ));
+            Ok(())
+        }
+        Expr::Binary { op: BinOp::Concat, lhs, rhs, .. } => {
+            lower_print_piece(lhs, ctx, instructions, reg, locals)?;
+            lower_print_piece(rhs, ctx, instructions, reg, locals)
+        }
+        Expr::Call { callee, args, .. } if callee == TO_STR_INTRINSIC => {
+            lower_to_str_piece(&args[0], ctx, instructions, reg, locals)
+        }
+        other => Err(LowerError::Unsupported(format!(
+            "print(str) only supports string literals, concat, and to_str as its argument, not `{other:?}`"
+        ))),
+    }
+}
+
+/// Lowers `to_str`'s argument straight into a `printf` call -- never a real
+/// runtime `str` value. Numeric types reuse the existing `%lld`/`%f`
+/// format globals; `bool` has no printf format, so it branches on the
+/// value and prints one of two interned string globals, same basic-block
+/// discipline as `lower_if`.
+fn lower_to_str_piece(
+    arg: &Expr,
+    ctx: &mut LowerCtx,
+    instructions: &mut Vec<String>,
+    reg: &mut usize,
+    locals: &Locals,
+) -> Result<(), LowerError> {
+    match arg.ty() {
+        Ty::I64 => {
+            let operand = lower_expr(arg, ctx, instructions, reg, locals)?;
+            instructions.push(format!(
+                "  call i32 (ptr, ...) @printf(ptr @.fmt.i64, i64 {operand})"
+            ));
+            Ok(())
+        }
+        Ty::F64 => {
+            let operand = lower_expr(arg, ctx, instructions, reg, locals)?;
+            instructions.push(format!(
+                "  call i32 (ptr, ...) @printf(ptr @.fmt.f64, double {operand})"
+            ));
+            Ok(())
+        }
+        Ty::Bool => {
+            let operand = lower_expr(arg, ctx, instructions, reg, locals)?;
+            let id = next_id(reg);
+            let true_label = format!("to_str.true.{id}");
+            let false_label = format!("to_str.false.{id}");
+            let done_label = format!("to_str.done.{id}");
+            let true_str = ctx.intern_string("true");
+            let false_str = ctx.intern_string("false");
+
+            instructions.push(format!(
+                "  br i1 {operand}, label %{true_label}, label %{false_label}"
+            ));
+            instructions.push(format!("{true_label}:"));
+            instructions.push(format!(
+                "  call i32 (ptr, ...) @printf(ptr @.fmt.s, ptr @{true_str})"
+            ));
+            instructions.push(format!("  br label %{done_label}"));
+            instructions.push(format!("{false_label}:"));
+            instructions.push(format!(
+                "  call i32 (ptr, ...) @printf(ptr @.fmt.s, ptr @{false_str})"
+            ));
+            instructions.push(format!("  br label %{done_label}"));
+            instructions.push(format!("{done_label}:"));
+            Ok(())
+        }
+        other => Err(LowerError::Unsupported(format!(
+            "to_str does not support arguments of type {other:?}"
         ))),
     }
 }
@@ -658,6 +739,29 @@ mod tests {
         assert!(ir.contains("if.then."));
         assert!(ir.contains("if.else."));
         assert!(ir.contains("if.merge."));
+    }
+
+    #[test]
+    fn string_ops_fixture_lowers_concat_and_to_str_to_a_printf_sequence() {
+        let module = fixture_module("string_ops.json");
+        let ir = lower_module(&module).expect("should lower");
+
+        // "Sum: " concat to_str(sum) concat "\n" flattens into three printf
+        // calls -- one per leaf -- with no intermediate string value.
+        assert!(ir.contains("Sum: "));
+        assert!(ir.contains("call i32 (ptr, ...) @printf(ptr @.fmt.i64,"));
+
+        // to_str(bool) has no printf format -- it branches and prints one of
+        // two interned string globals, same shape as `if` lowering.
+        assert!(ir.contains("to_str.true."));
+        assert!(ir.contains("to_str.false."));
+        assert!(ir.contains("to_str.done."));
+        assert!(ir.contains("true"));
+        assert!(ir.contains("false"));
+
+        // No heap allocation anywhere -- string building is entirely a
+        // sequence of printf calls against interned globals and stack values.
+        assert!(!ir.contains("malloc"));
     }
 
     #[test]

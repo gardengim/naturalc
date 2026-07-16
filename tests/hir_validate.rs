@@ -64,6 +64,44 @@ fn binary_operand_type_mismatch_is_rejected_with_a_semantic_error() {
 }
 
 #[test]
+fn string_ops_fixture_parses_and_validates() {
+    let json = fixture("string_ops.json");
+    let module = hir::parse_module(&json).expect("string_ops fixture should parse and validate");
+
+    assert_eq!(module.name, "main");
+}
+
+#[test]
+fn concat_outside_a_print_argument_is_rejected_with_a_semantic_error() {
+    let json = fixture("malformed_concat_outside_print.json");
+    let err = hir::parse_module(&json).expect_err("concat in a let value should fail validation");
+
+    assert!(matches!(err, HirError::Semantic(_)));
+    assert!(err.to_string().contains("concat"));
+    assert!(err.to_string().contains("print"));
+}
+
+#[test]
+fn to_str_outside_a_print_argument_is_rejected_with_a_semantic_error() {
+    let json = fixture("malformed_to_str_outside_print.json");
+    let err = hir::parse_module(&json).expect_err("to_str in a let value should fail validation");
+
+    assert!(matches!(err, HirError::Semantic(_)));
+    assert!(err.to_string().contains("to_str"));
+    assert!(err.to_string().contains("print"));
+}
+
+#[test]
+fn concat_with_non_str_operands_is_rejected_with_a_semantic_error() {
+    let json = fixture("malformed_concat_non_str_operands.json");
+    let err = hir::parse_module(&json).expect_err("concat(i64, i64) should fail validation");
+
+    assert!(matches!(err, HirError::Semantic(_)));
+    assert!(err.to_string().contains("concat"));
+    assert!(err.to_string().contains("str operands"));
+}
+
+#[test]
 fn assign_to_undeclared_variable_is_rejected_with_a_semantic_error() {
     let json = fixture("malformed_assign_undeclared.json");
     let err = hir::parse_module(&json).expect_err("assign to undeclared variable should fail");

@@ -1,0 +1,16 @@
+{
+  "name": "main",
+  "exports": [],
+  "imports": [],
+  "functions": [
+    {
+      "name": "main",
+      "params": [],
+      "ret_ty": "i64",
+      "body": [
+        { "kind": "let", "name": "s", "ty": "str", "value": { "kind": "binary", "op": "concat", "lhs": { "kind": "str_lit", "value": "a", "ty": "str" }, "rhs": { "kind": "str_lit", "value": "b", "ty": "str" }, "ty": "str" } },
+        { "kind": "return", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } }
+      ]
+    }
+  ]
+}

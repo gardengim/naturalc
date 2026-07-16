@@ -27,6 +27,17 @@ pub enum HirError {
 /// [`Ty::Unit`].
 pub const PRINT_INTRINSIC: &str = "print";
 
+/// Name of the built-in string-conversion intrinsic. Like [`PRINT_INTRINSIC`],
+/// it is not declared via `imports`. Takes exactly one argument of type
+/// [`Ty::I64`], [`Ty::F64`], or [`Ty::Bool`], and returns [`Ty::Str`].
+///
+/// Restricted, validation-enforced, to appearing only inside the argument
+/// expression of a `print` call (directly, or nested through [`BinOp::Concat`]
+/// operands) -- same restriction as `Concat` itself, and for the same
+/// reason: the backend never materializes a real runtime `str` value, only
+/// flattens a print-argument concat tree into a sequence of `printf` calls.
+pub const TO_STR_INTRINSIC: &str = "to_str";
+
 /// A value type in the HIR.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -42,7 +53,9 @@ pub enum Ty {
 /// of the same numeric type and produce that same type; comparisons
 /// (`Eq`..`Ge`) require numeric operands and produce [`Ty::Bool`]; logical
 /// operators (`And`, `Or`) require [`Ty::Bool`] operands and produce
-/// [`Ty::Bool`].
+/// [`Ty::Bool`]; `Concat` requires [`Ty::Str`] operands and produces
+/// [`Ty::Str`], restricted (like [`TO_STR_INTRINSIC`]) to appearing only
+/// inside a `print` call's argument expression.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BinOp {
@@ -59,6 +72,7 @@ pub enum BinOp {
     Ge,
     And,
     Or,
+    Concat,
 }
 
 /// A single function parameter.
@@ -297,14 +311,19 @@ fn validate_stmt<'a>(
     import_sigs: &HashMap<&str, (Vec<Ty>, Ty)>,
     in_function: &str,
 ) -> Result<(), HirError> {
+    // None of a statement's own expressions (a let/assign value, an if/while
+    // condition, a return value, or a bare expression statement) are
+    // themselves "inside a print call's argument" -- that context only
+    // starts once `validate_expr` recognizes it's looking at `print`'s own
+    // argument, so every call from here passes `in_print_arg: false`.
     match stmt {
-        Stmt::Expr { expr } => validate_expr(expr, scope, local_sigs, import_sigs, in_function),
+        Stmt::Expr { expr } => validate_expr(expr, scope, local_sigs, import_sigs, in_function, false),
         Stmt::Return { value: Some(expr) } => {
-            validate_expr(expr, scope, local_sigs, import_sigs, in_function)
+            validate_expr(expr, scope, local_sigs, import_sigs, in_function, false)
         }
         Stmt::Return { value: None } => Ok(()),
         Stmt::Let { name, ty, value } => {
-            validate_expr(value, scope, local_sigs, import_sigs, in_function)?;
+            validate_expr(value, scope, local_sigs, import_sigs, in_function, false)?;
             if *ty == Ty::Unit {
                 return Err(HirError::Semantic(format!(
                     "in function `{in_function}`: let `{name}` cannot have type unit"
@@ -321,7 +340,7 @@ fn validate_stmt<'a>(
             Ok(())
         }
         Stmt::Assign { name, value } => {
-            validate_expr(value, scope, local_sigs, import_sigs, in_function)?;
+            validate_expr(value, scope, local_sigs, import_sigs, in_function, false)?;
             let declared_ty = scope.get(name.as_str()).copied().ok_or_else(|| {
                 HirError::Semantic(format!(
                     "in function `{in_function}`: assignment to undeclared variable `{name}`"
@@ -337,7 +356,7 @@ fn validate_stmt<'a>(
             Ok(())
         }
         Stmt::If { cond, then, else_branch } => {
-            validate_expr(cond, scope, local_sigs, import_sigs, in_function)?;
+            validate_expr(cond, scope, local_sigs, import_sigs, in_function, false)?;
             if cond.ty() != Ty::Bool {
                 return Err(HirError::Semantic(format!(
                     "in function `{in_function}`: if condition must be bool, got {:?}",
@@ -357,7 +376,7 @@ fn validate_stmt<'a>(
             Ok(())
         }
         Stmt::While { cond, body } => {
-            validate_expr(cond, scope, local_sigs, import_sigs, in_function)?;
+            validate_expr(cond, scope, local_sigs, import_sigs, in_function, false)?;
             if cond.ty() != Ty::Bool {
                 return Err(HirError::Semantic(format!(
                     "in function `{in_function}`: while condition must be bool, got {:?}",
@@ -374,12 +393,22 @@ fn validate_stmt<'a>(
     }
 }
 
+/// `in_print_arg` is `true` only while validating the expression tree that
+/// is (or is a `Concat` piece of) a `print` call's own argument -- the one
+/// position [`BinOp::Concat`] and [`TO_STR_INTRINSIC`] are allowed to
+/// appear in. It starts `false` at every statement boundary (see
+/// `validate_stmt`), becomes `true` specifically when recursing into
+/// `print`'s argument, and propagates unchanged into `Concat`'s own lhs/rhs
+/// (so a nested concat chain built for one `print` call is all "the print
+/// argument"), but never into any other call's arguments or any other
+/// binary operator's operands.
 fn validate_expr(
     expr: &Expr,
     scope: &HashMap<&str, Ty>,
     local_sigs: &HashMap<&str, (Vec<Ty>, Ty)>,
     import_sigs: &HashMap<&str, (Vec<Ty>, Ty)>,
     in_function: &str,
+    in_print_arg: bool,
 ) -> Result<(), HirError> {
     match expr {
         Expr::IntLit { ty, .. } if *ty != Ty::I64 => Err(HirError::Semantic(format!(
@@ -408,10 +437,6 @@ fn validate_expr(
             Some(_) => Ok(()),
         },
         Expr::Call { callee, args, ty } => {
-            for arg in args {
-                validate_expr(arg, scope, local_sigs, import_sigs, in_function)?;
-            }
-
             if callee == PRINT_INTRINSIC {
                 if args.len() != 1 {
                     return Err(HirError::Semantic(format!(
@@ -419,6 +444,9 @@ fn validate_expr(
                         args.len()
                     )));
                 }
+                // `true`: this is exactly the one position `Concat`/`to_str`
+                // are allowed to appear in.
+                validate_expr(&args[0], scope, local_sigs, import_sigs, in_function, true)?;
                 if !matches!(args[0].ty(), Ty::Str | Ty::I64 | Ty::F64) {
                     return Err(HirError::Semantic(format!(
                         "in function `{in_function}`: print does not support arguments of type {:?}",
@@ -426,6 +454,40 @@ fn validate_expr(
                     )));
                 }
                 return Ok(());
+            }
+
+            if callee == TO_STR_INTRINSIC {
+                if !in_print_arg {
+                    return Err(HirError::Semantic(format!(
+                        "in function `{in_function}`: `{TO_STR_INTRINSIC}` may only appear inside a `print` call's argument expression"
+                    )));
+                }
+                if args.len() != 1 {
+                    return Err(HirError::Semantic(format!(
+                        "in function `{in_function}`: `{TO_STR_INTRINSIC}` expects 1 argument(s), got {}",
+                        args.len()
+                    )));
+                }
+                // `false`: to_str's own argument is a plain value (a
+                // variable, a literal, an arithmetic expression) -- not
+                // itself part of the concat tree being built for `print`.
+                validate_expr(&args[0], scope, local_sigs, import_sigs, in_function, false)?;
+                if !matches!(args[0].ty(), Ty::I64 | Ty::F64 | Ty::Bool) {
+                    return Err(HirError::Semantic(format!(
+                        "in function `{in_function}`: `{TO_STR_INTRINSIC}` does not support arguments of type {:?}",
+                        args[0].ty()
+                    )));
+                }
+                if *ty != Ty::Str {
+                    return Err(HirError::Semantic(format!(
+                        "in function `{in_function}`: `{TO_STR_INTRINSIC}` call declared as returning {ty:?}, expected str"
+                    )));
+                }
+                return Ok(());
+            }
+
+            for arg in args {
+                validate_expr(arg, scope, local_sigs, import_sigs, in_function, false)?;
             }
 
             let (param_tys, ret_ty) = local_sigs
@@ -463,8 +525,17 @@ fn validate_expr(
             Ok(())
         }
         Expr::Binary { op, lhs, rhs, ty } => {
-            validate_expr(lhs, scope, local_sigs, import_sigs, in_function)?;
-            validate_expr(rhs, scope, local_sigs, import_sigs, in_function)?;
+            if *op == BinOp::Concat && !in_print_arg {
+                return Err(HirError::Semantic(format!(
+                    "in function `{in_function}`: `concat` may only appear inside a `print` call's argument expression"
+                )));
+            }
+            // `Concat`'s own operands are still "the print argument" (a
+            // nested concat chain is all one expression being flattened for
+            // one `print` call); every other operator's operands are not.
+            let child_in_print_arg = *op == BinOp::Concat;
+            validate_expr(lhs, scope, local_sigs, import_sigs, in_function, child_in_print_arg)?;
+            validate_expr(rhs, scope, local_sigs, import_sigs, in_function, child_in_print_arg)?;
 
             let (lhs_ty, rhs_ty) = (lhs.ty(), rhs.ty());
             if lhs_ty != rhs_ty {
@@ -497,6 +568,14 @@ fn validate_expr(
                         )));
                     }
                     Ty::Bool
+                }
+                BinOp::Concat => {
+                    if lhs_ty != Ty::Str {
+                        return Err(HirError::Semantic(format!(
+                            "in function `{in_function}`: `concat` requires str operands, got {lhs_ty:?}"
+                        )));
+                    }
+                    Ty::Str
                 }
             };
 
