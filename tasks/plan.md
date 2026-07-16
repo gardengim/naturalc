@@ -63,9 +63,9 @@ fast on the risky lowering work), then attach the LLM front end last.
 - [ ] Task 9: Prompt design + `--emit=hir` + first live end-to-end run
 
 ### Checkpoint C: End-to-end
-- [ ] `cargo run -- examples/main.txt -o main && ./main` works (live API, whichever provider is configured)
-- [ ] Ambiguous input → warning; gibberish input → compile error, exit ≠ 0, no binary
-- [ ] `cargo test` still passes with no network/API key
+- [ ] `cargo run -- examples/main.txt -o main && ./main` works (live API, whichever provider is configured) -- **pending user-run live check, see Task 9's note**
+- [ ] Ambiguous input → warning; gibberish input → compile error, exit ≠ 0, no binary -- mechanism implemented + offline-tested; live judgment call pending same live check
+- [x] `cargo test` still passes with no network/API key
 
 ### Phase 4: Compiler features + polish
 
@@ -308,10 +308,12 @@ environment is configured for via `--provider`/auto-detect — and iterate on
 the prompt until it passes.
 
 **Acceptance criteria:**
-- [ ] `cargo run -- examples/main.txt -o main && ./main` produces correct output (live API, manual, any configured provider)
-- [ ] `cargo run -- examples/main.txt --emit=hir` prints valid, fully-typed HIR JSON
-- [ ] Gibberish input file → compile error diagnostic, exit ≠ 0; vague-but-comprehensible input → warning + working binary
-- [ ] Prompt/schema sync test passes offline
+- [ ] `cargo run -- examples/main.txt -o main && ./main` produces correct output (live API, manual, any configured provider) -- **implementation done; requires a user-run live check (see note below), never run by the agent itself since it needs a real API key**
+- [x] `cargo run -- examples/main.txt --emit=hir` prints valid, fully-typed HIR JSON -- implemented and offline-tested via the JSON dev-path (`emit_hir_prints_valid_pretty_printed_hir_json_to_stdout`); live-provider run still pending, same as above
+- [ ] Gibberish input file → compile error diagnostic, exit ≠ 0; vague-but-comprehensible input → warning + working binary -- mechanism implemented (model replies with a `{diagnostics, hir}` envelope; error diagnostics gate the compile, warnings don't) and offline-tested with synthetic envelopes; the actual judgment call is the live model's, so this needs the same live check
+- [x] Prompt/schema sync test passes offline (`prompt_mentions_every_hir_node_kind` in `src/frontend/prompt.rs`)
+
+**Note on the live check:** the agent implementing this (an AI assistant with API access of its own) intentionally did not run the live end-to-end check itself, even once a key was available, because typing a raw API key into any tool call makes it part of the conversation transcript -- the same exposure problem as pasting it in chat. The user runs this themselves, outside the assistant's tool calls: `naturalc examples/main.txt -o main --api-key <key>` (or with the key in `ANTHROPIC_API_KEY`/`OPENAI_API_KEY`/`GEMINI_API_KEY`) and `./main`, then `naturalc examples/main.txt --emit=hir`, then a quick gibberish-input and vague-input check by hand. Report back whether the prompt needs iteration.
 
 **Verification:**
 - [ ] Manual live run recorded in PR/commit message; `cargo test` still offline-green

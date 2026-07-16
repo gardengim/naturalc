@@ -18,8 +18,8 @@ Details, acceptance criteria, and verification per task: `tasks/plan.md`.
 - [x] Task 7: Frontend trait, diagnostics model, validation + retry loop (M)
 - [x] Task 8: Claude API client — `ClaudeFrontend` (M)
 - [x] Task 8.5: Multi-provider frontend support — OpenAI, Gemini, `--provider` (M)
-- [ ] Task 9: Prompt design + `--emit=hir` + first live end-to-end run (M) — **blocked: needs a configured provider API key**
-- [ ] **Checkpoint C:** live `examples/main.txt` → binary; gibberish → error/exit≠0; `cargo test` still offline-green
+- [~] Task 9: Prompt design + `--emit=hir` + first live end-to-end run (M) — implementation complete (real system prompt, `{diagnostics, hir}` envelope, `--emit=hir`, `main.rs` wired to `select_provider`/`build_frontend`), offline-tested; the live run itself is **for the user to do themselves** — see the note in `tasks/plan.md`'s Task 9 section (the agent won't type a raw API key into any tool call)
+- [ ] **Checkpoint C:** live `examples/main.txt` → binary; gibberish → error/exit≠0; `cargo test` still offline-green — offline part done, live part pending user
 
 ## Phase 4: Compiler features + polish
 - [~] Task 10: Multi-module compilation and symbol linkage (M) — deterministic 2/3 done (built ahead of Task 9, since it doesn't need a live key); live `examples/multi/` bullet blocked on Task 9
