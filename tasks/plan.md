@@ -79,7 +79,7 @@ fast on the risky lowering work), then attach the LLM front end last.
 
 ### Phase 5: HIR caching (post-MVP; SPEC "HIR Caching" section, confirmed 2026-07-15)
 
-- [ ] Task 13: `CachingFrontend` decorator + on-disk cache entries
+- [x] Task 13: `CachingFrontend` decorator + on-disk cache entries
 - [ ] Task 14: CLI wiring — `--no-cache`, `main.rs` integration, `-v` hit/miss reporting
 
 ### Checkpoint E: Caching complete
@@ -442,18 +442,18 @@ Implementation notes discovered while planning, so they don't surprise mid-task:
   ignore, call the inner frontend), never an error and never trusted blindly.
 
 **Acceptance criteria:**
-- [ ] Same source compiled twice through `CachingFrontend` → exactly one call
+- [x] Same source compiled twice through `CachingFrontend` → exactly one call
       on a call-counting inner `Frontend` (offline test)
-- [ ] Different prompt string (simulating a `SYSTEM_PROMPT` edit) → key
+- [x] Different prompt string (simulating a `SYSTEM_PROMPT` edit) → key
       changes → second call happens
-- [ ] Two `CachingFrontend`s over *different* inner frontends sharing one
+- [x] Two `CachingFrontend`s over *different* inner frontends sharing one
       cache dir → second one hits (proves provider-agnostic key)
-- [ ] Corrupt entry file on disk → treated as a miss, inner frontend called,
+- [x] Corrupt entry file on disk → treated as a miss, inner frontend called,
       no panic/error
-- [ ] Cache write after an inner `FrontendError` never happens
+- [x] Cache write after an inner `FrontendError` never happens
 
 **Verification:**
-- [ ] `cargo test` passes offline (each test its own temp cache dir);
+- [x] `cargo test` passes offline (each test its own temp cache dir);
       `cargo clippy -- -D warnings` clean
 
 **Dependencies:** Task 9 (SYSTEM_PROMPT + envelope exist; done)

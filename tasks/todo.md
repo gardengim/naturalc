@@ -28,6 +28,6 @@ Details, acceptance criteria, and verification per task: `tasks/plan.md`.
 - [ ] **Checkpoint D:** all SPEC.md success criteria met; MVP complete
 
 ## Phase 5: HIR caching (post-MVP; SPEC "HIR Caching" section)
-- [ ] Task 13: `CachingFrontend` decorator + on-disk cache entries (M)
+- [x] Task 13: `CachingFrontend` decorator + on-disk cache entries (M)
 - [ ] Task 14: CLI wiring — `--no-cache`, `main.rs` integration, `-v` hit/miss reporting (S)
 - [ ] **Checkpoint E:** SPEC "HIR Caching" acceptance criteria all met; tests/clippy offline-green; live same-input-twice check (user-run) shows `cache hit` + no API call on the second run
