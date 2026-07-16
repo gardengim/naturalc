@@ -71,6 +71,9 @@ pub fn lower_module(module: &Module) -> Result<String, LowerError> {
     }
 
     out.push_str("\ndeclare i32 @printf(ptr, ...)\n");
+    // Used only for the array-index bounds trap -- `noreturn` lets LLVM
+    // treat the block after a call to it as genuinely unreachable.
+    out.push_str("declare void @abort() noreturn\n");
 
     // Other modules' exported functions this module calls -- resolved
     // deterministically at link time against another module's `define`,
@@ -186,7 +189,7 @@ fn lower_function(
 
     Ok(format!(
         "define {linkage}{} @{}({param_list}) {{\nentry:\n{}\n}}\n",
-        if is_entry { "i32" } else { map_ty(&function.ret_ty)? },
+        if is_entry { "i32".to_string() } else { map_ty(&function.ret_ty)? },
         function.name,
         instructions.join("\n")
     ))
@@ -497,7 +500,7 @@ fn lower_return(
             } else {
                 operand
             };
-            let llvm_ty = if is_entry { "i32" } else { map_ty(ret_ty)? };
+            let llvm_ty = if is_entry { "i32".to_string() } else { map_ty(ret_ty)? };
             instructions.push(format!("  ret {llvm_ty} {final_operand}"));
             Ok(instructions.join("\n"))
         }
@@ -560,12 +563,79 @@ fn lower_expr(
             instructions.push(format!("  {dest} = call {llvm_ret_ty} @{callee}({joined_args})"));
             Ok(dest)
         }
-        Expr::ArrayLit { .. } => Err(LowerError::Unsupported(
-            "array literals are not yet lowered".to_string(),
-        )),
-        Expr::Index { .. } => Err(LowerError::Unsupported(
-            "array indexing is not yet lowered".to_string(),
-        )),
+        Expr::ArrayLit { elements, ty } => {
+            // Arrays are ordinary SSA aggregate values here, the same way a
+            // scalar is a value in a register -- built field-by-field from
+            // `undef` via `insertvalue`, no alloca/store needed for the
+            // literal itself. This is what lets `let`/`assign`/call-argument
+            // lowering treat an array exactly like any other typed operand,
+            // with no array-specific cases anywhere but here and `Index`.
+            let Ty::Array { elem, .. } = ty else {
+                return Err(LowerError::Unsupported(
+                    "array literal declared as a non-array type during lowering".to_string(),
+                ));
+            };
+            let array_llvm_ty = map_ty(ty)?;
+            let elem_llvm_ty = map_ty(elem)?;
+            let mut current = "undef".to_string();
+            for (i, element) in elements.iter().enumerate() {
+                let operand = lower_expr(element, ctx, instructions, reg, locals)?;
+                let dest = next_reg(reg);
+                instructions.push(format!(
+                    "  {dest} = insertvalue {array_llvm_ty} {current}, {elem_llvm_ty} {operand}, {i}"
+                ));
+                current = dest;
+            }
+            Ok(current)
+        }
+        Expr::Index { array, index, ty } => {
+            let Ty::Array { len, .. } = array.ty() else {
+                return Err(LowerError::Unsupported(
+                    "index base declared as a non-array type during lowering".to_string(),
+                ));
+            };
+            let array_llvm_ty = map_ty(&array.ty())?;
+            let elem_llvm_ty = map_ty(ty)?;
+            let array_operand = lower_expr(array, ctx, instructions, reg, locals)?;
+            let index_operand = lower_expr(index, ctx, instructions, reg, locals)?;
+
+            // GEP needs an address, but `array_operand` is an SSA value (see
+            // ArrayLit) -- spill it to a fresh stack slot so it has one.
+            let temp_ptr = next_reg(reg);
+            instructions.push(format!("  {temp_ptr} = alloca {array_llvm_ty}"));
+            instructions.push(format!("  store {array_llvm_ty} {array_operand}, ptr {temp_ptr}"));
+
+            // Bounds check: trap rather than read out-of-bounds memory for a
+            // runtime-computed index (a compile-time-constant out-of-range
+            // index is already rejected by hir::validate; this still checks
+            // it too, uniformly, rather than special-casing literal indices).
+            let id = next_id(reg);
+            let ok_label = format!("index.ok.{id}");
+            let trap_label = format!("index.trap.{id}");
+
+            let above_zero = next_reg(reg);
+            instructions.push(format!("  {above_zero} = icmp sge i64 {index_operand}, 0"));
+            let below_len = next_reg(reg);
+            instructions.push(format!("  {below_len} = icmp slt i64 {index_operand}, {len}"));
+            let in_bounds = next_reg(reg);
+            instructions.push(format!("  {in_bounds} = and i1 {above_zero}, {below_len}"));
+            instructions.push(format!(
+                "  br i1 {in_bounds}, label %{ok_label}, label %{trap_label}"
+            ));
+
+            instructions.push(format!("{trap_label}:"));
+            instructions.push("  call void @abort()".to_string());
+            instructions.push("  unreachable".to_string());
+
+            instructions.push(format!("{ok_label}:"));
+            let elem_ptr = next_reg(reg);
+            instructions.push(format!(
+                "  {elem_ptr} = getelementptr {array_llvm_ty}, ptr {temp_ptr}, i64 0, i64 {index_operand}"
+            ));
+            let dest = next_reg(reg);
+            instructions.push(format!("  {dest} = load {elem_llvm_ty}, ptr {elem_ptr}"));
+            Ok(dest)
+        }
     }
 }
 
@@ -625,18 +695,18 @@ fn next_reg(reg: &mut usize) -> String {
     format!("%t{}", next_id(reg))
 }
 
-/// Maps a scalar `Ty` to its LLVM type. `Ty::Array` is not yet supported --
-/// returns `Unsupported` rather than panicking (array lowering is Task 18).
-fn map_ty(ty: &Ty) -> Result<&'static str, LowerError> {
+/// Maps a `Ty` to its LLVM type. `Ty::Array { elem, len }` maps to LLVM's
+/// own fixed-size array type, `[len x elem]`, recursively -- no allocator
+/// involved, since it's a plain aggregate type like any struct/array in
+/// LLVM.
+fn map_ty(ty: &Ty) -> Result<String, LowerError> {
     match ty {
-        Ty::I64 => Ok("i64"),
-        Ty::F64 => Ok("double"),
-        Ty::Bool => Ok("i1"),
-        Ty::Str => Ok("ptr"),
-        Ty::Unit => Ok("void"),
-        Ty::Array { .. } => Err(LowerError::Unsupported(
-            "arrays are not yet lowered".to_string(),
-        )),
+        Ty::I64 => Ok("i64".to_string()),
+        Ty::F64 => Ok("double".to_string()),
+        Ty::Bool => Ok("i1".to_string()),
+        Ty::Str => Ok("ptr".to_string()),
+        Ty::Unit => Ok("void".to_string()),
+        Ty::Array { elem, len } => Ok(format!("[{len} x {}]", map_ty(elem)?)),
     }
 }
 
@@ -776,12 +846,26 @@ mod tests {
     }
 
     #[test]
-    fn array_nodes_are_unsupported_not_a_panic() {
-        // Backend lowering for arrays is Task 18 -- this task only needs a
-        // clean error, never a panic, when array-typed HIR reaches lowering.
+    fn arrays_fixture_lowers_via_insertvalue_getelementptr_and_a_bounds_trap() {
         let module = fixture_module("arrays.json");
-        let err = lower_module(&module).expect_err("arrays should not lower yet");
-        assert!(matches!(err, LowerError::Unsupported(_)));
+        let ir = lower_module(&module).expect("should lower");
+
+        // ArrayLit builds the value with insertvalue from undef, one
+        // element at a time -- no alloca for the literal itself.
+        assert!(ir.contains("insertvalue [3 x i64] undef, i64"));
+
+        // Index spills the SSA array value to a stack slot to get an
+        // address, bounds-checks the index, and GEPs into it.
+        assert!(ir.contains("alloca [3 x i64]"));
+        assert!(ir.contains("icmp sge i64"));
+        assert!(ir.contains("icmp slt i64"));
+        assert!(ir.contains("index.trap."));
+        assert!(ir.contains("call void @abort()"));
+        assert!(ir.contains("unreachable"));
+        assert!(ir.contains("getelementptr [3 x i64],"));
+
+        // No heap allocation -- arrays are stack-only aggregate values.
+        assert!(!ir.contains("malloc"));
     }
 
     #[test]

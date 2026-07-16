@@ -7,9 +7,9 @@ fn clang_available() -> bool {
 }
 
 /// Compile a fixture through the full HIR -> LLVM IR -> native binary
-/// pipeline and return its captured stdout and exit code. Returns `None` if
+/// pipeline and return the path to the linked executable. Returns `None` if
 /// clang isn't available on this machine, so callers can skip gracefully.
-fn compile_and_run(fixture_name: &str) -> Option<(String, i32)> {
+fn compile_fixture(fixture_name: &str) -> Option<std::path::PathBuf> {
     if !clang_available() {
         eprintln!("skipping: clang not found on PATH");
         return None;
@@ -26,11 +26,16 @@ fn compile_and_run(fixture_name: &str) -> Option<(String, i32)> {
         std::process::id()
     ));
     link::link_ir(&ir, &output_path).expect("fixture should link");
+    Some(output_path)
+}
 
-    let run = Command::new(&output_path)
-        .output()
-        .expect("compiled binary should run");
-
+/// Compile and run a fixture, returning its captured stdout and exit code.
+/// Returns `None` if clang isn't available. Panics if the process didn't
+/// exit normally (e.g. was killed by a signal) -- use [`compile_fixture`]
+/// directly for tests that expect that (an abort trap, say).
+fn compile_and_run(fixture_name: &str) -> Option<(String, i32)> {
+    let output_path = compile_fixture(fixture_name)?;
+    let run = Command::new(&output_path).output().expect("compiled binary should run");
     let _ = std::fs::remove_file(&output_path);
 
     let code = run.status.code().expect("process should exit normally");
@@ -63,6 +68,37 @@ fn string_ops_fixture_prints_composed_output_via_concat_and_to_str() {
     };
     assert_eq!(stdout, "Sum: 15\ntrue\nfalse\n");
     assert_eq!(code, 0);
+}
+
+#[test]
+fn arrays_fixture_builds_a_list_and_prints_each_element_via_index() {
+    let Some((stdout, code)) = compile_and_run("arrays.json") else {
+        return;
+    };
+    assert_eq!(stdout, "10\n20\n30\n");
+    assert_eq!(code, 0);
+}
+
+#[test]
+fn a_runtime_out_of_range_index_traps_instead_of_reading_out_of_bounds_memory() {
+    let Some(output_path) = compile_fixture("array_index_runtime_out_of_range.json") else {
+        return;
+    };
+    // abort() raises SIGABRT -- the process is killed by a signal, not a
+    // normal exit, so this checks status.success() rather than .code()
+    // (which panics on signal termination; see compile_and_run's doc comment).
+    let run = Command::new(&output_path).output().expect("compiled binary should run");
+    let _ = std::fs::remove_file(&output_path);
+
+    // The index (2 + 3 = 5) is computed at runtime, not a literal, so
+    // hir::validate can't reject it -- the bounds check in the generated
+    // IR must trap before the print statement after it ever runs.
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        "",
+        "nothing should print after the trap"
+    );
+    assert!(!run.status.success(), "an out-of-range index should abort, not exit 0");
 }
 
 #[test]
