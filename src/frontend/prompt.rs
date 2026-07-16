@@ -67,7 +67,7 @@ Expr is a tagged union on "kind", and every variant carries "ty":
 
 BinOp is one of these lowercase strings: "add", "sub", "mul", "div", "rem" (arithmetic -- operands must be the same numeric type, "i64" or "f64", producing that same type); "eq", "ne", "lt", "le", "gt", "ge" (comparisons -- numeric operands, producing "bool"); "and", "or" (logical -- "bool" operands, producing "bool").
 
-Built-in intrinsic: "print" is always callable without being declared in "imports". It takes exactly one argument of type "str", "i64", or "f64", and its call expression has "ty": "unit". Use it for any "print"/"output"/"display" behavior described in the input. Include a trailing "\n" in string literals you print if the input describes separate lines of output.
+Built-in intrinsic: "print" is always callable without being declared in "imports". It takes exactly one argument of type "str", "i64", or "f64", and its call expression has "ty": "unit". Use it for any "print"/"output"/"display" behavior described in the input. "print" NEVER appends a trailing newline itself, regardless of argument type -- output from consecutive "print" calls runs together with nothing between them unless you put something there yourself. For a "str" argument, include "\n" inside the string literal wherever the input describes a line break. For an "i64" or "f64" argument (which can't contain "\n" the way a string literal can), follow it with a separate `{ "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "str_lit", "value": "\n", "ty": "str" } ], "ty": "unit" } }` statement immediately after, if the input describes that value being on its own line.
 
 Every program needs a "main" function with "ret_ty": "i64", returning 0 for a normal/successful exit unless the input specifies a different exit code.
 
@@ -107,6 +107,36 @@ Example -- input: "Add two numbers and print the result." (ambiguous: no numbers
         "body": [
           { "kind": "let", "name": "sum", "ty": "i64", "value": { "kind": "binary", "op": "add", "lhs": { "kind": "int_lit", "value": 2, "ty": "i64" }, "rhs": { "kind": "int_lit", "value": 3, "ty": "i64" }, "ty": "i64" } },
           { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "var", "name": "sum", "ty": "i64" } ], "ty": "unit" } },
+          { "kind": "return", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } }
+        ]
+      }
+    ]
+  }
+}
+
+Example -- input: "Print the numbers from 1 to 3, one per line." (shows the print-then-newline pattern for non-string values)
+{
+  "diagnostics": [],
+  "hir": {
+    "name": "main",
+    "exports": [],
+    "imports": [],
+    "functions": [
+      {
+        "name": "main",
+        "params": [],
+        "ret_ty": "i64",
+        "body": [
+          { "kind": "let", "name": "i", "ty": "i64", "value": { "kind": "int_lit", "value": 1, "ty": "i64" } },
+          {
+            "kind": "while",
+            "cond": { "kind": "binary", "op": "le", "lhs": { "kind": "var", "name": "i", "ty": "i64" }, "rhs": { "kind": "int_lit", "value": 3, "ty": "i64" }, "ty": "bool" },
+            "body": [
+              { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "var", "name": "i", "ty": "i64" } ], "ty": "unit" } },
+              { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "str_lit", "value": "\n", "ty": "str" } ], "ty": "unit" } },
+              { "kind": "assign", "name": "i", "value": { "kind": "binary", "op": "add", "lhs": { "kind": "var", "name": "i", "ty": "i64" }, "rhs": { "kind": "int_lit", "value": 1, "ty": "i64" }, "ty": "i64" } }
+            ]
+          },
           { "kind": "return", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } }
         ]
       }
