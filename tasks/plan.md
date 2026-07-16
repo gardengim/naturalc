@@ -807,16 +807,19 @@ flag > provider's env var > provider's `DEFAULT_MODEL`, matching
 `--api-key`'s existing precedence.
 
 **Acceptance criteria:**
-- [ ] `--model` overrides the default for all three providers
-- [ ] `CLAUDE_MODEL` env var works the same way `GEMINI_MODEL`/`OPENAI_MODEL`
+- [x] `--model` overrides the default for all three providers
+- [x] `CLAUDE_MODEL` env var works the same way `GEMINI_MODEL`/`OPENAI_MODEL`
       already do (unit test mirroring `gemini.rs`'s
       `model_override_is_honored`)
-- [ ] `--model` flag takes precedence over the provider's env var
-- [ ] An invalid model name is not validated locally — it surfaces as
+- [x] `--model` flag takes precedence over the provider's env var (by
+      construction, `explicit_model.or_else(env)`, same pattern as the
+      existing `--api-key` precedence, which likewise has no
+      env-mutation test to avoid cross-test races)
+- [x] An invalid model name is not validated locally — it surfaces as
       whatever error the provider's live API returns (no new local check)
 
 **Verification:**
-- [ ] `cargo test` offline-green; clippy clean; no live API key needed
+- [x] `cargo test` offline-green; clippy clean; no live API key needed
 
 **Dependencies:** none.
 **Files likely touched:** `src/cli.rs`, `src/main.rs`, `src/frontend/mod.rs`, `src/frontend/claude.rs`
