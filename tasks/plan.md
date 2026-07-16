@@ -109,11 +109,11 @@ arrays land first).
       a `file:line:` prefix when the model supplies one
 
 - [x] Task 17: Arrays — HIR schema + validation (`Ty::Array`, `ArrayLit`, `Index`)
-- [ ] Task 18: Arrays — lowering + runtime bounds trap
+- [x] Task 18: Arrays — lowering + runtime bounds trap
 
 ### Checkpoint G: Arrays
-- [ ] Array fixture compiles, links, runs, prints correct elements (offline e2e)
-- [ ] Runtime out-of-range index traps with nonzero exit (integration test)
+- [x] Array fixture compiles, links, runs, prints correct elements (offline e2e)
+- [x] Runtime out-of-range index traps with nonzero exit (integration test)
 
 - [ ] Task 19: Structs — HIR schema + validation (`StructDef`, `StructLit`, `FieldAccess`)
 - [ ] Task 20: Structs — lowering + e2e
@@ -676,18 +676,22 @@ falls through to the load. Same `%tN` register / labeled-block conventions
 as `if`/`while` lowering.
 
 **Acceptance criteria:**
-- [ ] Array fixture (build a fixed list, loop-and-print via `Index`)
+- [x] Array fixture (build a fixed list, loop-and-print via `Index`)
       compiles, links, runs, prints the expected elements (offline e2e,
       clang-gated like the rest of `tests/e2e_backend.rs`)
-- [ ] Runtime-computed out-of-range index → process aborts with nonzero
+- [x] Runtime-computed out-of-range index → process aborts with nonzero
       exit and prints nothing past the trap (integration test asserts exit
-      status ≠ 0)
-- [ ] Emitted `.ll` contains `alloca` for the array and no `malloc`
+      status ≠ 0) -- **implementation note:** `abort()` raises `SIGABRT`, a
+      signal kill with no exit code, so the test checks `status.success()`
+      directly rather than `.code() != 0` (which would panic on a
+      signal-terminated process); `e2e_backend.rs`'s shared helper was split
+      into `compile_fixture()` + `compile_and_run()` to support this
+- [x] Emitted `.ll` contains `alloca` for the array and no `malloc`
       (assert on IR text)
-- [ ] Every new node kind has a lowering unit test (Checkpoint B invariant)
+- [x] Every new node kind has a lowering unit test (Checkpoint B invariant)
 
 **Verification:**
-- [ ] `cargo test` offline-green; clippy clean
+- [x] `cargo test` offline-green; clippy clean
 
 **Dependencies:** Task 17
 **Files likely touched:** `src/lower.rs`, `tests/e2e_backend.rs`, `tests/fixtures/*`
