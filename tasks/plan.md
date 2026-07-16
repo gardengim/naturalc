@@ -843,18 +843,18 @@ before touching `args.inputs`, prints one line per model (`<provider>:
 `--provider` if given), and exits 0 without compiling anything.
 
 **Acceptance criteria:**
-- [ ] `--list-models` runs with no API key set and no `<INPUT>` given, exits 0
-- [ ] `--list-models --provider gemini` prints only Gemini's model(s)
-- [ ] `--list-models` with no `--provider` prints all three, in
+- [x] `--list-models` runs with no API key set and no `<INPUT>` given, exits 0
+- [x] `--list-models --provider gemini` prints only Gemini's model(s)
+- [x] `--list-models` with no `--provider` prints all three, in
       claude/openai/gemini order
-- [ ] Every provider's listing function returns `Result<Vec<ModelInfo>,
+- [x] Every provider's listing function returns `Result<Vec<ModelInfo>,
       FrontendError>` (checked by the function signature)
-- [ ] Omitting `<INPUT>` without `--list-models` still errors exactly as
+- [x] Omitting `<INPUT>` without `--list-models` still errors exactly as
       today (regression test on `cli.rs`'s existing
-      `missing_input_file_is_rejected`)
+      `missing_input_file_is_rejected`, unchanged and still passing)
 
 **Verification:**
-- [ ] `cargo test` offline-green; clippy clean
+- [x] `cargo test` offline-green; clippy clean
 
 **Dependencies:** Task 21 (relies on `DEFAULT_MODEL` naming being
 consistent across all three providers).
