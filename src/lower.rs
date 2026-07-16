@@ -30,13 +30,13 @@ pub fn lower_module(module: &Module) -> Result<String, LowerError> {
     let mut function_sigs: HashMap<String, (Vec<Ty>, Ty)> = module
         .functions
         .iter()
-        .map(|f| (f.name.clone(), (f.params.iter().map(|p| p.ty).collect(), f.ret_ty)))
+        .map(|f| (f.name.clone(), (f.params.iter().map(|p| p.ty.clone()).collect(), f.ret_ty.clone())))
         .collect();
     // Imported functions are callable too -- their signature comes from the
     // `imports` declaration (hir::validate_linkage already confirmed it
     // matches the actual exporter before lowering ever runs).
     for import in &module.imports {
-        function_sigs.insert(import.name.clone(), (import.params.clone(), import.ret_ty));
+        function_sigs.insert(import.name.clone(), (import.params.clone(), import.ret_ty.clone()));
     }
 
     let mut ctx = LowerCtx {
@@ -79,12 +79,12 @@ pub fn lower_module(module: &Module) -> Result<String, LowerError> {
         let param_tys = import
             .params
             .iter()
-            .map(|ty| map_ty(*ty))
-            .collect::<Vec<_>>()
+            .map(map_ty)
+            .collect::<Result<Vec<_>, LowerError>>()?
             .join(", ");
         out.push_str(&format!(
             "declare {} @{}({param_tys})\n",
-            map_ty(import.ret_ty),
+            map_ty(&import.ret_ty)?,
             import.name
         ));
     }
@@ -139,12 +139,12 @@ fn lower_function(
     // like a `let`-bound local for the rest of lowering (one uniform
     // alloca/load/store model, no separate "is this a param" branching).
     for param in &function.params {
-        let llvm_ty = map_ty(param.ty);
+        let llvm_ty = map_ty(&param.ty)?;
         let arg_name = format!("%arg.{}", param.name);
         let ptr_reg = next_reg(&mut reg);
         instructions.push(format!("  {ptr_reg} = alloca {llvm_ty}"));
         instructions.push(format!("  store {llvm_ty} {arg_name}, ptr {ptr_reg}"));
-        locals.insert(param.name.clone(), (ptr_reg, param.ty));
+        locals.insert(param.name.clone(), (ptr_reg, param.ty.clone()));
     }
 
     let terminated = lower_stmts(
@@ -154,7 +154,7 @@ fn lower_function(
         &mut reg,
         &mut locals,
         is_entry,
-        function.ret_ty,
+        &function.ret_ty,
     )?;
 
     if !terminated {
@@ -173,8 +173,8 @@ fn lower_function(
     let param_list = function
         .params
         .iter()
-        .map(|p| format!("{} %arg.{}", map_ty(p.ty), p.name))
-        .collect::<Vec<_>>()
+        .map(|p| Ok(format!("{} %arg.{}", map_ty(&p.ty)?, p.name)))
+        .collect::<Result<Vec<_>, LowerError>>()?
         .join(", ");
 
     // `main` is always externally visible (the OS/libc startup code must
@@ -186,7 +186,7 @@ fn lower_function(
 
     Ok(format!(
         "define {linkage}{} @{}({param_list}) {{\nentry:\n{}\n}}\n",
-        if is_entry { "i32" } else { map_ty(function.ret_ty) },
+        if is_entry { "i32" } else { map_ty(&function.ret_ty)? },
         function.name,
         instructions.join("\n")
     ))
@@ -211,7 +211,7 @@ fn lower_stmts(
     reg: &mut usize,
     locals: &mut Locals,
     is_entry: bool,
-    ret_ty: Ty,
+    ret_ty: &Ty,
 ) -> Result<bool, LowerError> {
     for stmt in stmts {
         match stmt {
@@ -224,11 +224,11 @@ fn lower_stmts(
             }
             Stmt::Let { name, ty, value } => {
                 let operand = lower_expr(value, ctx, instructions, reg, locals)?;
-                let llvm_ty = map_ty(*ty);
+                let llvm_ty = map_ty(ty)?;
                 let ptr_reg = next_reg(reg);
                 instructions.push(format!("  {ptr_reg} = alloca {llvm_ty}"));
                 instructions.push(format!("  store {llvm_ty} {operand}, ptr {ptr_reg}"));
-                locals.insert(name.clone(), (ptr_reg, *ty));
+                locals.insert(name.clone(), (ptr_reg, ty.clone()));
             }
             Stmt::Assign { name, value } => {
                 let operand = lower_expr(value, ctx, instructions, reg, locals)?;
@@ -237,7 +237,7 @@ fn lower_stmts(
                         "assignment to unknown variable `{name}` during lowering"
                     ))
                 })?;
-                let llvm_ty = map_ty(ty);
+                let llvm_ty = map_ty(&ty)?;
                 instructions.push(format!("  store {llvm_ty} {operand}, ptr {ptr_reg}"));
             }
             Stmt::If { cond, then, else_branch } => {
@@ -269,7 +269,7 @@ fn lower_if(
     reg: &mut usize,
     locals: &mut Locals,
     is_entry: bool,
-    ret_ty: Ty,
+    ret_ty: &Ty,
 ) -> Result<bool, LowerError> {
     let cond_operand = lower_expr(cond, ctx, instructions, reg, locals)?;
 
@@ -313,7 +313,7 @@ fn lower_while(
     reg: &mut usize,
     locals: &mut Locals,
     is_entry: bool,
-    ret_ty: Ty,
+    ret_ty: &Ty,
 ) -> Result<(), LowerError> {
     let id = next_id(reg);
     let cond_label = format!("while.cond.{id}");
@@ -475,7 +475,7 @@ fn lower_to_str_piece(
 fn lower_return(
     value: &Option<Expr>,
     is_entry: bool,
-    ret_ty: Ty,
+    ret_ty: &Ty,
     ctx: &mut LowerCtx,
     reg: &mut usize,
     locals: &Locals,
@@ -497,7 +497,7 @@ fn lower_return(
             } else {
                 operand
             };
-            let llvm_ty = if is_entry { "i32" } else { map_ty(ret_ty) };
+            let llvm_ty = if is_entry { "i32" } else { map_ty(ret_ty)? };
             instructions.push(format!("  ret {llvm_ty} {final_operand}"));
             Ok(instructions.join("\n"))
         }
@@ -522,7 +522,7 @@ fn lower_expr(
             let (ptr, var_ty) = locals.get(name).ok_or_else(|| {
                 LowerError::Unsupported(format!("variable `{name}` not found during lowering"))
             })?;
-            let llvm_ty = map_ty(*var_ty);
+            let llvm_ty = map_ty(var_ty)?;
             let dest = next_reg(reg);
             instructions.push(format!("  {dest} = load {llvm_ty}, ptr {ptr}"));
             Ok(dest)
@@ -530,7 +530,7 @@ fn lower_expr(
         Expr::Binary { op, lhs, rhs, .. } => {
             let l = lower_expr(lhs, ctx, instructions, reg, locals)?;
             let r = lower_expr(rhs, ctx, instructions, reg, locals)?;
-            let instr = binary_instruction(*op, lhs.ty(), &l, &r)?;
+            let instr = binary_instruction(*op, &lhs.ty(), &l, &r)?;
             let dest = next_reg(reg);
             instructions.push(format!("  {dest} = {instr}"));
             Ok(dest)
@@ -552,19 +552,25 @@ fn lower_expr(
             let mut arg_operands = Vec::with_capacity(args.len());
             for (arg, param_ty) in args.iter().zip(&param_tys) {
                 let operand = lower_expr(arg, ctx, instructions, reg, locals)?;
-                arg_operands.push(format!("{} {operand}", map_ty(*param_ty)));
+                arg_operands.push(format!("{} {operand}", map_ty(param_ty)?));
             }
-            let llvm_ret_ty = map_ty(ret_ty);
+            let llvm_ret_ty = map_ty(&ret_ty)?;
             let joined_args = arg_operands.join(", ");
             let dest = next_reg(reg);
             instructions.push(format!("  {dest} = call {llvm_ret_ty} @{callee}({joined_args})"));
             Ok(dest)
         }
+        Expr::ArrayLit { .. } => Err(LowerError::Unsupported(
+            "array literals are not yet lowered".to_string(),
+        )),
+        Expr::Index { .. } => Err(LowerError::Unsupported(
+            "array indexing is not yet lowered".to_string(),
+        )),
     }
 }
 
-fn binary_instruction(op: BinOp, ty: Ty, l: &str, r: &str) -> Result<String, LowerError> {
-    let llvm_ty = map_ty(ty);
+fn binary_instruction(op: BinOp, ty: &Ty, l: &str, r: &str) -> Result<String, LowerError> {
+    let llvm_ty = map_ty(ty)?;
     let instr = match (op, ty) {
         (BinOp::Add, Ty::I64) => format!("add {llvm_ty} {l}, {r}"),
         (BinOp::Add, Ty::F64) => format!("fadd {llvm_ty} {l}, {r}"),
@@ -619,13 +625,18 @@ fn next_reg(reg: &mut usize) -> String {
     format!("%t{}", next_id(reg))
 }
 
-fn map_ty(ty: Ty) -> &'static str {
+/// Maps a scalar `Ty` to its LLVM type. `Ty::Array` is not yet supported --
+/// returns `Unsupported` rather than panicking (array lowering is Task 18).
+fn map_ty(ty: &Ty) -> Result<&'static str, LowerError> {
     match ty {
-        Ty::I64 => "i64",
-        Ty::F64 => "double",
-        Ty::Bool => "i1",
-        Ty::Str => "ptr",
-        Ty::Unit => "void",
+        Ty::I64 => Ok("i64"),
+        Ty::F64 => Ok("double"),
+        Ty::Bool => Ok("i1"),
+        Ty::Str => Ok("ptr"),
+        Ty::Unit => Ok("void"),
+        Ty::Array { .. } => Err(LowerError::Unsupported(
+            "arrays are not yet lowered".to_string(),
+        )),
     }
 }
 
@@ -765,6 +776,15 @@ mod tests {
     }
 
     #[test]
+    fn array_nodes_are_unsupported_not_a_panic() {
+        // Backend lowering for arrays is Task 18 -- this task only needs a
+        // clean error, never a panic, when array-typed HIR reaches lowering.
+        let module = fixture_module("arrays.json");
+        let err = lower_module(&module).expect_err("arrays should not lower yet");
+        assert!(matches!(err, LowerError::Unsupported(_)));
+    }
+
+    #[test]
     fn return_inside_if_inside_while_has_no_instructions_after_a_terminator() {
         let module = fixture_module("return_in_nested_while.json");
         let ir = lower_module(&module).expect("should lower");
@@ -812,34 +832,34 @@ mod tests {
     #[test]
     fn binary_instruction_selects_expected_opcodes() {
         assert_eq!(
-            binary_instruction(BinOp::Add, Ty::I64, "%t0", "%t1").unwrap(),
+            binary_instruction(BinOp::Add, &Ty::I64, "%t0", "%t1").unwrap(),
             "add i64 %t0, %t1"
         );
         assert_eq!(
-            binary_instruction(BinOp::Div, Ty::I64, "%t0", "%t1").unwrap(),
+            binary_instruction(BinOp::Div, &Ty::I64, "%t0", "%t1").unwrap(),
             "sdiv i64 %t0, %t1"
         );
         assert_eq!(
-            binary_instruction(BinOp::Rem, Ty::I64, "%t0", "%t1").unwrap(),
+            binary_instruction(BinOp::Rem, &Ty::I64, "%t0", "%t1").unwrap(),
             "srem i64 %t0, %t1"
         );
         assert_eq!(
-            binary_instruction(BinOp::Add, Ty::F64, "%t0", "%t1").unwrap(),
+            binary_instruction(BinOp::Add, &Ty::F64, "%t0", "%t1").unwrap(),
             "fadd double %t0, %t1"
         );
         assert_eq!(
-            binary_instruction(BinOp::Lt, Ty::I64, "%t0", "%t1").unwrap(),
+            binary_instruction(BinOp::Lt, &Ty::I64, "%t0", "%t1").unwrap(),
             "icmp slt i64 %t0, %t1"
         );
         assert_eq!(
-            binary_instruction(BinOp::And, Ty::Bool, "%t0", "%t1").unwrap(),
+            binary_instruction(BinOp::And, &Ty::Bool, "%t0", "%t1").unwrap(),
             "and i1 %t0, %t1"
         );
     }
 
     #[test]
     fn unsupported_operator_type_combination_is_rejected() {
-        let err = binary_instruction(BinOp::And, Ty::I64, "%t0", "%t1")
+        let err = binary_instruction(BinOp::And, &Ty::I64, "%t0", "%t1")
             .expect_err("`and` on i64 should be unsupported");
         assert!(matches!(err, LowerError::Unsupported(_)));
     }

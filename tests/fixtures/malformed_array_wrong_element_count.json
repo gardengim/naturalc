@@ -1,0 +1,28 @@
+{
+  "name": "main",
+  "exports": [],
+  "imports": [],
+  "functions": [
+    {
+      "name": "main",
+      "params": [],
+      "ret_ty": "i64",
+      "body": [
+        {
+          "kind": "let",
+          "name": "nums",
+          "ty": { "array": { "elem": "i64", "len": 3 } },
+          "value": {
+            "kind": "array_lit",
+            "elements": [
+              { "kind": "int_lit", "value": 1, "ty": "i64" },
+              { "kind": "int_lit", "value": 2, "ty": "i64" }
+            ],
+            "ty": { "array": { "elem": "i64", "len": 3 } }
+          }
+        },
+        { "kind": "return", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } }
+      ]
+    }
+  ]
+}

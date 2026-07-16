@@ -38,8 +38,13 @@ pub const PRINT_INTRINSIC: &str = "print";
 /// flattens a print-argument concat tree into a sequence of `printf` calls.
 pub const TO_STR_INTRINSIC: &str = "to_str";
 
-/// A value type in the HIR.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+/// A value type in the HIR. `Array` makes this recursive (via `Box`), so
+/// `Ty` is no longer `Copy` -- every call site that used to rely on an
+/// implicit copy (`*some_ty_ref`) now needs an explicit `.clone()`. Cloning
+/// a non-`Array` `Ty` is as cheap as the old copy was (no allocation); only
+/// `Array` involves a heap clone, and arrays are not expected to be cloned
+/// in a hot loop anywhere in this compiler.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Ty {
     I64,
@@ -47,6 +52,10 @@ pub enum Ty {
     Bool,
     Str,
     Unit,
+    /// A fixed-size array: `len` is part of the type, known at compile
+    /// time (like Rust's `[T; N]`, not a growable `Vec`). This is the
+    /// design choice that keeps lowering simple -- see `lower.rs`.
+    Array { elem: Box<Ty>, len: u32 },
 }
 
 /// A binary operator. Arithmetic operators (`Add`..`Rem`) require operands
@@ -94,6 +103,13 @@ pub enum Expr {
     Var { name: String, ty: Ty },
     Call { callee: String, args: Vec<Expr>, ty: Ty },
     Binary { op: BinOp, lhs: Box<Expr>, rhs: Box<Expr>, ty: Ty },
+    /// A fixed-size array literal. `elements.len()` must equal `ty`'s
+    /// declared `len`, and every element's type must equal `ty`'s `elem`.
+    ArrayLit { elements: Vec<Expr>, ty: Ty },
+    /// `array[index]`. `index` must be `i64`; `ty` is the array's element
+    /// type. A runtime out-of-range index traps rather than reading
+    /// out-of-bounds memory -- see `lower.rs` (Task 18).
+    Index { array: Box<Expr>, index: Box<Expr>, ty: Ty },
 }
 
 impl Expr {
@@ -106,7 +122,9 @@ impl Expr {
             | Expr::StrLit { ty, .. }
             | Expr::Var { ty, .. }
             | Expr::Call { ty, .. }
-            | Expr::Binary { ty, .. } => *ty,
+            | Expr::Binary { ty, .. }
+            | Expr::ArrayLit { ty, .. }
+            | Expr::Index { ty, .. } => ty.clone(),
         }
     }
 }
@@ -238,8 +256,8 @@ pub fn validate_linkage(modules: &[Module]) -> Result<(), HirError> {
                 export_name.as_str(),
                 ExportSig {
                     module: &module.name,
-                    param_tys: function.params.iter().map(|p| p.ty).collect(),
-                    ret_ty: function.ret_ty,
+                    param_tys: function.params.iter().map(|p| p.ty.clone()).collect(),
+                    ret_ty: function.ret_ty.clone(),
                 },
             );
         }
@@ -283,19 +301,19 @@ pub fn validate(module: &Module) -> Result<(), HirError> {
     let local_sigs: HashMap<&str, (Vec<Ty>, Ty)> = module
         .functions
         .iter()
-        .map(|f| (f.name.as_str(), (f.params.iter().map(|p| p.ty).collect(), f.ret_ty)))
+        .map(|f| (f.name.as_str(), (f.params.iter().map(|p| p.ty.clone()).collect(), f.ret_ty.clone())))
         .collect();
     let import_sigs: HashMap<&str, (Vec<Ty>, Ty)> = module
         .imports
         .iter()
-        .map(|i| (i.name.as_str(), (i.params.clone(), i.ret_ty)))
+        .map(|i| (i.name.as_str(), (i.params.clone(), i.ret_ty.clone())))
         .collect();
 
     for function in &module.functions {
         let mut scope: HashMap<&str, Ty> = function
             .params
             .iter()
-            .map(|p| (p.name.as_str(), p.ty))
+            .map(|p| (p.name.as_str(), p.ty.clone()))
             .collect();
         for stmt in &function.body {
             validate_stmt(stmt, &mut scope, &local_sigs, &import_sigs, &function.name)?;
@@ -336,12 +354,12 @@ fn validate_stmt<'a>(
                     value.ty()
                 )));
             }
-            scope.insert(name.as_str(), *ty);
+            scope.insert(name.as_str(), ty.clone());
             Ok(())
         }
         Stmt::Assign { name, value } => {
             validate_expr(value, scope, local_sigs, import_sigs, in_function, false)?;
-            let declared_ty = scope.get(name.as_str()).copied().ok_or_else(|| {
+            let declared_ty = scope.get(name.as_str()).cloned().ok_or_else(|| {
                 HirError::Semantic(format!(
                     "in function `{in_function}`: assignment to undeclared variable `{name}`"
                 ))
@@ -582,6 +600,60 @@ fn validate_expr(
             if *ty != expected_result_ty {
                 return Err(HirError::Semantic(format!(
                     "in function `{in_function}`: `{op:?}` result declared as {ty:?} but should be {expected_result_ty:?}"
+                )));
+            }
+            Ok(())
+        }
+        Expr::ArrayLit { elements, ty } => {
+            let Ty::Array { elem, len } = ty else {
+                return Err(HirError::Semantic(format!(
+                    "in function `{in_function}`: array literal declared as non-array type {ty:?}"
+                )));
+            };
+            if elements.len() as u32 != *len {
+                return Err(HirError::Semantic(format!(
+                    "in function `{in_function}`: array literal has {} element(s), expected {len}",
+                    elements.len()
+                )));
+            }
+            for (i, element) in elements.iter().enumerate() {
+                validate_expr(element, scope, local_sigs, import_sigs, in_function, false)?;
+                if element.ty() != **elem {
+                    return Err(HirError::Semantic(format!(
+                        "in function `{in_function}`: array element {} has type {:?}, expected {elem:?}",
+                        i + 1,
+                        element.ty()
+                    )));
+                }
+            }
+            Ok(())
+        }
+        Expr::Index { array, index, ty } => {
+            validate_expr(array, scope, local_sigs, import_sigs, in_function, false)?;
+            validate_expr(index, scope, local_sigs, import_sigs, in_function, false)?;
+
+            let Ty::Array { elem, len } = array.ty() else {
+                return Err(HirError::Semantic(format!(
+                    "in function `{in_function}`: cannot index a value of type {:?}, expected an array",
+                    array.ty()
+                )));
+            };
+            if index.ty() != Ty::I64 {
+                return Err(HirError::Semantic(format!(
+                    "in function `{in_function}`: array index must be i64, got {:?}",
+                    index.ty()
+                )));
+            }
+            if *ty != *elem {
+                return Err(HirError::Semantic(format!(
+                    "in function `{in_function}`: index result declared as {ty:?} but array element type is {elem:?}"
+                )));
+            }
+            if let Expr::IntLit { value, .. } = index.as_ref()
+                && (*value < 0 || *value as u64 >= u64::from(len))
+            {
+                return Err(HirError::Semantic(format!(
+                    "in function `{in_function}`: array index {value} out of range for array of length {len}"
                 )));
             }
             Ok(())

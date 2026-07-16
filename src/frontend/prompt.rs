@@ -48,6 +48,8 @@ Param: { "name": string, "ty": Ty }
 
 Ty is always fully explicit -- one of these five lowercase strings: "i64", "f64", "bool", "str", "unit". There is no "untyped" or "unknown"; if the input doesn't state a type, infer the most natural one the way a typical statically typed language would (integer literals -> "i64", literals with a decimal point -> "f64", true/false -> "bool", quoted text -> "str", "nothing"/no return value -> "unit"). Every expression node carries its own "ty"; it must exactly match the type its value actually produces -- no implicit coercions anywhere (e.g. never mix "i64" and "f64" in one arithmetic operation; convert one side explicitly with intent, or pick the type that matches the input's intent).
 
+A sixth Ty form, for a fixed-size array, is a JSON object instead of a bare string: { "array": { "elem": Ty, "len": <integer> } }. "len" is the array's length, fixed at compile time (like a C array size, not a growable list) -- e.g. an array of 3 "i64" values is { "array": { "elem": "i64", "len": 3 } }.
+
 Stmt is a tagged union on "kind":
   - { "kind": "expr", "expr": Expr } -- evaluate an expression for its side effect (e.g. a call to "print").
   - { "kind": "return", "value": Expr | omitted } -- omit "value" entirely for a function returning "unit".
@@ -64,6 +66,10 @@ Expr is a tagged union on "kind", and every variant carries "ty":
   - { "kind": "var", "name": <string>, "ty": Ty } -- a reference to a local, parameter, or (see below) nothing else.
   - { "kind": "call", "callee": <string>, "args": [Expr], "ty": Ty } -- calls a function defined in this module, imported via "imports", or a built-in intrinsic ("print" or "to_str", below).
   - { "kind": "binary", "op": BinOp, "lhs": Expr, "rhs": Expr, "ty": Ty }
+  - { "kind": "array_lit", "elements": [Expr], "ty": Ty } -- a fixed-size array value. "ty" must be an array Ty (see above); "elements" must have exactly "len" items, each with type "elem".
+  - { "kind": "index", "array": Expr, "index": Expr, "ty": Ty } -- reads one element out of an array. "array" must have an array Ty; "index" must be "i64"; "ty" must equal the array's "elem". An index you know is out of range at the time you write it (a literal outside [0, len)) is rejected -- don't write one.
+
+Arrays are read-only once built: there is no syntax for reassigning a single element (no "array[i] = x"). To change what an array holds, build and assign a whole new array value.
 
 BinOp is one of these lowercase strings: "add", "sub", "mul", "div", "rem" (arithmetic -- operands must be the same numeric type, "i64" or "f64", producing that same type); "eq", "ne", "lt", "le", "gt", "ge" (comparisons -- numeric operands, producing "bool"); "and", "or" (logical -- "bool" operands, producing "bool"); "concat" (string concatenation -- both operands "str", producing "str"; see the print-only restriction below).
 
@@ -192,6 +198,65 @@ Example -- input: "Add 7 and 8 and print the result as 'Sum: <value>'." (shows c
   }
 }
 
+Example -- input: "Store the numbers 10, 20, 30 in a list and print each one, one per line." (shows array_lit + index)
+{
+  "diagnostics": [],
+  "hir": {
+    "name": "main",
+    "exports": [],
+    "imports": [],
+    "functions": [
+      {
+        "name": "main",
+        "params": [],
+        "ret_ty": "i64",
+        "body": [
+          {
+            "kind": "let",
+            "name": "nums",
+            "ty": { "array": { "elem": "i64", "len": 3 } },
+            "value": {
+              "kind": "array_lit",
+              "elements": [
+                { "kind": "int_lit", "value": 10, "ty": "i64" },
+                { "kind": "int_lit", "value": 20, "ty": "i64" },
+                { "kind": "int_lit", "value": 30, "ty": "i64" }
+              ],
+              "ty": { "array": { "elem": "i64", "len": 3 } }
+            }
+          },
+          { "kind": "let", "name": "i", "ty": "i64", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } },
+          {
+            "kind": "while",
+            "cond": { "kind": "binary", "op": "lt", "lhs": { "kind": "var", "name": "i", "ty": "i64" }, "rhs": { "kind": "int_lit", "value": 3, "ty": "i64" }, "ty": "bool" },
+            "body": [
+              {
+                "kind": "expr",
+                "expr": {
+                  "kind": "call",
+                  "callee": "print",
+                  "args": [
+                    {
+                      "kind": "index",
+                      "array": { "kind": "var", "name": "nums", "ty": { "array": { "elem": "i64", "len": 3 } } },
+                      "index": { "kind": "var", "name": "i", "ty": "i64" },
+                      "ty": "i64"
+                    }
+                  ],
+                  "ty": "unit"
+                }
+              },
+              { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "str_lit", "value": "\n", "ty": "str" } ], "ty": "unit" } },
+              { "kind": "assign", "name": "i", "value": { "kind": "binary", "op": "add", "lhs": { "kind": "var", "name": "i", "ty": "i64" }, "rhs": { "kind": "int_lit", "value": 1, "ty": "i64" }, "ty": "i64" } }
+            ]
+          },
+          { "kind": "return", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } }
+        ]
+      }
+    ]
+  }
+}
+
 Example -- input: "asdkfj qwer 1234 blah blah" (incomprehensible)
 {
   "diagnostics": [ { "severity": "error", "message": "Input does not describe a program -- no recognizable action, computation, or output was stated." } ],
@@ -292,13 +357,14 @@ pub(crate) fn parse_envelope(text: &str, file: &str) -> Result<(Module, Vec<Diag
 /// of sync with `hir.rs`. Test-only: exists solely to back
 /// `prompt_mentions_every_hir_node_kind` below.
 #[cfg(test)]
-fn ty_kind_name(ty: Ty) -> &'static str {
+fn ty_kind_name(ty: &Ty) -> &'static str {
     match ty {
         Ty::I64 => "i64",
         Ty::F64 => "f64",
         Ty::Bool => "bool",
         Ty::Str => "str",
         Ty::Unit => "unit",
+        Ty::Array { .. } => "array",
     }
 }
 
@@ -332,6 +398,8 @@ fn expr_kind_name(expr: &Expr) -> &'static str {
         Expr::Var { .. } => "var",
         Expr::Call { .. } => "call",
         Expr::Binary { .. } => "binary",
+        Expr::ArrayLit { .. } => "array_lit",
+        Expr::Index { .. } => "index",
     }
 }
 
@@ -355,7 +423,10 @@ mod tests {
     /// deliberately constructed, not derived, so `ty_kind_name` etc. above
     /// stay the single source of truth enforced by the compiler.
     fn every_ty() -> Vec<Ty> {
-        vec![Ty::I64, Ty::F64, Ty::Bool, Ty::Str, Ty::Unit]
+        vec![
+            Ty::I64, Ty::F64, Ty::Bool, Ty::Str, Ty::Unit,
+            Ty::Array { elem: Box::new(Ty::I64), len: 1 },
+        ]
     }
 
     fn every_bin_op() -> Vec<BinOp> {
@@ -380,6 +451,18 @@ mod tests {
                 rhs: Box::new(Expr::IntLit { value: 0, ty: Ty::I64 }),
                 ty: Ty::I64,
             },
+            Expr::ArrayLit {
+                elements: vec![Expr::IntLit { value: 0, ty: Ty::I64 }],
+                ty: Ty::Array { elem: Box::new(Ty::I64), len: 1 },
+            },
+            Expr::Index {
+                array: Box::new(Expr::ArrayLit {
+                    elements: vec![Expr::IntLit { value: 0, ty: Ty::I64 }],
+                    ty: Ty::Array { elem: Box::new(Ty::I64), len: 1 },
+                }),
+                index: Box::new(Expr::IntLit { value: 0, ty: Ty::I64 }),
+                ty: Ty::I64,
+            },
         ]
     }
 
@@ -397,7 +480,7 @@ mod tests {
     #[test]
     fn prompt_mentions_every_hir_node_kind() {
         for ty in every_ty() {
-            let name = ty_kind_name(ty);
+            let name = ty_kind_name(&ty);
             assert!(
                 SYSTEM_PROMPT.contains(&format!("\"{name}\"")),
                 "SYSTEM_PROMPT is missing Ty variant `{name}`"

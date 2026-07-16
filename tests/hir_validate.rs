@@ -102,6 +102,59 @@ fn concat_with_non_str_operands_is_rejected_with_a_semantic_error() {
 }
 
 #[test]
+fn arrays_fixture_parses_and_validates() {
+    let json = fixture("arrays.json");
+    let module = hir::parse_module(&json).expect("arrays fixture should parse and validate");
+
+    assert_eq!(module.name, "main");
+}
+
+#[test]
+fn array_literal_with_wrong_element_count_is_a_semantic_error() {
+    let json = fixture("malformed_array_wrong_element_count.json");
+    let err = hir::parse_module(&json).expect_err("2 elements for a len-3 array should fail validation");
+
+    assert!(matches!(err, HirError::Semantic(_)));
+    assert!(err.to_string().contains("element"));
+}
+
+#[test]
+fn array_literal_with_mismatched_element_type_is_a_semantic_error() {
+    let json = fixture("malformed_array_element_type_mismatch.json");
+    let err = hir::parse_module(&json).expect_err("an f64 element in an i64 array should fail validation");
+
+    assert!(matches!(err, HirError::Semantic(_)));
+    assert!(err.to_string().contains("array element"));
+}
+
+#[test]
+fn indexing_with_a_non_i64_index_is_a_semantic_error() {
+    let json = fixture("malformed_array_non_i64_index.json");
+    let err = hir::parse_module(&json).expect_err("a bool index should fail validation");
+
+    assert!(matches!(err, HirError::Semantic(_)));
+    assert!(err.to_string().contains("index must be i64"));
+}
+
+#[test]
+fn indexing_a_non_array_value_is_a_semantic_error() {
+    let json = fixture("malformed_array_index_non_array.json");
+    let err = hir::parse_module(&json).expect_err("indexing an i64 should fail validation");
+
+    assert!(matches!(err, HirError::Semantic(_)));
+    assert!(err.to_string().contains("expected an array"));
+}
+
+#[test]
+fn a_literal_out_of_range_index_is_a_semantic_error() {
+    let json = fixture("malformed_array_index_out_of_range.json");
+    let err = hir::parse_module(&json).expect_err("index 5 into a len-2 array should fail validation");
+
+    assert!(matches!(err, HirError::Semantic(_)));
+    assert!(err.to_string().contains("out of range"));
+}
+
+#[test]
 fn assign_to_undeclared_variable_is_rejected_with_a_semantic_error() {
     let json = fixture("malformed_assign_undeclared.json");
     let err = hir::parse_module(&json).expect_err("assign to undeclared variable should fail");
