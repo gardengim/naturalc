@@ -155,6 +155,90 @@ fn a_literal_out_of_range_index_is_a_semantic_error() {
 }
 
 #[test]
+fn structs_fixture_parses_and_validates() {
+    let json = fixture("structs.json");
+    let module = hir::parse_module(&json).expect("structs fixture should parse and validate");
+
+    assert_eq!(module.name, "main");
+}
+
+#[test]
+fn modules_without_structs_field_still_parse() {
+    // "structs" is `#[serde(default)]` -- every pre-Task-19 fixture (which
+    // has no "structs" key at all) must still parse unchanged.
+    let json = fixture("hello_world.json");
+    hir::parse_module(&json).expect("a fixture with no \"structs\" key should still parse");
+}
+
+#[test]
+fn struct_field_with_unresolved_type_name_is_a_semantic_error() {
+    let json = fixture("malformed_struct_unresolved_ty.json");
+    let err = hir::parse_module(&json).expect_err("an unknown struct name should fail validation");
+
+    assert!(matches!(err, HirError::Semantic(_)));
+    assert!(err.to_string().contains("unresolved struct type"));
+    assert!(err.to_string().contains("Ghost"));
+}
+
+#[test]
+fn struct_literal_missing_a_field_is_a_semantic_error() {
+    let json = fixture("malformed_struct_missing_field.json");
+    let err = hir::parse_module(&json).expect_err("a struct literal missing a field should fail validation");
+
+    assert!(matches!(err, HirError::Semantic(_)));
+    assert!(err.to_string().contains("missing field"));
+    assert!(err.to_string().contains("y"));
+}
+
+#[test]
+fn struct_literal_with_an_extra_field_is_a_semantic_error() {
+    let json = fixture("malformed_struct_extra_field.json");
+    let err = hir::parse_module(&json).expect_err("a struct literal with an unknown field should fail validation");
+
+    assert!(matches!(err, HirError::Semantic(_)));
+    assert!(err.to_string().contains("extra field"));
+    assert!(err.to_string().contains("z"));
+}
+
+#[test]
+fn struct_literal_with_a_mistyped_field_is_a_semantic_error() {
+    let json = fixture("malformed_struct_mistyped_field.json");
+    let err = hir::parse_module(&json).expect_err("an f64 value for an i64 field should fail validation");
+
+    assert!(matches!(err, HirError::Semantic(_)));
+    assert!(err.to_string().contains("field `x`"));
+}
+
+#[test]
+fn accessing_an_unknown_field_is_a_semantic_error() {
+    let json = fixture("malformed_struct_unknown_field_access.json");
+    let err = hir::parse_module(&json).expect_err("accessing a nonexistent field should fail validation");
+
+    assert!(matches!(err, HirError::Semantic(_)));
+    assert!(err.to_string().contains("unknown field access"));
+    assert!(err.to_string().contains("z"));
+}
+
+#[test]
+fn a_directly_self_referential_struct_is_a_semantic_error() {
+    let json = fixture("malformed_struct_direct_self_reference.json");
+    let err = hir::parse_module(&json).expect_err("Node { next: Node } should fail validation");
+
+    assert!(matches!(err, HirError::Semantic(_)));
+    assert!(err.to_string().contains("self-referential"));
+    assert!(err.to_string().contains("Node"));
+}
+
+#[test]
+fn a_transitively_self_referential_struct_is_a_semantic_error() {
+    let json = fixture("malformed_struct_transitive_self_reference.json");
+    let err = hir::parse_module(&json).expect_err("A -> B -> A should fail validation");
+
+    assert!(matches!(err, HirError::Semantic(_)));
+    assert!(err.to_string().contains("self-referential"));
+}
+
+#[test]
 fn assign_to_undeclared_variable_is_rejected_with_a_semantic_error() {
     let json = fixture("malformed_assign_undeclared.json");
     let err = hir::parse_module(&json).expect_err("assign to undeclared variable should fail");

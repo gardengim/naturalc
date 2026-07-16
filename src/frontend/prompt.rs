@@ -14,7 +14,7 @@ use serde::Deserialize;
 use crate::diag::Diagnostic;
 use crate::hir::{self, Module};
 #[cfg(test)]
-use crate::hir::{BinOp, Expr, Stmt, Ty};
+use crate::hir::{BinOp, Expr, FieldInit, Stmt, Ty};
 
 use super::FrontendError;
 
@@ -36,9 +36,10 @@ Reply with exactly one JSON object and nothing else -- no markdown fences, no pr
 
 "hir" is always a complete, valid Module, matching this schema exactly. Every object below is a JSON object; extra fields are rejected, so do not add anything not listed here.
 
-Module: { "name": string, "exports": [string], "imports": [Import], "functions": [Function] }
+Module: { "name": string, "exports": [string], "imports": [Import], "structs": [StructDef], "functions": [Function] }
   - "exports" lists the names of functions in this module that other modules may call. Leave it [] for a single-file program.
   - "imports" lists functions this module calls that are defined in a different module (see Import below). Leave it [] unless the input clearly describes multiple separate modules/files.
+  - "structs" declares the named struct types used in this module (see StructDef below). Leave it [] unless the input describes a record/struct-like grouping of named fields.
 
 Import: { "name": string, "params": [Ty], "ret_ty": Ty }
   - Declares an externally defined function's signature so it can be called from this module. Linkage across modules is resolved by the compiler, never by you.
@@ -46,9 +47,14 @@ Import: { "name": string, "params": [Ty], "ret_ty": Ty }
 Function: { "name": string, "params": [Param], "ret_ty": Ty, "body": [Stmt] }
 Param: { "name": string, "ty": Ty }
 
+StructDef: { "name": string, "fields": [Param] }
+  - Declares a named struct type: an ordered list of named, typed fields. A struct may not include itself as a field's type, directly or transitively through another struct (A containing A, or A containing B containing A) -- if the input describes something self-referential like a linked list or tree, that can't be expressed in this language yet.
+
 Ty is always fully explicit -- one of these five lowercase strings: "i64", "f64", "bool", "str", "unit". There is no "untyped" or "unknown"; if the input doesn't state a type, infer the most natural one the way a typical statically typed language would (integer literals -> "i64", literals with a decimal point -> "f64", true/false -> "bool", quoted text -> "str", "nothing"/no return value -> "unit"). Every expression node carries its own "ty"; it must exactly match the type its value actually produces -- no implicit coercions anywhere (e.g. never mix "i64" and "f64" in one arithmetic operation; convert one side explicitly with intent, or pick the type that matches the input's intent).
 
 A sixth Ty form, for a fixed-size array, is a JSON object instead of a bare string: { "array": { "elem": Ty, "len": <integer> } }. "len" is the array's length, fixed at compile time (like a C array size, not a growable list) -- e.g. an array of 3 "i64" values is { "array": { "elem": "i64", "len": 3 } }.
+
+A seventh Ty form, naming a struct declared in this module's "structs", is also a JSON object: { "struct": string }, e.g. a "Point" struct's Ty is { "struct": "Point" }.
 
 Stmt is a tagged union on "kind":
   - { "kind": "expr", "expr": Expr } -- evaluate an expression for its side effect (e.g. a call to "print").
@@ -68,8 +74,10 @@ Expr is a tagged union on "kind", and every variant carries "ty":
   - { "kind": "binary", "op": BinOp, "lhs": Expr, "rhs": Expr, "ty": Ty }
   - { "kind": "array_lit", "elements": [Expr], "ty": Ty } -- a fixed-size array value. "ty" must be an array Ty (see above); "elements" must have exactly "len" items, each with type "elem".
   - { "kind": "index", "array": Expr, "index": Expr, "ty": Ty } -- reads one element out of an array. "array" must have an array Ty; "index" must be "i64"; "ty" must equal the array's "elem". An index you know is out of range at the time you write it (a literal outside [0, len)) is rejected -- don't write one.
+  - { "kind": "struct_lit", "name": string, "fields": [{ "name": string, "value": Expr }], "ty": Ty } -- constructs a value of the struct named "name" (must equal { "struct": name } for "ty"). "fields" must supply every field the named StructDef declares, each exactly once, with a value of that field's declared type.
+  - { "kind": "field_access", "base": Expr, "field": string, "ty": Ty } -- reads one field out of a struct value. "base" must have a struct Ty; "field" must name one of that struct's declared fields; "ty" must equal that field's declared type.
 
-Arrays are read-only once built: there is no syntax for reassigning a single element (no "array[i] = x"). To change what an array holds, build and assign a whole new array value.
+Arrays are read-only once built: there is no syntax for reassigning a single element (no "array[i] = x"). To change what an array holds, build and assign a whole new array value. Structs are the same way: there is no syntax for reassigning a single field (no "base.field = x"); build and assign a whole new struct value instead.
 
 BinOp is one of these lowercase strings: "add", "sub", "mul", "div", "rem" (arithmetic -- operands must be the same numeric type, "i64" or "f64", producing that same type); "eq", "ne", "lt", "le", "gt", "ge" (comparisons -- numeric operands, producing "bool"); "and", "or" (logical -- "bool" operands, producing "bool"); "concat" (string concatenation -- both operands "str", producing "str"; see the print-only restriction below).
 
@@ -257,6 +265,47 @@ Example -- input: "Store the numbers 10, 20, 30 in a list and print each one, on
   }
 }
 
+Example -- input: "A point has an x and y coordinate. Create a point at (3, 4) and print its coordinates, one per line." (shows a struct def + struct_lit + field_access)
+{
+  "diagnostics": [],
+  "hir": {
+    "name": "main",
+    "exports": [],
+    "imports": [],
+    "structs": [
+      { "name": "Point", "fields": [ { "name": "x", "ty": "i64" }, { "name": "y", "ty": "i64" } ] }
+    ],
+    "functions": [
+      {
+        "name": "main",
+        "params": [],
+        "ret_ty": "i64",
+        "body": [
+          {
+            "kind": "let",
+            "name": "p",
+            "ty": { "struct": "Point" },
+            "value": {
+              "kind": "struct_lit",
+              "name": "Point",
+              "fields": [
+                { "name": "x", "value": { "kind": "int_lit", "value": 3, "ty": "i64" } },
+                { "name": "y", "value": { "kind": "int_lit", "value": 4, "ty": "i64" } }
+              ],
+              "ty": { "struct": "Point" }
+            }
+          },
+          { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "field_access", "base": { "kind": "var", "name": "p", "ty": { "struct": "Point" } }, "field": "x", "ty": "i64" } ], "ty": "unit" } },
+          { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "str_lit", "value": "\n", "ty": "str" } ], "ty": "unit" } },
+          { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "field_access", "base": { "kind": "var", "name": "p", "ty": { "struct": "Point" } }, "field": "y", "ty": "i64" } ], "ty": "unit" } },
+          { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "str_lit", "value": "\n", "ty": "str" } ], "ty": "unit" } },
+          { "kind": "return", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } }
+        ]
+      }
+    ]
+  }
+}
+
 Example -- input: "asdkfj qwer 1234 blah blah" (incomprehensible)
 {
   "diagnostics": [ { "severity": "error", "message": "Input does not describe a program -- no recognizable action, computation, or output was stated." } ],
@@ -365,6 +414,7 @@ fn ty_kind_name(ty: &Ty) -> &'static str {
         Ty::Str => "str",
         Ty::Unit => "unit",
         Ty::Array { .. } => "array",
+        Ty::Struct(_) => "struct",
     }
 }
 
@@ -400,6 +450,8 @@ fn expr_kind_name(expr: &Expr) -> &'static str {
         Expr::Binary { .. } => "binary",
         Expr::ArrayLit { .. } => "array_lit",
         Expr::Index { .. } => "index",
+        Expr::StructLit { .. } => "struct_lit",
+        Expr::FieldAccess { .. } => "field_access",
     }
 }
 
@@ -426,6 +478,7 @@ mod tests {
         vec![
             Ty::I64, Ty::F64, Ty::Bool, Ty::Str, Ty::Unit,
             Ty::Array { elem: Box::new(Ty::I64), len: 1 },
+            Ty::Struct("Point".to_string()),
         ]
     }
 
@@ -461,6 +514,19 @@ mod tests {
                     ty: Ty::Array { elem: Box::new(Ty::I64), len: 1 },
                 }),
                 index: Box::new(Expr::IntLit { value: 0, ty: Ty::I64 }),
+                ty: Ty::I64,
+            },
+            Expr::StructLit {
+                name: "Point".to_string(),
+                fields: vec![FieldInit {
+                    name: "x".to_string(),
+                    value: Expr::IntLit { value: 0, ty: Ty::I64 },
+                }],
+                ty: Ty::Struct("Point".to_string()),
+            },
+            Expr::FieldAccess {
+                base: Box::new(Expr::Var { name: "p".to_string(), ty: Ty::Struct("Point".to_string()) }),
+                field: "x".to_string(),
                 ty: Ty::I64,
             },
         ]

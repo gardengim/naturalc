@@ -115,7 +115,7 @@ arrays land first).
 - [x] Array fixture compiles, links, runs, prints correct elements (offline e2e)
 - [x] Runtime out-of-range index traps with nonzero exit (integration test)
 
-- [ ] Task 19: Structs — HIR schema + validation (`StructDef`, `StructLit`, `FieldAccess`)
+- [x] Task 19: Structs — HIR schema + validation (`StructDef`, `StructLit`, `FieldAccess`)
 - [ ] Task 20: Structs — lowering + e2e
 
 ### Checkpoint H: Language features complete
@@ -715,20 +715,20 @@ Since Task 17 landed first, `Ty::Array` is a legal field type; include one
 fixture proving it.
 
 **Acceptance criteria:**
-- [ ] Well-formed struct fixture (def, literal, field reads, struct-typed
+- [x] Well-formed struct fixture (def, literal, field reads, struct-typed
       param + return, whole-value reassign, one array-typed field) parses
       and validates; modules without `"structs"` still parse
-- [ ] Malformed fixtures each rejected with a distinct error naming the
+- [x] Malformed fixtures each rejected with a distinct error naming the
       offender: unresolved `Ty::Struct` name, missing field, extra field,
       mistyped field, unknown field access, direct self-reference,
       transitive (A→B→A) self-reference
-- [ ] `SYSTEM_PROMPT` documents struct def/literal/field-access JSON shape
+- [x] `SYSTEM_PROMPT` documents struct def/literal/field-access JSON shape
       with a few-shot example; prompt sync tests cover the new variants
-- [ ] Lowering returns `Unsupported` (not a panic) for struct nodes — the
+- [x] Lowering returns `Unsupported` (not a panic) for struct nodes — the
       backend half is Task 20
 
 **Verification:**
-- [ ] `cargo test` offline-green; clippy clean
+- [x] `cargo test` offline-green; clippy clean
 
 **Dependencies:** Task 17 (array-typed fields; also inherits the
 non-`Copy` `Ty` ripple already done there)

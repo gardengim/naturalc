@@ -636,6 +636,12 @@ fn lower_expr(
             instructions.push(format!("  {dest} = load {elem_llvm_ty}, ptr {elem_ptr}"));
             Ok(dest)
         }
+        Expr::StructLit { .. } => Err(LowerError::Unsupported(
+            "structs are not yet lowered".to_string(),
+        )),
+        Expr::FieldAccess { .. } => Err(LowerError::Unsupported(
+            "structs are not yet lowered".to_string(),
+        )),
     }
 }
 
@@ -707,6 +713,9 @@ fn map_ty(ty: &Ty) -> Result<String, LowerError> {
         Ty::Str => Ok("ptr".to_string()),
         Ty::Unit => Ok("void".to_string()),
         Ty::Array { elem, len } => Ok(format!("[{len} x {}]", map_ty(elem)?)),
+        Ty::Struct(_) => Err(LowerError::Unsupported(
+            "structs are not yet lowered".to_string(),
+        )),
     }
 }
 
@@ -778,6 +787,7 @@ mod tests {
             name: "bad".to_string(),
             exports: vec![],
             imports: vec![],
+            structs: vec![],
             functions: vec![Function {
                 name: "main".to_string(),
                 params: vec![],
@@ -792,6 +802,15 @@ mod tests {
         };
 
         let err = lower_module(&module).expect_err("float return should be unsupported");
+        assert!(matches!(err, LowerError::Unsupported(_)));
+    }
+
+    #[test]
+    fn struct_nodes_are_rejected_as_unsupported_not_panicked() {
+        // Struct schema + validation landed in Task 19; lowering them is
+        // Task 20. Until then this must fail cleanly, not panic.
+        let module = fixture_module("structs.json");
+        let err = lower_module(&module).expect_err("structs should not lower yet");
         assert!(matches!(err, LowerError::Unsupported(_)));
     }
 
