@@ -5,7 +5,7 @@
 //! concrete type even when the input source omits one — untyped-ness exists
 //! only in the input, never in this representation.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -56,6 +56,10 @@ pub enum Ty {
     /// time (like Rust's `[T; N]`, not a growable `Vec`). This is the
     /// design choice that keeps lowering simple -- see `lower.rs`.
     Array { elem: Box<Ty>, len: u32 },
+    /// Names a [`StructDef`] declared in [`Module::structs`] -- always
+    /// resolved within the *same* module (no cross-module struct sharing;
+    /// see `validate`'s struct-name resolution).
+    Struct(String),
 }
 
 /// A binary operator. Arithmetic operators (`Add`..`Rem`) require operands
@@ -84,12 +88,33 @@ pub enum BinOp {
     Concat,
 }
 
-/// A single function parameter.
+/// A single function parameter, and also a struct field declaration (see
+/// [`StructDef`]) -- both are just "a name with a type".
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Param {
     pub name: String,
     pub ty: Ty,
+}
+
+/// A user-defined named product type, declared at [`Module::structs`] and
+/// referenced elsewhere via [`Ty::Struct`] (by name, same-module only).
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct StructDef {
+    pub name: String,
+    pub fields: Vec<Param>,
+}
+
+/// One `name: value` pair in a [`Expr::StructLit`]. A `Vec` (not a JSON
+/// object keyed by field name) so field order in the input is preserved
+/// deterministically -- lowering order shouldn't depend on a `HashMap`'s
+/// iteration order.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct FieldInit {
+    pub name: String,
+    pub value: Expr,
 }
 
 /// An expression, always carrying its result type.
@@ -110,6 +135,15 @@ pub enum Expr {
     /// type. A runtime out-of-range index traps rather than reading
     /// out-of-bounds memory -- see `lower.rs` (Task 18).
     Index { array: Box<Expr>, index: Box<Expr>, ty: Ty },
+    /// Constructs a struct value. `name` must resolve to a same-module
+    /// [`StructDef`]; `fields` must supply every declared field exactly
+    /// once, each with a matching type.
+    StructLit { name: String, fields: Vec<FieldInit>, ty: Ty },
+    /// `base.field`. `base` must be struct-typed; `field` must exist on
+    /// that struct; `ty` must equal the field's declared type. There is no
+    /// syntax for writing through a field (`base.field = x`) -- structs
+    /// are read-only after construction, same stance as arrays.
+    FieldAccess { base: Box<Expr>, field: String, ty: Ty },
 }
 
 impl Expr {
@@ -124,7 +158,9 @@ impl Expr {
             | Expr::Call { ty, .. }
             | Expr::Binary { ty, .. }
             | Expr::ArrayLit { ty, .. }
-            | Expr::Index { ty, .. } => ty.clone(),
+            | Expr::Index { ty, .. }
+            | Expr::StructLit { ty, .. }
+            | Expr::FieldAccess { ty, .. } => ty.clone(),
         }
     }
 }
@@ -203,6 +239,8 @@ pub struct Module {
     pub exports: Vec<String>,
     #[serde(default)]
     pub imports: Vec<Import>,
+    #[serde(default)]
+    pub structs: Vec<StructDef>,
     pub functions: Vec<Function>,
 }
 
@@ -298,6 +336,29 @@ pub fn validate_linkage(modules: &[Module]) -> Result<(), HirError> {
 /// type matches what the operator actually produces; and every literal's
 /// declared type matches its own kind.
 pub fn validate(module: &Module) -> Result<(), HirError> {
+    let mut struct_sigs: HashMap<&str, &StructDef> = HashMap::new();
+    for def in &module.structs {
+        if struct_sigs.insert(def.name.as_str(), def).is_some() {
+            return Err(HirError::Semantic(format!(
+                "duplicate struct definition `{}`",
+                def.name
+            )));
+        }
+    }
+
+    for def in &module.structs {
+        for field in &def.fields {
+            check_ty_resolves(
+                &field.ty,
+                &struct_sigs,
+                &format!("struct `{}` field `{}`", def.name, field.name),
+            )?;
+        }
+    }
+    for def in &module.structs {
+        check_no_self_reference(&def.name, &struct_sigs)?;
+    }
+
     let local_sigs: HashMap<&str, (Vec<Ty>, Ty)> = module
         .functions
         .iter()
@@ -310,16 +371,96 @@ pub fn validate(module: &Module) -> Result<(), HirError> {
         .collect();
 
     for function in &module.functions {
+        for param in &function.params {
+            check_ty_resolves(
+                &param.ty,
+                &struct_sigs,
+                &format!("function `{}` param `{}`", function.name, param.name),
+            )?;
+        }
+        check_ty_resolves(
+            &function.ret_ty,
+            &struct_sigs,
+            &format!("function `{}` return type", function.name),
+        )?;
+
         let mut scope: HashMap<&str, Ty> = function
             .params
             .iter()
             .map(|p| (p.name.as_str(), p.ty.clone()))
             .collect();
         for stmt in &function.body {
-            validate_stmt(stmt, &mut scope, &local_sigs, &import_sigs, &function.name)?;
+            validate_stmt(stmt, &mut scope, &local_sigs, &import_sigs, &struct_sigs, &function.name)?;
         }
     }
     Ok(())
+}
+
+/// If `ty` (or, for an array, its element type, recursively) names a
+/// [`Ty::Struct`], checks that name resolves to a `struct_sigs` entry.
+/// `context` is a human-readable description of where `ty` came from
+/// (e.g. `"function \`f\` param \`p\`"`), prefixed onto the error message.
+fn check_ty_resolves(
+    ty: &Ty,
+    struct_sigs: &HashMap<&str, &StructDef>,
+    context: &str,
+) -> Result<(), HirError> {
+    match ty {
+        Ty::Struct(name) if !struct_sigs.contains_key(name.as_str()) => Err(HirError::Semantic(
+            format!("{context}: unresolved struct type `{name}`"),
+        )),
+        Ty::Array { elem, .. } => check_ty_resolves(elem, struct_sigs, context),
+        _ => Ok(()),
+    }
+}
+
+/// The struct named by `ty`, if any -- for an array, the struct named by its
+/// element type (recursively), so an array-of-structs field still counts as
+/// "referencing" that struct for self-reference purposes.
+fn referenced_struct(ty: &Ty) -> Option<&str> {
+    match ty {
+        Ty::Struct(name) => Some(name.as_str()),
+        Ty::Array { elem, .. } => referenced_struct(elem),
+        _ => None,
+    }
+}
+
+/// Walks the field-type graph reachable from `start` (assumed already
+/// resolved -- see `check_ty_resolves`), rejecting a struct that contains
+/// itself, directly or transitively (A -> A, or A -> B -> A). `visited`
+/// guards against revisiting a struct reachable by more than one path,
+/// which is legal (e.g. two fields of the same struct type) and must not
+/// be mistaken for a cycle.
+fn check_no_self_reference(
+    start: &str,
+    struct_sigs: &HashMap<&str, &StructDef>,
+) -> Result<(), HirError> {
+    fn visit<'a>(
+        name: &'a str,
+        start: &str,
+        struct_sigs: &HashMap<&'a str, &'a StructDef>,
+        visited: &mut HashSet<&'a str>,
+    ) -> Result<(), HirError> {
+        if !visited.insert(name) {
+            return Ok(());
+        }
+        let def = struct_sigs[name];
+        for field in &def.fields {
+            if let Some(referenced) = referenced_struct(&field.ty) {
+                if referenced == start {
+                    return Err(HirError::Semantic(format!(
+                        "struct `{start}` is self-referential (directly or transitively) via `{}`.`{}`",
+                        def.name, field.name
+                    )));
+                }
+                visit(referenced, start, struct_sigs, visited)?;
+            }
+        }
+        Ok(())
+    }
+
+    let mut visited = HashSet::new();
+    visit(start, start, struct_sigs, &mut visited)
 }
 
 fn validate_stmt<'a>(
@@ -327,6 +468,7 @@ fn validate_stmt<'a>(
     scope: &mut HashMap<&'a str, Ty>,
     local_sigs: &HashMap<&str, (Vec<Ty>, Ty)>,
     import_sigs: &HashMap<&str, (Vec<Ty>, Ty)>,
+    struct_sigs: &HashMap<&str, &StructDef>,
     in_function: &str,
 ) -> Result<(), HirError> {
     // None of a statement's own expressions (a let/assign value, an if/while
@@ -335,13 +477,16 @@ fn validate_stmt<'a>(
     // starts once `validate_expr` recognizes it's looking at `print`'s own
     // argument, so every call from here passes `in_print_arg: false`.
     match stmt {
-        Stmt::Expr { expr } => validate_expr(expr, scope, local_sigs, import_sigs, in_function, false),
+        Stmt::Expr { expr } => {
+            validate_expr(expr, scope, local_sigs, import_sigs, struct_sigs, in_function, false)
+        }
         Stmt::Return { value: Some(expr) } => {
-            validate_expr(expr, scope, local_sigs, import_sigs, in_function, false)
+            validate_expr(expr, scope, local_sigs, import_sigs, struct_sigs, in_function, false)
         }
         Stmt::Return { value: None } => Ok(()),
         Stmt::Let { name, ty, value } => {
-            validate_expr(value, scope, local_sigs, import_sigs, in_function, false)?;
+            check_ty_resolves(ty, struct_sigs, &format!("in function `{in_function}`: let `{name}`"))?;
+            validate_expr(value, scope, local_sigs, import_sigs, struct_sigs, in_function, false)?;
             if *ty == Ty::Unit {
                 return Err(HirError::Semantic(format!(
                     "in function `{in_function}`: let `{name}` cannot have type unit"
@@ -358,7 +503,7 @@ fn validate_stmt<'a>(
             Ok(())
         }
         Stmt::Assign { name, value } => {
-            validate_expr(value, scope, local_sigs, import_sigs, in_function, false)?;
+            validate_expr(value, scope, local_sigs, import_sigs, struct_sigs, in_function, false)?;
             let declared_ty = scope.get(name.as_str()).cloned().ok_or_else(|| {
                 HirError::Semantic(format!(
                     "in function `{in_function}`: assignment to undeclared variable `{name}`"
@@ -374,7 +519,7 @@ fn validate_stmt<'a>(
             Ok(())
         }
         Stmt::If { cond, then, else_branch } => {
-            validate_expr(cond, scope, local_sigs, import_sigs, in_function, false)?;
+            validate_expr(cond, scope, local_sigs, import_sigs, struct_sigs, in_function, false)?;
             if cond.ty() != Ty::Bool {
                 return Err(HirError::Semantic(format!(
                     "in function `{in_function}`: if condition must be bool, got {:?}",
@@ -385,16 +530,16 @@ fn validate_stmt<'a>(
             // must not leak into `else` or past the `if`.
             let mut then_scope = scope.clone();
             for stmt in then {
-                validate_stmt(stmt, &mut then_scope, local_sigs, import_sigs, in_function)?;
+                validate_stmt(stmt, &mut then_scope, local_sigs, import_sigs, struct_sigs, in_function)?;
             }
             let mut else_scope = scope.clone();
             for stmt in else_branch {
-                validate_stmt(stmt, &mut else_scope, local_sigs, import_sigs, in_function)?;
+                validate_stmt(stmt, &mut else_scope, local_sigs, import_sigs, struct_sigs, in_function)?;
             }
             Ok(())
         }
         Stmt::While { cond, body } => {
-            validate_expr(cond, scope, local_sigs, import_sigs, in_function, false)?;
+            validate_expr(cond, scope, local_sigs, import_sigs, struct_sigs, in_function, false)?;
             if cond.ty() != Ty::Bool {
                 return Err(HirError::Semantic(format!(
                     "in function `{in_function}`: while condition must be bool, got {:?}",
@@ -404,7 +549,7 @@ fn validate_stmt<'a>(
             // A `let` inside the loop body must not leak past the loop.
             let mut body_scope = scope.clone();
             for stmt in body {
-                validate_stmt(stmt, &mut body_scope, local_sigs, import_sigs, in_function)?;
+                validate_stmt(stmt, &mut body_scope, local_sigs, import_sigs, struct_sigs, in_function)?;
             }
             Ok(())
         }
@@ -425,6 +570,7 @@ fn validate_expr(
     scope: &HashMap<&str, Ty>,
     local_sigs: &HashMap<&str, (Vec<Ty>, Ty)>,
     import_sigs: &HashMap<&str, (Vec<Ty>, Ty)>,
+    struct_sigs: &HashMap<&str, &StructDef>,
     in_function: &str,
     in_print_arg: bool,
 ) -> Result<(), HirError> {
@@ -464,7 +610,7 @@ fn validate_expr(
                 }
                 // `true`: this is exactly the one position `Concat`/`to_str`
                 // are allowed to appear in.
-                validate_expr(&args[0], scope, local_sigs, import_sigs, in_function, true)?;
+                validate_expr(&args[0], scope, local_sigs, import_sigs, struct_sigs, in_function, true)?;
                 if !matches!(args[0].ty(), Ty::Str | Ty::I64 | Ty::F64) {
                     return Err(HirError::Semantic(format!(
                         "in function `{in_function}`: print does not support arguments of type {:?}",
@@ -489,7 +635,7 @@ fn validate_expr(
                 // `false`: to_str's own argument is a plain value (a
                 // variable, a literal, an arithmetic expression) -- not
                 // itself part of the concat tree being built for `print`.
-                validate_expr(&args[0], scope, local_sigs, import_sigs, in_function, false)?;
+                validate_expr(&args[0], scope, local_sigs, import_sigs, struct_sigs, in_function, false)?;
                 if !matches!(args[0].ty(), Ty::I64 | Ty::F64 | Ty::Bool) {
                     return Err(HirError::Semantic(format!(
                         "in function `{in_function}`: `{TO_STR_INTRINSIC}` does not support arguments of type {:?}",
@@ -505,7 +651,7 @@ fn validate_expr(
             }
 
             for arg in args {
-                validate_expr(arg, scope, local_sigs, import_sigs, in_function, false)?;
+                validate_expr(arg, scope, local_sigs, import_sigs, struct_sigs, in_function, false)?;
             }
 
             let (param_tys, ret_ty) = local_sigs
@@ -552,8 +698,8 @@ fn validate_expr(
             // nested concat chain is all one expression being flattened for
             // one `print` call); every other operator's operands are not.
             let child_in_print_arg = *op == BinOp::Concat;
-            validate_expr(lhs, scope, local_sigs, import_sigs, in_function, child_in_print_arg)?;
-            validate_expr(rhs, scope, local_sigs, import_sigs, in_function, child_in_print_arg)?;
+            validate_expr(lhs, scope, local_sigs, import_sigs, struct_sigs, in_function, child_in_print_arg)?;
+            validate_expr(rhs, scope, local_sigs, import_sigs, struct_sigs, in_function, child_in_print_arg)?;
 
             let (lhs_ty, rhs_ty) = (lhs.ty(), rhs.ty());
             if lhs_ty != rhs_ty {
@@ -617,7 +763,7 @@ fn validate_expr(
                 )));
             }
             for (i, element) in elements.iter().enumerate() {
-                validate_expr(element, scope, local_sigs, import_sigs, in_function, false)?;
+                validate_expr(element, scope, local_sigs, import_sigs, struct_sigs, in_function, false)?;
                 if element.ty() != **elem {
                     return Err(HirError::Semantic(format!(
                         "in function `{in_function}`: array element {} has type {:?}, expected {elem:?}",
@@ -629,8 +775,8 @@ fn validate_expr(
             Ok(())
         }
         Expr::Index { array, index, ty } => {
-            validate_expr(array, scope, local_sigs, import_sigs, in_function, false)?;
-            validate_expr(index, scope, local_sigs, import_sigs, in_function, false)?;
+            validate_expr(array, scope, local_sigs, import_sigs, struct_sigs, in_function, false)?;
+            validate_expr(index, scope, local_sigs, import_sigs, struct_sigs, in_function, false)?;
 
             let Ty::Array { elem, len } = array.ty() else {
                 return Err(HirError::Semantic(format!(
@@ -658,5 +804,92 @@ fn validate_expr(
             }
             Ok(())
         }
+        Expr::StructLit { name, fields, ty } => {
+            let def = struct_sigs.get(name.as_str()).ok_or_else(|| {
+                HirError::Semantic(format!(
+                    "in function `{in_function}`: struct literal references unresolved struct `{name}`"
+                ))
+            })?;
+            if *ty != Ty::Struct(name.clone()) {
+                return Err(HirError::Semantic(format!(
+                    "in function `{in_function}`: struct literal for `{name}` declared as {ty:?}, expected {:?}",
+                    Ty::Struct(name.clone())
+                )));
+            }
+
+            let mut seen: HashSet<&str> = HashSet::new();
+            for field_init in fields {
+                validate_expr(
+                    &field_init.value,
+                    scope,
+                    local_sigs,
+                    import_sigs,
+                    struct_sigs,
+                    in_function,
+                    false,
+                )?;
+                let field_def = def.fields.iter().find(|f| f.name == field_init.name).ok_or_else(|| {
+                    HirError::Semantic(format!(
+                        "in function `{in_function}`: struct `{name}` has no field `{}` (extra field in literal)",
+                        field_init.name
+                    ))
+                })?;
+                if !seen.insert(field_init.name.as_str()) {
+                    return Err(HirError::Semantic(format!(
+                        "in function `{in_function}`: struct literal for `{name}` initializes field `{}` more than once",
+                        field_init.name
+                    )));
+                }
+                if field_init.value.ty() != field_def.ty {
+                    return Err(HirError::Semantic(format!(
+                        "in function `{in_function}`: struct `{name}` field `{}` has type {:?}, expected {:?}",
+                        field_init.name,
+                        field_init.value.ty(),
+                        field_def.ty
+                    )));
+                }
+            }
+            if seen.len() != def.fields.len() {
+                let missing: Vec<&str> = def
+                    .fields
+                    .iter()
+                    .map(|f| f.name.as_str())
+                    .filter(|n| !seen.contains(n))
+                    .collect();
+                return Err(HirError::Semantic(format!(
+                    "in function `{in_function}`: struct literal for `{name}` is missing field(s): {}",
+                    missing.join(", ")
+                )));
+            }
+            Ok(())
+        }
+        Expr::FieldAccess { base, field, ty } => {
+            validate_expr(base, scope, local_sigs, import_sigs, struct_sigs, in_function, false)?;
+
+            let Ty::Struct(struct_name) = base.ty() else {
+                return Err(HirError::Semantic(format!(
+                    "in function `{in_function}`: cannot access field `{field}` on non-struct type {:?}",
+                    base.ty()
+                )));
+            };
+            let def = struct_sigs.get(struct_name.as_str()).ok_or_else(|| {
+                HirError::Semantic(format!(
+                    "in function `{in_function}`: field access base has unresolved struct type `{struct_name}`"
+                ))
+            })?;
+            let field_def = def.fields.iter().find(|f| f.name == *field).ok_or_else(|| {
+                HirError::Semantic(format!(
+                    "in function `{in_function}`: struct `{struct_name}` has no field `{field}` (unknown field access)"
+                ))
+            })?;
+            if *ty != field_def.ty {
+                return Err(HirError::Semantic(format!(
+                    "in function `{in_function}`: field access `.{field}` declared as {ty:?}, expected {:?}",
+                    field_def.ty
+                )));
+            }
+            Ok(())
+        }
     }
 }
+
