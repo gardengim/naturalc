@@ -99,7 +99,7 @@ lowering) → structs (two slices; array-typed fields become legal because
 arrays land first).
 
 - [x] Task 15: Diagnostics with source spans — `line: Option<u32>`
-- [ ] Task 16: String operations — `BinOp::Concat` + `to_str`, print-only
+- [x] Task 16: String operations — `BinOp::Concat` + `to_str`, print-only
 
 ### Checkpoint F: Spans + string ops
 - [ ] `cargo test` offline-green, clippy clean; every existing envelope/cache
@@ -602,21 +602,22 @@ that match are updated together. That's the forcing function working as
 designed; update both in this task.
 
 **Acceptance criteria:**
-- [ ] `Concat` type-checks `(str, str) -> str`; other operand types rejected
+- [x] `Concat` type-checks `(str, str) -> str`; other operand types rejected
       with the existing mismatch error shape; `to_str` arity/argument-type
       checked like `print` is today
-- [ ] `Concat`/`to_str` outside a `print` argument (in `let`, `assign`,
+- [x] `Concat`/`to_str` outside a `print` argument (in `let`, `assign`,
       `return`, non-print call arg) → semantic error at validation naming
       the restriction — covered per position by malformed fixtures
-- [ ] `print("Sum: " concat to_str(x) concat "\n")`-shaped fixture compiles,
+- [x] `print("Sum: " concat to_str(x) concat "\n")`-shaped fixture compiles,
       links, runs, prints exactly `Sum: <value>\n` (offline e2e); a
-      `to_str(bool)` fixture prints `true`/`false`
-- [ ] No `malloc` anywhere in emitted IR (assert on the `.ll` text)
-- [ ] `SYSTEM_PROMPT`: new operator + intrinsic documented, print-only
+      `to_str(bool)` fixture prints `true`/`false` -- combined into one
+      `string_ops.json` fixture, live-verified stdout `Sum: 15\ntrue\nfalse\n`
+- [x] No `malloc` anywhere in emitted IR (assert on the `.ll` text)
+- [x] `SYSTEM_PROMPT`: new operator + intrinsic documented, print-only
       restriction stated, few-shot example added; prompt sync tests updated
 
 **Verification:**
-- [ ] `cargo test` offline-green (unit + e2e); clippy clean
+- [x] `cargo test` offline-green (unit + e2e); clippy clean
 
 **Dependencies:** None (independent of Task 15)
 **Files likely touched:** `src/hir.rs`, `src/lower.rs`, `src/frontend/prompt.rs`, `tests/fixtures/*`, `tests/e2e_backend.rs`

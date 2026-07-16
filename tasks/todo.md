@@ -34,8 +34,8 @@ Details, acceptance criteria, and verification per task: `tasks/plan.md`.
 
 ## Phase 6: Post-MVP language features (SPEC "Post-MVP Language Features")
 - [x] Task 15: Diagnostics with source spans — `line: Option<u32>` (S)
-- [ ] Task 16: String operations — `BinOp::Concat` + `to_str`, print-only (M)
-- [ ] **Checkpoint F:** spans + string ops offline-green; live `Sum: 15`-style check (user-run)
+- [x] Task 16: String operations — `BinOp::Concat` + `to_str`, print-only (M)
+- [~] **Checkpoint F:** spans + string ops offline-green — done, and live-verified offline via `string_ops.json`'s e2e test (real compile+link+run, stdout `Sum: 15\ntrue\nfalse\n`). A true *live-LLM* check (the model itself producing this pattern from plain English, not a hand-written fixture) is still pending user, same protocol as Checkpoint C
 - [ ] Task 17: Arrays — HIR schema + validation (M)
 - [ ] Task 18: Arrays — lowering + runtime bounds trap (M)
 - [ ] **Checkpoint G:** array fixture e2e green; runtime OOB index traps with nonzero exit
