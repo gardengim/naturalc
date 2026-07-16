@@ -27,12 +27,16 @@ pub struct GeminiFrontend {
 
 impl GeminiFrontend {
     /// Construct a client using `explicit_key` if given (from `--api-key`),
-    /// otherwise `GEMINI_API_KEY` from the environment; the optional
-    /// `GEMINI_MODEL` override also comes from the environment.
-    pub fn from_env(explicit_key: Option<String>) -> Result<Self, FrontendError> {
+    /// otherwise `GEMINI_API_KEY` from the environment; `explicit_model`
+    /// (from `--model`) takes precedence over `GEMINI_MODEL` from the
+    /// environment.
+    pub fn from_env(
+        explicit_key: Option<String>,
+        explicit_model: Option<String>,
+    ) -> Result<Self, FrontendError> {
         Self::from_config(
             explicit_key.or_else(|| std::env::var("GEMINI_API_KEY").ok()),
-            std::env::var("GEMINI_MODEL").ok(),
+            explicit_model.or_else(|| std::env::var("GEMINI_MODEL").ok()),
         )
     }
 

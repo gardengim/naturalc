@@ -46,6 +46,13 @@ pub struct Args {
     #[arg(long = "api-key")]
     pub api_key: Option<String>,
 
+    /// Model name to use with the selected provider. Overrides the
+    /// provider's usual model environment variable (e.g. CLAUDE_MODEL,
+    /// GEMINI_MODEL, OPENAI_MODEL), which in turn overrides that provider's
+    /// hardcoded default.
+    #[arg(long = "model")]
+    pub model: Option<String>,
+
     /// Bypass HIR caching for this invocation: always call the live
     /// frontend, and never read or write `.naturalc/cache/`.
     #[arg(long = "no-cache")]
@@ -68,6 +75,7 @@ impl std::fmt::Debug for Args {
             .field("opt_level", &self.opt_level)
             .field("provider", &self.provider)
             .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
+            .field("model", &self.model)
             .field("no_cache", &self.no_cache)
             .field("verbose", &self.verbose)
             .finish()
@@ -103,6 +111,7 @@ mod tests {
         assert_eq!(args.opt_level, 0);
         assert_eq!(args.provider, None);
         assert_eq!(args.api_key, None);
+        assert_eq!(args.model, None);
         assert!(!args.no_cache);
         assert!(!args.verbose);
     }
@@ -111,6 +120,12 @@ mod tests {
     fn api_key_flag_is_parsed() {
         let args = parse(&["input.txt", "--api-key=sk-test-123"]);
         assert_eq!(args.api_key, Some("sk-test-123".to_string()));
+    }
+
+    #[test]
+    fn model_flag_is_parsed() {
+        let args = parse(&["input.txt", "--model=gemini-2.5-flash"]);
+        assert_eq!(args.model, Some("gemini-2.5-flash".to_string()));
     }
 
     #[test]

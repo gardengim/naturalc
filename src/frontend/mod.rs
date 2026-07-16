@@ -108,17 +108,20 @@ fn select_provider_from(
 
 /// Construct the concrete [`Frontend`] for `provider`. `api_key` (from
 /// `--api-key`) takes precedence if given; otherwise falls back to that
-/// provider's usual environment variable (e.g. `ANTHROPIC_API_KEY`). Any
-/// other provider-specific overrides (base URL, model) always come from the
-/// environment.
+/// provider's usual environment variable (e.g. `ANTHROPIC_API_KEY`). `model`
+/// (from `--model`) takes precedence if given; otherwise falls back to that
+/// provider's usual model environment variable (e.g. `CLAUDE_MODEL`), then
+/// its hardcoded default. Any other provider-specific overrides (base URL)
+/// always come from the environment.
 pub fn build_frontend(
     provider: Provider,
     api_key: Option<String>,
+    model: Option<String>,
 ) -> Result<Box<dyn Frontend>, FrontendError> {
     match provider {
-        Provider::Claude => Ok(Box::new(ClaudeFrontend::from_env(api_key)?)),
-        Provider::OpenAI => Ok(Box::new(OpenAIFrontend::from_env(api_key)?)),
-        Provider::Gemini => Ok(Box::new(GeminiFrontend::from_env(api_key)?)),
+        Provider::Claude => Ok(Box::new(ClaudeFrontend::from_env(api_key, model)?)),
+        Provider::OpenAI => Ok(Box::new(OpenAIFrontend::from_env(api_key, model)?)),
+        Provider::Gemini => Ok(Box::new(GeminiFrontend::from_env(api_key, model)?)),
     }
 }
 
@@ -312,7 +315,7 @@ mod tests {
         // the failure path is reachable and well-formed, not the specific
         // key state of this process (which the test doesn't control).
         for provider in [Provider::Claude, Provider::OpenAI, Provider::Gemini] {
-            match build_frontend(provider, None) {
+            match build_frontend(provider, None, None) {
                 Ok(_) => {} // a key happens to be set in this environment
                 Err(e) => assert!(!e.to_string().is_empty()),
             }
@@ -324,7 +327,7 @@ mod tests {
         // Regardless of this process's real env, an explicit key should
         // always be enough to construct successfully.
         for provider in [Provider::Claude, Provider::OpenAI, Provider::Gemini] {
-            let frontend = build_frontend(provider, Some("explicit-test-key".to_string()));
+            let frontend = build_frontend(provider, Some("explicit-test-key".to_string()), None);
             assert!(frontend.is_ok(), "explicit key should be sufficient for {provider:?}");
         }
     }

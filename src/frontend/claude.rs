@@ -16,7 +16,9 @@ use super::{Frontend, FrontendError, FrontendOutput, TokenUsage, SYSTEM_PROMPT};
 
 const API_URL: &str = "https://api.anthropic.com/v1/messages";
 const ANTHROPIC_VERSION: &str = "2023-06-01";
-const MODEL: &str = "claude-opus-4-8";
+/// Configurable via `CLAUDE_MODEL` -- Claude's model lineup moves faster
+/// than this file does.
+const DEFAULT_MODEL: &str = "claude-opus-4-8";
 const MAX_TOKENS: u32 = 16000;
 
 #[derive(Debug)]
@@ -24,16 +26,25 @@ pub struct ClaudeFrontend {
     client: Client,
     api_key: String,
     base_url: String,
+    model: String,
 }
 
 impl ClaudeFrontend {
     /// Construct a client using `explicit_key` if given (from `--api-key`),
-    /// otherwise `ANTHROPIC_API_KEY` from the environment.
-    pub fn from_env(explicit_key: Option<String>) -> Result<Self, FrontendError> {
-        Self::from_api_key(explicit_key.or_else(|| std::env::var("ANTHROPIC_API_KEY").ok()))
+    /// otherwise `ANTHROPIC_API_KEY` from the environment; the optional
+    /// `explicit_model` (from `--model`) takes precedence over `CLAUDE_MODEL`
+    /// from the environment.
+    pub fn from_env(
+        explicit_key: Option<String>,
+        explicit_model: Option<String>,
+    ) -> Result<Self, FrontendError> {
+        Self::from_config(
+            explicit_key.or_else(|| std::env::var("ANTHROPIC_API_KEY").ok()),
+            explicit_model.or_else(|| std::env::var("CLAUDE_MODEL").ok()),
+        )
     }
 
-    fn from_api_key(api_key: Option<String>) -> Result<Self, FrontendError> {
+    fn from_config(api_key: Option<String>, model: Option<String>) -> Result<Self, FrontendError> {
         let api_key = api_key.ok_or_else(|| {
             FrontendError::Failed(
                 "ANTHROPIC_API_KEY is not set. Get an API key from \
@@ -46,6 +57,7 @@ impl ClaudeFrontend {
             client: Client::new(),
             api_key,
             base_url: API_URL.to_string(),
+            model: model.unwrap_or_else(|| DEFAULT_MODEL.to_string()),
         })
     }
 
@@ -56,6 +68,7 @@ impl ClaudeFrontend {
             client: Client::new(),
             api_key: api_key.into(),
             base_url: base_url.into(),
+            model: DEFAULT_MODEL.to_string(),
         }
     }
 }
@@ -115,7 +128,7 @@ struct ApiError {
 impl Frontend for ClaudeFrontend {
     fn compile_to_hir(&self, source: &str, file: &str) -> Result<FrontendOutput, FrontendError> {
         let request = MessagesRequest {
-            model: MODEL,
+            model: &self.model,
             max_tokens: MAX_TOKENS,
             system: SYSTEM_PROMPT,
             thinking: ThinkingConfig { kind: "adaptive" },
@@ -207,15 +220,26 @@ mod tests {
 
     #[test]
     fn missing_api_key_fails_fast_with_a_helpful_message() {
-        let err = ClaudeFrontend::from_api_key(None).expect_err("no key should be an error");
+        let err = ClaudeFrontend::from_config(None, None).expect_err("no key should be an error");
         assert!(matches!(err, FrontendError::Failed(_)));
         assert!(err.to_string().contains("ANTHROPIC_API_KEY"));
     }
 
     #[test]
-    fn present_api_key_constructs_successfully() {
-        ClaudeFrontend::from_api_key(Some("sk-ant-test".to_string()))
+    fn present_api_key_constructs_with_defaults() {
+        let frontend = ClaudeFrontend::from_config(Some("sk-ant-test".to_string()), None)
             .expect("a present key should construct a client");
+        assert_eq!(frontend.model, DEFAULT_MODEL);
+    }
+
+    #[test]
+    fn model_override_is_honored() {
+        let frontend = ClaudeFrontend::from_config(
+            Some("sk-ant-test".to_string()),
+            Some("claude-haiku-4-5".to_string()),
+        )
+        .expect("should construct");
+        assert_eq!(frontend.model, "claude-haiku-4-5");
     }
 
     #[test]
@@ -227,7 +251,7 @@ mod tests {
     #[test]
     fn request_serializes_with_expected_shape() {
         let request = MessagesRequest {
-            model: MODEL,
+            model: DEFAULT_MODEL,
             max_tokens: MAX_TOKENS,
             system: "system prompt",
             thinking: ThinkingConfig { kind: "adaptive" },

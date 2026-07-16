@@ -25,7 +25,8 @@ fn main() {
     }
 
     let provider = exit_on_error(frontend::select_provider(args.provider));
-    let built_frontend = exit_on_error(frontend::build_frontend(provider, args.api_key.clone()));
+    let built_frontend =
+        exit_on_error(frontend::build_frontend(provider, args.api_key.clone(), args.model.clone()));
 
     if should_use_cache(&args) {
         let cached = CachingFrontend::new(built_frontend, CACHE_DIR);
@@ -215,6 +216,7 @@ mod tests {
             opt_level: 0,
             provider: None,
             api_key: None,
+            model: None,
             no_cache,
             verbose: false,
         }
