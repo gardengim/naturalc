@@ -87,6 +87,10 @@ impl<F: Frontend> Frontend for CachingFrontend<F> {
         let _ = write_entry(&path, &output);
         Ok(output)
     }
+
+    fn cache_outcome(&self, file: &str) -> Option<CacheOutcome> {
+        self.outcome_for(file)
+    }
 }
 
 fn cache_key(source: &str, prompt: &str) -> u64 {
@@ -256,6 +260,22 @@ mod tests {
         assert_eq!(cached.outcome_for("main.txt"), Some(CacheOutcome::Hit));
 
         assert_eq!(calls.get(), 1, "the inner frontend should only be called once");
+    }
+
+    #[test]
+    fn cache_outcome_is_reachable_through_a_dyn_frontend_reference() {
+        // This is the exact path main.rs's -v reporting uses: it only ever
+        // holds a &dyn Frontend, never the concrete CachingFrontend type.
+        let dir = ScratchCacheDir::new("dyn-dispatch");
+        let calls = Rc::new(Cell::new(0));
+        let cached = CachingFrontend::new(CountingFrontend::succeeding(calls, hello_world_module()), &dir.0);
+        let as_dyn: &dyn Frontend = &cached;
+
+        as_dyn.compile_to_hir("some source", "main.txt").expect("first call should succeed");
+        assert_eq!(as_dyn.cache_outcome("main.txt"), Some(CacheOutcome::Miss));
+
+        as_dyn.compile_to_hir("some source", "main.txt").expect("second call should succeed");
+        assert_eq!(as_dyn.cache_outcome("main.txt"), Some(CacheOutcome::Hit));
     }
 
     #[test]

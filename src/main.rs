@@ -3,8 +3,12 @@ use std::time::Instant;
 
 use clap::Parser;
 use naturalc::cli::{Args, EmitKind};
-use naturalc::frontend::{self, Frontend, FrontendError, FrontendOutput, TokenUsage};
+use naturalc::frontend::{self, CacheOutcome, CachingFrontend, Frontend, FrontendError, FrontendOutput, TokenUsage};
 use naturalc::{hir, link, pipeline};
+
+/// Where `CachingFrontend` reads/writes cache entries, relative to the
+/// current working directory. Project-local and gitignored, like `target/`.
+const CACHE_DIR: &str = ".naturalc/cache";
 
 fn main() {
     let args = Args::parse();
@@ -14,6 +18,8 @@ fn main() {
     }
 
     if args.inputs.iter().all(|p| is_hir_json(p)) {
+        // The dev-path never calls an LLM, so there's nothing to cache --
+        // and never wrapping it means it never creates `.naturalc/`.
         run_backend(&args, &HirJsonFrontend);
         return;
     }
@@ -32,7 +38,21 @@ fn main() {
             std::process::exit(1);
         }
     };
-    run_backend(&args, built_frontend.as_ref());
+
+    if should_use_cache(&args) {
+        let cached = CachingFrontend::new(built_frontend, CACHE_DIR);
+        run_backend(&args, &cached);
+    } else {
+        run_backend(&args, built_frontend.as_ref());
+    }
+}
+
+/// Whether HIR caching should wrap the live frontend for this run. A pure
+/// policy check, extracted for testability -- mirrors
+/// `frontend::select_provider_from`'s pattern of separating a decision from
+/// the side effects (constructing `CachingFrontend`, touching disk) around it.
+fn should_use_cache(args: &Args) -> bool {
+    !args.no_cache
 }
 
 fn is_hir_json(path: &Path) -> bool {
@@ -67,6 +87,23 @@ fn report_token_usage(usage: Option<TokenUsage>) {
     match usage {
         Some(u) => eprintln!("naturalc: token usage: {} input, {} output", u.input_tokens, u.output_tokens),
         None => eprintln!("naturalc: token usage: n/a (no live LLM call)"),
+    }
+}
+
+/// Prints `cache hit (<file>)` / `cache miss (<file>)` for each input, per
+/// `frontend.cache_outcome`. Frontends with no caching concept (the JSON
+/// dev-path, or any live frontend run with `--no-cache`) return `None` for
+/// every file, so nothing is printed -- this is silent unless caching is
+/// actually in play.
+fn report_cache_outcomes(frontend: &dyn Frontend, sources: &[(String, String)]) {
+    for (file, _) in sources {
+        if let Some(outcome) = frontend.cache_outcome(file) {
+            let label = match outcome {
+                CacheOutcome::Hit => "cache hit",
+                CacheOutcome::Miss => "cache miss",
+            };
+            eprintln!("naturalc: {label} ({file})");
+        }
     }
 }
 
@@ -108,6 +145,7 @@ fn run_backend(args: &Args, frontend: &dyn Frontend) {
 
     if args.verbose {
         eprintln!("naturalc: frontend + lowering: {:?}", frontend_start.elapsed());
+        report_cache_outcomes(frontend, &sources);
         report_token_usage(usage);
     }
 
@@ -169,11 +207,41 @@ fn run_emit_hir(args: &Args, frontend: &dyn Frontend, sources: &[(String, String
 
     if args.verbose {
         eprintln!("naturalc: frontend: {:?}", frontend_start.elapsed());
+        report_cache_outcomes(frontend, sources);
         report_token_usage(usage);
     }
 
     for (_file, module) in &modules {
         let json = serde_json::to_string_pretty(module).expect("HIR always serializes to JSON");
         println!("{json}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args_with_no_cache(no_cache: bool) -> Args {
+        Args {
+            inputs: vec![PathBuf::from("main.txt")],
+            output: PathBuf::from("a.out"),
+            compile_only: false,
+            emit: None,
+            opt_level: 0,
+            provider: None,
+            api_key: None,
+            no_cache,
+            verbose: false,
+        }
+    }
+
+    #[test]
+    fn should_use_cache_is_true_by_default() {
+        assert!(should_use_cache(&args_with_no_cache(false)));
+    }
+
+    #[test]
+    fn should_use_cache_is_false_when_no_cache_is_set() {
+        assert!(!should_use_cache(&args_with_no_cache(true)));
     }
 }

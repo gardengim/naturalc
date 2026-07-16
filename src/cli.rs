@@ -46,6 +46,11 @@ pub struct Args {
     #[arg(long = "api-key")]
     pub api_key: Option<String>,
 
+    /// Bypass HIR caching for this invocation: always call the live
+    /// frontend, and never read or write `.naturalc/cache/`.
+    #[arg(long = "no-cache")]
+    pub no_cache: bool,
+
     /// Print pipeline stage timings and token usage
     #[arg(short = 'v', long = "verbose")]
     pub verbose: bool,
@@ -63,6 +68,7 @@ impl std::fmt::Debug for Args {
             .field("opt_level", &self.opt_level)
             .field("provider", &self.provider)
             .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
+            .field("no_cache", &self.no_cache)
             .field("verbose", &self.verbose)
             .finish()
     }
@@ -97,6 +103,7 @@ mod tests {
         assert_eq!(args.opt_level, 0);
         assert_eq!(args.provider, None);
         assert_eq!(args.api_key, None);
+        assert!(!args.no_cache);
         assert!(!args.verbose);
     }
 
@@ -104,6 +111,12 @@ mod tests {
     fn api_key_flag_is_parsed() {
         let args = parse(&["input.txt", "--api-key=sk-test-123"]);
         assert_eq!(args.api_key, Some("sk-test-123".to_string()));
+    }
+
+    #[test]
+    fn no_cache_flag_is_recognized() {
+        let args = parse(&["input.txt", "--no-cache"]);
+        assert!(args.no_cache);
     }
 
     #[test]

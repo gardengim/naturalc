@@ -155,6 +155,30 @@ pub enum FrontendError {
 /// Translates program-shaped source text into HIR.
 pub trait Frontend {
     fn compile_to_hir(&self, source: &str, file: &str) -> Result<FrontendOutput, FrontendError>;
+
+    /// Whether the most recent `compile_to_hir` call for `file` was served
+    /// from a cache. `None` for frontends with no caching concept (every
+    /// frontend except [`CachingFrontend`], which overrides this) -- lets
+    /// `main.rs`'s `-v` reporting query any `&dyn Frontend` uniformly
+    /// without knowing whether caching is in play.
+    fn cache_outcome(&self, _file: &str) -> Option<CacheOutcome> {
+        None
+    }
+}
+
+/// Forwards both [`Frontend`] methods to the boxed value's own
+/// implementation -- without this, a `Box<dyn Frontend>` wrapped in
+/// [`CachingFrontend`] would silently use this trait's *default*
+/// `cache_outcome` (always `None`) instead of dispatching to whatever the
+/// boxed frontend actually implements.
+impl Frontend for Box<dyn Frontend> {
+    fn compile_to_hir(&self, source: &str, file: &str) -> Result<FrontendOutput, FrontendError> {
+        self.as_ref().compile_to_hir(source, file)
+    }
+
+    fn cache_outcome(&self, file: &str) -> Option<CacheOutcome> {
+        self.as_ref().cache_outcome(file)
+    }
 }
 
 /// A test-only frontend that returns a pre-programmed sequence of results:

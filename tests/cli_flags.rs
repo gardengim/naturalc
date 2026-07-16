@@ -103,6 +103,30 @@ fn emit_llvm_output_is_accepted_by_clang_standalone() {
 }
 
 #[test]
+fn the_dev_path_never_creates_a_naturalc_cache_directory() {
+    if !clang_available() {
+        eprintln!("skipping: clang not found on PATH");
+        return;
+    }
+    let scratch = ScratchDir::new("no-cache-dir");
+    let input = fixture_path("hello_world.json");
+
+    let run = naturalc(&[input.to_str().unwrap(), "-o", "out", "-v"], &scratch.0);
+    assert!(run.status.success(), "compile should succeed: {:?}", run.stderr);
+
+    assert!(
+        !scratch.0.join(".naturalc").exists(),
+        "the JSON dev-path never calls an LLM, so it must never create .naturalc/"
+    );
+
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(
+        !stderr.contains("cache hit") && !stderr.contains("cache miss"),
+        "no cache reporting should appear for a frontend with no caching concept: {stderr}"
+    );
+}
+
+#[test]
 fn emit_hir_prints_valid_pretty_printed_hir_json_to_stdout() {
     let scratch = ScratchDir::new("emit-hir");
     let input = fixture_path("hello_world.json");
