@@ -92,6 +92,9 @@ naturalc <INPUT>... [-o <OUTPUT>]        # compile and link to executable
   -O0|-O1|-O2|-O3        optimization level (default -O0)
   --provider <name>      claude|openai|gemini (default: auto-detect from API key env vars)
   --api-key <key>        override the provider's usual env var (prefer the env var when possible)
+  --model <name>         override the provider's default model (see "Model Selection", post-MVP)
+  --list-models          print known model(s) per provider and exit; no key or <INPUT> needed
+  --effort <level>       low|medium|high reasoning effort, threaded to the provider's request
   --no-cache             bypass HIR caching for this invocation (always call the live frontend)
   -v, --verbose          show pipeline stages, token usage
 ```
@@ -416,6 +419,114 @@ generics and closures remain out of scope).
 first (array-typed fields). **Files likely touched:** `src/hir.rs`,
 `src/lower.rs`, `src/frontend/prompt.rs`.
 
+## Model Selection & Reasoning Effort (Post-MVP)
+
+**Objective:** three gaps surfaced by a live overload error from Gemini's
+default model: (1) Claude has no way to override its model at all, unlike
+Gemini/OpenAI's `GEMINI_MODEL`/`OPENAI_MODEL` env vars; (2) there is no way to
+see, without reading source, what model a provider will actually call; (3)
+none of the three providers' requests carry a reasoning-effort/thinking
+parameter the user can control — Claude's is hardcoded to `"adaptive"`,
+OpenAI and Gemini send nothing. Confirmed 2026-07-16: scope is a `--model`
+override (with Claude gaining parity), a `--list-models` flag whose
+implementation is intentionally static for now but shaped so a later live
+API-backed version is a body-only swap, and a `--effort` flag threaded into
+all three providers' requests.
+
+### 1. `--model` override + Claude parity
+
+- **CLI:** new `--model <NAME>` flag on `Args` (`cli.rs`), analogous to
+  `--api-key`. Precedence, matching `--api-key`'s existing precedence over
+  its env var: `--model` flag > provider's env var (`CLAUDE_MODEL` /
+  `GEMINI_MODEL` / `OPENAI_MODEL`) > provider's hardcoded default.
+- **Claude parity:** add `CLAUDE_MODEL` env var support and rename the
+  hardcoded `MODEL` const in `claude.rs` to `DEFAULT_MODEL`, matching the
+  shape `gemini.rs`/`openai.rs` already have. `ClaudeFrontend::from_api_key`
+  becomes `from_config(api_key, model)`, mirroring the other two.
+- **Plumbing:** `build_frontend` (`frontend/mod.rs`) gains a `model:
+  Option<String>` parameter threaded to all three `from_env` constructors;
+  `main.rs` passes `args.model` through.
+- **Out of scope:** validating that a given model name is real/callable —
+  an invalid name surfaces as whatever error the provider's API returns for
+  it (same posture as today's behavior for a bad API key).
+
+### 2. `--list-models` (static now, scaffolded for a live version later)
+
+- **CLI:** new `--list-models` flag. When passed, prints known models and
+  exits 0 — **does not compile anything and does not require `<INPUT>`**.
+  `Args::inputs` becomes `required_unless_present = "list_models"` in
+  `cli.rs` (currently unconditionally `required = true`); `main.rs` checks
+  `args.list_models` before touching `args.inputs`.
+- **No API key required.** Listing must work with zero configuration —
+  it's the tool a user reaches for *before* they've decided which
+  provider/key to use.
+- **Scope with `--provider`:** if `--provider` is also given, list only that
+  provider's model(s); otherwise list all three.
+- **Static implementation, live-shaped signature:** a new `ModelInfo { name:
+  &'static str, description: &'static str }` and a per-provider function
+  returning `Result<Vec<ModelInfo>, FrontendError>` (fallible signature even
+  though the static body is always `Ok`) — today's body just returns a
+  one-entry `Vec` built from that provider's `DEFAULT_MODEL`. The `Result`
+  and the fact that it's a method callable without constructing a
+  `Frontend` (no API key needed) are the two things that let a future live
+  version (an actual call to each provider's models-list endpoint) replace
+  the function body without changing any call site. That live version is
+  explicitly **not** built now — a real implementation needs per-provider
+  auth-for-listing and response-schema work this pass doesn't do.
+- **Output:** one line per model, `<provider>: <name> — <description>`,
+  sorted by provider in the same fixed order used elsewhere
+  (`PROVIDER_ENV_VARS`'s order: claude, openai, gemini).
+
+### 3. `--effort` (reasoning/thinking effort level)
+
+- **CLI:** new `--effort <LEVEL>` flag, `value_enum` with levels `low`,
+  `medium`, `high` (default: whatever preserves today's observed behavior —
+  see open question below on Claude's default).
+- **Per-provider mapping is an open question, not decided here** (see
+  "Open Questions" below) — the exact wire parameter names/values for
+  Claude's `thinking` field, OpenAI's `reasoning_effort`, and Gemini's
+  thinking-budget config must be confirmed against each provider's current
+  API docs at implementation time (use `source-driven-development`/the
+  `claude-api` reference, not assumption) before wiring the request
+  structs. This section only commits to: one CLI flag, one enum, threaded
+  into all three request builders, each provider mapping it to its own
+  parameter independently.
+- **Unsupported case:** if a provider has no effort-equivalent knob at
+  request time, `--effort` is accepted but silently has no effect for that
+  provider — never a hard error, since the flag is providers-generic and
+  the user may not know which provider they're about to hit when they
+  pass it (e.g. auto-detected provider).
+
+**Acceptance criteria:**
+- [ ] `--model` overrides the default for all three providers; `CLAUDE_MODEL`
+      env var works the same way `GEMINI_MODEL`/`OPENAI_MODEL` already do
+- [ ] `--model` flag takes precedence over the env var, matching `--api-key`
+- [ ] `--list-models` runs with no API key set and no `<INPUT>` given, exits 0
+- [ ] `--list-models --provider gemini` prints only Gemini's model(s)
+- [ ] `--list-models` with no `--provider` prints all three, in
+      claude/openai/gemini order
+- [ ] Every provider's `known_models`-style function returns
+      `Result<Vec<ModelInfo>, FrontendError>` even though today's body is
+      infallible — verified by the type signature, not a runtime check
+- [ ] `--effort` is parsed and threaded into all three providers' request
+      construction (exact per-provider wire mapping deferred — see Open
+      Questions)
+- [ ] `cargo test` passes offline; none of the three sub-features requires a
+      live API key to test
+
+**Boundaries specific to this feature:**
+- **Always:** keep `--list-models` zero-config (no key, no network, no
+  `<INPUT>`); keep `CLAUDE_MODEL`/`GEMINI_MODEL`/`OPENAI_MODEL` precedence
+  identical in shape across all three providers.
+- **Ask first:** the exact per-provider effort-level wire mapping (Open
+  Question below) before implementing the request-struct changes; whether
+  a live `--list-models` (network call) is worth building later.
+- **Never:** make `--list-models` require an API key; make an unrecognized
+  `--effort` value on a provider that doesn't support it a hard error.
+
+**Dependencies:** none. **Files likely touched:** `src/cli.rs`,
+`src/main.rs`, `src/frontend/mod.rs`, `src/frontend/{claude,openai,gemini}.rs`.
+
 ## Project Structure
 
 ```
@@ -516,3 +627,11 @@ all remain post-MVP — none are part of the MVP Success Criteria below.
 3. **HIR-in-context strategy:** how much of the HIR schema/spec goes into the
    LLM prompt (full schema each call vs. condensed grammar) — tune for token
    cost once the schema exists.
+4. **`--effort` per-provider wire mapping:** the exact parameter names/values
+   for Claude's `thinking` field (today hardcoded to `kind: "adaptive"`),
+   OpenAI's `reasoning_effort`, and Gemini's thinking-budget config, plus
+   what `--effort`'s default value should be (must not silently change
+   Claude's current observed behavior unless that's an explicit, confirmed
+   decision) — confirm against each provider's current API docs at
+   implementation time, not by assumption; see "Model Selection & Reasoning
+   Effort" above.

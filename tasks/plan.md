@@ -126,6 +126,27 @@ arrays land first).
 - [ ] Live check (user-run): one plain-English input exercising strings +
       arrays + structs together compiles and runs correctly
 
+### Phase 7: Model selection & reasoning effort (post-MVP; SPEC "Model Selection & Reasoning Effort" section, confirmed 2026-07-16)
+
+Independent of Phase 6 — touches only `cli.rs`/`main.rs`/`frontend/`, no HIR
+schema contact. Build order: Claude parity + `--model` first (smallest,
+unblocks the others reusing the same `from_config` shape), then
+`--list-models` (needs `DEFAULT_MODEL` consts to already be named
+consistently across all three), then `--effort` last (needs the per-provider
+wire-format open question resolved first — see SPEC Open Question 4).
+
+- [ ] Task 21: `--model` override + Claude parity (`CLAUDE_MODEL`, `DEFAULT_MODEL` rename)
+- [ ] Task 22: `--list-models` (static, live-shaped signature)
+- [ ] Task 23: `--effort` reasoning-effort flag, threaded per-provider
+
+### Checkpoint I: Model selection complete
+- [ ] All acceptance criteria in SPEC's "Model Selection & Reasoning Effort"
+      section checked off
+- [ ] `cargo test` offline-green; clippy clean; none of the three requires a
+      live API key to test
+- [ ] Live check (user-run): `--model` override actually changes which model
+      a live call hits (visible in the request or in provider-side logs)
+
 ## Task Details
 
 ---
@@ -762,6 +783,101 @@ if it constrains optimization). No heap allocation.
 
 **Dependencies:** Task 19 (and Task 18 for the array-field e2e criterion)
 **Files likely touched:** `src/lower.rs`, `tests/e2e_backend.rs`, `tests/fixtures/*`
+**Estimated scope:** M
+
+---
+
+## Task 21: `--model` override + Claude parity
+
+**Description:** Per SPEC §"Model Selection & Reasoning Effort" §1. Add
+`--model <NAME>` to `Args` (`cli.rs`). Rename `claude.rs`'s hardcoded `MODEL`
+const to `DEFAULT_MODEL` (matching `gemini.rs`/`openai.rs`'s existing
+naming) and give `ClaudeFrontend` a `CLAUDE_MODEL` env var + `from_config`
+constructor mirroring the other two's `(api_key, model)` shape. Thread a
+`model: Option<String>` parameter through `build_frontend`
+(`frontend/mod.rs`) into all three providers' `from_env` calls; `main.rs`
+passes `args.model` through. Precedence: `--model` flag > provider's env var
+> provider's `DEFAULT_MODEL`, matching `--api-key`'s existing precedence.
+
+**Acceptance criteria:**
+- [ ] `--model` overrides the default for all three providers
+- [ ] `CLAUDE_MODEL` env var works the same way `GEMINI_MODEL`/`OPENAI_MODEL`
+      already do (unit test mirroring `gemini.rs`'s
+      `model_override_is_honored`)
+- [ ] `--model` flag takes precedence over the provider's env var
+- [ ] An invalid model name is not validated locally — it surfaces as
+      whatever error the provider's live API returns (no new local check)
+
+**Verification:**
+- [ ] `cargo test` offline-green; clippy clean; no live API key needed
+
+**Dependencies:** none.
+**Files likely touched:** `src/cli.rs`, `src/main.rs`, `src/frontend/mod.rs`, `src/frontend/claude.rs`
+**Estimated scope:** S
+
+---
+
+## Task 22: `--list-models` (static, live-shaped signature)
+
+**Description:** Per SPEC §"Model Selection & Reasoning Effort" §2. New
+`ModelInfo { name: &'static str, description: &'static str }` plus a
+per-provider function returning `Result<Vec<ModelInfo>, FrontendError>` —
+infallible body today (wraps that provider's `DEFAULT_MODEL` in a one-entry
+`Vec`), but the fallible signature and the fact it's callable without an API
+key are what let a later live (network-backed) version replace the body
+without touching call sites. New `--list-models` flag on `Args`;
+`Args::inputs` becomes `required_unless_present = "list_models"` (currently
+unconditionally `required = true`). `main.rs` checks `args.list_models`
+before touching `args.inputs`, prints one line per model (`<provider>:
+<name> — <description>`, claude/openai/gemini order, filtered to
+`--provider` if given), and exits 0 without compiling anything.
+
+**Acceptance criteria:**
+- [ ] `--list-models` runs with no API key set and no `<INPUT>` given, exits 0
+- [ ] `--list-models --provider gemini` prints only Gemini's model(s)
+- [ ] `--list-models` with no `--provider` prints all three, in
+      claude/openai/gemini order
+- [ ] Every provider's listing function returns `Result<Vec<ModelInfo>,
+      FrontendError>` (checked by the function signature)
+- [ ] Omitting `<INPUT>` without `--list-models` still errors exactly as
+      today (regression test on `cli.rs`'s existing
+      `missing_input_file_is_rejected`)
+
+**Verification:**
+- [ ] `cargo test` offline-green; clippy clean
+
+**Dependencies:** Task 21 (relies on `DEFAULT_MODEL` naming being
+consistent across all three providers).
+**Files likely touched:** `src/cli.rs`, `src/main.rs`, `src/frontend/mod.rs`
+**Estimated scope:** S
+
+---
+
+## Task 23: `--effort` reasoning-effort flag
+
+**Description:** Per SPEC §"Model Selection & Reasoning Effort" §3 —
+**blocked on SPEC Open Question 4** (exact per-provider wire mapping for
+Claude's `thinking` field, OpenAI's `reasoning_effort`, Gemini's
+thinking-budget config, and what default preserves today's Claude
+`"adaptive"` behavior) being resolved first, via
+`source-driven-development`/current provider API docs, not assumption. Once
+resolved: new `--effort <low|medium|high>` `value_enum` on `Args`, threaded
+into all three request builders; a provider with no effort-equivalent knob
+silently ignores it rather than erroring.
+
+**Acceptance criteria:**
+- [ ] `--effort` is parsed and threaded into all three providers' request
+      construction
+- [ ] Claude's existing `"adaptive"` behavior is preserved unless the
+      resolved open question explicitly changes it
+- [ ] A provider without an effort-equivalent knob accepts `--effort`
+      without error and without sending a meaningless parameter
+
+**Verification:**
+- [ ] `cargo test` offline-green; clippy clean; no live API key needed
+
+**Dependencies:** SPEC Open Question 4 resolved.
+**Files likely touched:** `src/cli.rs`, `src/frontend/{claude,openai,gemini}.rs`
 **Estimated scope:** M
 
 ---
