@@ -33,7 +33,7 @@ Details, acceptance criteria, and verification per task: `tasks/plan.md`.
 - [~] **Checkpoint E:** SPEC "HIR Caching" acceptance criteria all met; tests/clippy offline-green — done. Live same-input-twice check (user-run) showing `cache hit` + no API call on the second run — **pending user, same protocol as Checkpoint C**
 
 ## Phase 6: Post-MVP language features (SPEC "Post-MVP Language Features")
-- [ ] Task 15: Diagnostics with source spans — `line: Option<u32>` (S)
+- [x] Task 15: Diagnostics with source spans — `line: Option<u32>` (S)
 - [ ] Task 16: String operations — `BinOp::Concat` + `to_str`, print-only (M)
 - [ ] **Checkpoint F:** spans + string ops offline-green; live `Sum: 15`-style check (user-run)
 - [ ] Task 17: Arrays — HIR schema + validation (M)

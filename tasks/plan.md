@@ -98,7 +98,7 @@ type-system contact) → string ops → arrays (two slices: schema, then
 lowering) → structs (two slices; array-typed fields become legal because
 arrays land first).
 
-- [ ] Task 15: Diagnostics with source spans — `line: Option<u32>`
+- [x] Task 15: Diagnostics with source spans — `line: Option<u32>`
 - [ ] Task 16: String operations — `BinOp::Concat` + `to_str`, print-only
 
 ### Checkpoint F: Spans + string ops
@@ -560,19 +560,19 @@ needed, since old entries just read back as `line: None`, which is exactly
 what they were written with).
 
 **Acceptance criteria:**
-- [ ] `Diagnostic::warning`/`::error` keep today's signatures (line-less);
+- [x] `Diagnostic::warning`/`::error` keep today's signatures (line-less);
       new `warning_with_line`/`error_with_line` (or equivalent) construct
       the rest — every existing call site compiles unchanged
-- [ ] `Display`: both formats exact (unit tests for each); envelope replies
+- [x] `Display`: both formats exact (unit tests for each); envelope replies
       with and without `"line"` both parse; all existing envelope tests pass
       unmodified
-- [ ] Cache round-trip preserves `line`; a pre-existing entry without one
+- [x] Cache round-trip preserves `line`; a pre-existing entry without one
       reads back as `None` (test writes an old-shape entry by hand)
-- [ ] `SYSTEM_PROMPT` mentions `"line"` with the omit-rather-than-guess
+- [x] `SYSTEM_PROMPT` mentions `"line"` with the omit-rather-than-guess
       instruction; at least one few-shot diagnostic example carries a line
 
 **Verification:**
-- [ ] `cargo test` offline-green; `cargo clippy -- -D warnings` clean
+- [x] `cargo test` offline-green; `cargo clippy -- -D warnings` clean
 
 **Dependencies:** None
 **Files likely touched:** `src/diag.rs`, `src/frontend/prompt.rs`, `src/frontend/cache.rs`
