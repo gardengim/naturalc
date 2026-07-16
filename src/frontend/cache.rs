@@ -120,11 +120,15 @@ struct CacheEntry {
 /// deliberately minimal serializable stand-in. `file` is not stored --
 /// diagnostics are re-attributed to whatever file is being compiled *now*
 /// when read back, since a cache entry can be reused under a different
-/// filename (same source content, different path).
+/// filename (same source content, different path). `line` is optional and
+/// `#[serde(default)]` so entries written before this field existed still
+/// read back fine -- as `line: None`, exactly what they were written with.
 #[derive(Serialize, Deserialize)]
 struct CachedDiagnostic {
     severity: String,
     message: String,
+    #[serde(default)]
+    line: Option<u32>,
 }
 
 /// Decode one cache entry into a [`FrontendOutput`] attributed to `file`.
@@ -138,9 +142,11 @@ fn decode_entry(text: &str, file: &str) -> Option<FrontendOutput> {
     let diagnostics = entry
         .diagnostics
         .into_iter()
-        .map(|d| match d.severity.as_str() {
-            "warning" => Some(Diagnostic::warning(file, d.message)),
-            "error" => Some(Diagnostic::error(file, d.message)),
+        .map(|d| match (d.severity.as_str(), d.line) {
+            ("warning", Some(line)) => Some(Diagnostic::warning_with_line(file, line, d.message)),
+            ("warning", None) => Some(Diagnostic::warning(file, d.message)),
+            ("error", Some(line)) => Some(Diagnostic::error_with_line(file, line, d.message)),
+            ("error", None) => Some(Diagnostic::error(file, d.message)),
             _ => None,
         })
         .collect::<Option<Vec<_>>>()?;
@@ -160,6 +166,7 @@ fn write_entry(path: &Path, output: &FrontendOutput) -> std::io::Result<()> {
         .map(|d| CachedDiagnostic {
             severity: if d.is_error() { "error" } else { "warning" }.to_string(),
             message: d.message.clone(),
+            line: d.line,
         })
         .collect();
     let text = serde_json::to_string(&CacheEntry { hir, diagnostics })
@@ -392,6 +399,50 @@ mod tests {
             second.diagnostics[0].file, "main.txt",
             "cached diagnostics should be re-attributed to the file being compiled now"
         );
+    }
+
+    #[test]
+    fn a_diagnostics_line_number_round_trips_through_the_cache() {
+        let dir = ScratchCacheDir::new("diagnostics-line-roundtrip");
+        let calls = Rc::new(Cell::new(0));
+        let inner = CountingFrontend::succeeding_with_diagnostics(
+            calls.clone(),
+            hello_world_module(),
+            vec![Diagnostic::warning_with_line("irrelevant.txt", 5, "assumed defaults")],
+        );
+        let cached = CachingFrontend::new(inner, &dir.0);
+
+        cached.compile_to_hir("some source", "main.txt").expect("first call should succeed");
+        let second = cached
+            .compile_to_hir("some source", "main.txt")
+            .expect("second call should hit the cache");
+
+        assert_eq!(second.diagnostics[0].line, Some(5));
+    }
+
+    #[test]
+    fn a_cache_entry_written_before_the_line_field_existed_still_reads_back() {
+        // Simulates an on-disk entry from before CachedDiagnostic had a
+        // `line` field -- must still parse, with line: None, not be
+        // treated as corrupt.
+        let dir = ScratchCacheDir::new("pre-line-field-entry");
+        let calls = Rc::new(Cell::new(0));
+        let cached = CachingFrontend::new(CountingFrontend::succeeding(calls.clone(), hello_world_module()), &dir.0);
+
+        let path = cached.entry_path("some source", SYSTEM_PROMPT);
+        std::fs::create_dir_all(&dir.0).expect("scratch dir should be creatable");
+        let old_shape_entry = serde_json::json!({
+            "hir": serde_json::to_value(hello_world_module()).unwrap(),
+            "diagnostics": [{"severity": "warning", "message": "assumed defaults"}],
+        });
+        std::fs::write(&path, old_shape_entry.to_string()).expect("should write the old-shape entry");
+
+        let output = cached
+            .compile_to_hir("some source", "main.txt")
+            .expect("an old-shape entry (no line field) should still parse as a hit");
+        assert_eq!(cached.outcome_for("main.txt"), Some(CacheOutcome::Hit));
+        assert_eq!(calls.get(), 0, "a valid old-shape entry should not fall back to the inner frontend");
+        assert_eq!(output.diagnostics[0].line, None);
     }
 
     #[test]

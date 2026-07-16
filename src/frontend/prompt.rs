@@ -28,11 +28,11 @@ pub(crate) const SYSTEM_PROMPT: &str = r#"You are the front end of naturalc, a c
 Reply with exactly one JSON object and nothing else -- no markdown fences, no prose before or after it. Its shape is:
 
 {
-  "diagnostics": [ { "severity": "warning" | "error", "message": "..." }, ... ],
+  "diagnostics": [ { "severity": "warning" | "error", "message": "...", "line": <integer, optional> }, ... ],
   "hir": { ... }
 }
 
-"diagnostics" is always present (an empty array if there is nothing to flag). Use "warning" when the input is ambiguous but you can still produce a reasonable, working program -- explain what you assumed. Use "error" when the input cannot be turned into a program at all (incomprehensible, contradictory, or describes something outside what this language can express) -- in this case still return syntactically valid "hir" (a minimal placeholder, e.g. a `main` that returns 0), because compilation will stop on the error diagnostic regardless of what "hir" contains.
+"diagnostics" is always present (an empty array if there is nothing to flag). Use "warning" when the input is ambiguous but you can still produce a reasonable, working program -- explain what you assumed. Use "error" when the input cannot be turned into a program at all (incomprehensible, contradictory, or describes something outside what this language can express) -- in this case still return syntactically valid "hir" (a minimal placeholder, e.g. a `main` that returns 0), because compilation will stop on the error diagnostic regardless of what "hir" contains. "line" is optional: include the 1-indexed line number in the *input* text (not the HIR) if you can point at roughly where the issue is; omit it entirely rather than guess when you can't -- a missing "line" is always fine, a wrong one is misleading.
 
 "hir" is always a complete, valid Module, matching this schema exactly. Every object below is a JSON object; extra fields are rejected, so do not add anything not listed here.
 
@@ -94,7 +94,7 @@ Example -- input: "Print Hello, world! and exit with code 0."
 
 Example -- input: "Add two numbers and print the result." (ambiguous: no numbers given)
 {
-  "diagnostics": [ { "severity": "warning", "message": "No specific numbers were given; used 2 and 3 as a working example." } ],
+  "diagnostics": [ { "severity": "warning", "message": "No specific numbers were given; used 2 and 3 as a working example.", "line": 1 } ],
   "hir": {
     "name": "main",
     "exports": [],
@@ -175,6 +175,10 @@ struct ResponseEnvelope {
 struct EnvelopeDiagnostic {
     severity: String,
     message: String,
+    /// 1-indexed, best-effort -- see [`Diagnostic`]'s doc comment. Omitted
+    /// entirely by most replies; `#[serde(default)]` so that's never an error.
+    #[serde(default)]
+    line: Option<u32>,
 }
 
 /// Strips a leading/trailing markdown code fence (`` ```json ... ``` `` or
@@ -214,10 +218,12 @@ pub(crate) fn parse_envelope(text: &str, file: &str) -> Result<(Module, Vec<Diag
     let diagnostics = envelope
         .diagnostics
         .into_iter()
-        .map(|d| match d.severity.as_str() {
-            "warning" => Ok(Diagnostic::warning(file, d.message)),
-            "error" => Ok(Diagnostic::error(file, d.message)),
-            other => Err(FrontendError::Failed(format!(
+        .map(|d| match (d.severity.as_str(), d.line) {
+            ("warning", Some(line)) => Ok(Diagnostic::warning_with_line(file, line, d.message)),
+            ("warning", None) => Ok(Diagnostic::warning(file, d.message)),
+            ("error", Some(line)) => Ok(Diagnostic::error_with_line(file, line, d.message)),
+            ("error", None) => Ok(Diagnostic::error(file, d.message)),
+            (other, _) => Err(FrontendError::Failed(format!(
                 "{file}: error: model reply used an unknown diagnostic severity `{other}` \
                  (expected \"warning\" or \"error\")"
             ))),
@@ -378,6 +384,12 @@ mod tests {
         assert!(SYSTEM_PROMPT.contains("\"hir\""));
     }
 
+    #[test]
+    fn prompt_documents_the_optional_line_field_as_omit_rather_than_guess() {
+        assert!(SYSTEM_PROMPT.contains("\"line\""));
+        assert!(SYSTEM_PROMPT.contains("omit"));
+    }
+
     /// Extracts the first balanced top-level `{...}` JSON object starting
     /// at or after `from` in `text`.
     fn extract_json_object(text: &str, from: usize) -> &str {
@@ -488,6 +500,30 @@ mod tests {
         assert_eq!(diagnostics.len(), 1);
         assert!(!diagnostics[0].is_error());
         assert_eq!(diagnostics[0].message, "assumed defaults");
+        assert_eq!(diagnostics[0].line, None, "a reply without \"line\" should leave it None");
+    }
+
+    #[test]
+    fn parses_a_diagnostic_that_includes_a_line_number() {
+        let text = serde_json::json!({
+            "diagnostics": [{"severity": "warning", "message": "assumed defaults", "line": 3}],
+            "hir": {
+                "name": "main",
+                "exports": [],
+                "imports": [],
+                "functions": [{
+                    "name": "main",
+                    "params": [],
+                    "ret_ty": "i64",
+                    "body": [{"kind": "return", "value": {"kind": "int_lit", "value": 0, "ty": "i64"}}]
+                }]
+            }
+        })
+        .to_string();
+
+        let (_hir, diagnostics) = parse_envelope(&text, "main.txt").expect("should parse");
+        assert_eq!(diagnostics[0].line, Some(3));
+        assert_eq!(diagnostics[0].to_string(), "main.txt:3: warning: assumed defaults");
     }
 
     #[test]

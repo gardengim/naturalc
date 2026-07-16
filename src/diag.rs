@@ -12,11 +12,22 @@ pub enum Severity {
 }
 
 /// A single compiler message, attributed to the file it came from and
-/// rendered cc-style: `file: warning: message` / `file: error: message`.
+/// rendered cc-style: `file: warning: message` / `file: error: message`,
+/// or `file:line: warning: message` when a line is known.
+///
+/// `line` is best-effort: naturalc's front end has no lexer/parser with
+/// exact source positions, so a line number (when present) is the LLM's
+/// own estimate of where in the input text a warning/error applies, not a
+/// deterministically computed span. Deterministic backend diagnostics
+/// (`hir::validate_linkage`'s missing-`main`/unresolved-import checks, the
+/// pipeline's own `link`-file diagnostics) never carry one -- they check
+/// properties of the validated HIR, which has no mapping back to source
+/// text.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Diagnostic {
     pub severity: Severity,
     pub file: String,
+    pub line: Option<u32>,
     pub message: String,
 }
 
@@ -25,6 +36,7 @@ impl Diagnostic {
         Self {
             severity: Severity::Warning,
             file: file.into(),
+            line: None,
             message: message.into(),
         }
     }
@@ -33,6 +45,25 @@ impl Diagnostic {
         Self {
             severity: Severity::Error,
             file: file.into(),
+            line: None,
+            message: message.into(),
+        }
+    }
+
+    pub fn warning_with_line(file: impl Into<String>, line: u32, message: impl Into<String>) -> Self {
+        Self {
+            severity: Severity::Warning,
+            file: file.into(),
+            line: Some(line),
+            message: message.into(),
+        }
+    }
+
+    pub fn error_with_line(file: impl Into<String>, line: u32, message: impl Into<String>) -> Self {
+        Self {
+            severity: Severity::Error,
+            file: file.into(),
+            line: Some(line),
             message: message.into(),
         }
     }
@@ -48,7 +79,10 @@ impl fmt::Display for Diagnostic {
             Severity::Warning => "warning",
             Severity::Error => "error",
         };
-        write!(f, "{}: {kind}: {}", self.file, self.message)
+        match self.line {
+            Some(line) => write!(f, "{}:{line}: {kind}: {}", self.file, self.message),
+            None => write!(f, "{}: {kind}: {}", self.file, self.message),
+        }
     }
 }
 
@@ -67,6 +101,28 @@ mod tests {
     fn error_renders_cc_style() {
         let d = Diagnostic::error("main.txt", "unresolved reference `foo`");
         assert_eq!(d.to_string(), "main.txt: error: unresolved reference `foo`");
+        assert!(d.is_error());
+    }
+
+    #[test]
+    fn line_less_diagnostics_have_no_line() {
+        assert_eq!(Diagnostic::warning("main.txt", "x").line, None);
+        assert_eq!(Diagnostic::error("main.txt", "x").line, None);
+    }
+
+    #[test]
+    fn warning_with_line_renders_file_colon_line_style() {
+        let d = Diagnostic::warning_with_line("main.txt", 12, "ambiguous phrasing");
+        assert_eq!(d.to_string(), "main.txt:12: warning: ambiguous phrasing");
+        assert_eq!(d.line, Some(12));
+        assert!(!d.is_error());
+    }
+
+    #[test]
+    fn error_with_line_renders_file_colon_line_style() {
+        let d = Diagnostic::error_with_line("main.txt", 7, "unresolved reference `foo`");
+        assert_eq!(d.to_string(), "main.txt:7: error: unresolved reference `foo`");
+        assert_eq!(d.line, Some(7));
         assert!(d.is_error());
     }
 }
