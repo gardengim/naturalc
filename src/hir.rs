@@ -64,11 +64,13 @@ pub enum Ty {
 
 /// A binary operator. Arithmetic operators (`Add`..`Rem`) require operands
 /// of the same numeric type and produce that same type; comparisons
-/// (`Eq`..`Ge`) require numeric operands and produce [`Ty::Bool`]; logical
-/// operators (`And`, `Or`) require [`Ty::Bool`] operands and produce
-/// [`Ty::Bool`]; `Concat` requires [`Ty::Str`] operands and produces
-/// [`Ty::Str`], restricted (like [`TO_STR_INTRINSIC`]) to appearing only
-/// inside a `print` call's argument expression.
+/// (`Eq`..`Ge`) require numeric (`i64`/`f64`) or `str` operands and produce
+/// [`Ty::Bool`] -- `str` comparison is by content, byte-lexicographic for
+/// ordering, the same semantics as Rust's `PartialEq`/`PartialOrd` for
+/// `str`; logical operators (`And`, `Or`) require [`Ty::Bool`] operands and
+/// produce [`Ty::Bool`]; `Concat` requires [`Ty::Str`] operands and
+/// produces [`Ty::Str`], restricted (like [`TO_STR_INTRINSIC`]) to
+/// appearing only inside a `print` call's argument expression.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BinOp {
@@ -718,9 +720,9 @@ fn validate_expr(
                     lhs_ty
                 }
                 BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
-                    if !matches!(lhs_ty, Ty::I64 | Ty::F64) {
+                    if !matches!(lhs_ty, Ty::I64 | Ty::F64 | Ty::Str) {
                         return Err(HirError::Semantic(format!(
-                            "in function `{in_function}`: `{op:?}` requires numeric operands, got {lhs_ty:?}"
+                            "in function `{in_function}`: `{op:?}` requires numeric or str operands, got {lhs_ty:?}"
                         )));
                     }
                     Ty::Bool

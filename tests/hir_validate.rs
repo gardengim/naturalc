@@ -72,6 +72,14 @@ fn string_ops_fixture_parses_and_validates() {
 }
 
 #[test]
+fn string_eq_fixture_parses_and_validates() {
+    let json = fixture("string_eq.json");
+    let module = hir::parse_module(&json).expect("string_eq fixture should parse and validate");
+
+    assert_eq!(module.name, "main");
+}
+
+#[test]
 fn concat_outside_a_print_argument_is_rejected_with_a_semantic_error() {
     let json = fixture("malformed_concat_outside_print.json");
     let err = hir::parse_module(&json).expect_err("concat in a let value should fail validation");

@@ -71,6 +71,17 @@ fn string_ops_fixture_prints_composed_output_via_concat_and_to_str() {
 }
 
 #[test]
+fn string_eq_fixture_compares_strings_by_content_not_pointer_identity() {
+    // "add" == "add" (distinct string constants) -> true; "add" == "sub" ->
+    // false; "add" != "sub" -> true; "add" < "sub" -> true (byte-lexicographic).
+    let Some((stdout, code)) = compile_and_run("string_eq.json") else {
+        return;
+    };
+    assert_eq!(stdout, "true\nfalse\ntrue\ntrue\n");
+    assert_eq!(code, 0);
+}
+
+#[test]
 fn arrays_fixture_builds_a_list_and_prints_each_element_via_index() {
     let Some((stdout, code)) = compile_and_run("arrays.json") else {
         return;

@@ -4,8 +4,9 @@
 //! parameters whose bodies are sequences of `print(...)` calls, `let`
 //! declarations, assignments, control flow (`if`/`else`, `while`), and
 //! calls to other functions in the same module (including recursive
-//! calls). Arithmetic, comparison, and logical binary operators are
-//! lowered for `i64`/`f64`/`bool` operands. Calling a function that
+//! calls). Arithmetic and logical binary operators are lowered for
+//! `i64`/`f64`/`bool` operands; comparison operators additionally accept
+//! `str` operands, lowered to a `strcmp` call. Calling a function that
 //! returns `unit` as a sub-expression is rejected with
 //! [`LowerError::Unsupported`] rather than silently mis-lowered (there is
 //! no legal way to hold a `void` value in LLVM IR, and `hir::validate`
@@ -97,6 +98,10 @@ pub fn lower_module(module: &Module) -> Result<String, LowerError> {
     // Used only for the array-index bounds trap -- `noreturn` lets LLVM
     // treat the block after a call to it as genuinely unreachable.
     out.push_str("declare void @abort() noreturn\n");
+    // Backs `str` comparison (`Eq`..`Ge`): content/lexicographic comparison
+    // of the two null-terminated buffers, the same semantics as Rust's
+    // `str` `PartialEq`/`PartialOrd`.
+    out.push_str("declare i32 @strcmp(ptr, ptr)\n");
 
     // Other modules' exported functions this module calls -- resolved
     // deterministically at link time against another module's `define`,
@@ -546,9 +551,10 @@ fn lower_expr(
         Expr::IntLit { value, .. } => Ok(value.to_string()),
         Expr::FloatLit { value, .. } => Ok(format_f64_literal(*value)),
         Expr::BoolLit { value, .. } => Ok(if *value { "1" } else { "0" }.to_string()),
-        Expr::StrLit { .. } => Err(LowerError::Unsupported(
-            "string literals may only appear as the argument to `print`".to_string(),
-        )),
+        Expr::StrLit { value, .. } => {
+            let name = ctx.intern_string(value);
+            Ok(format!("@{name}"))
+        }
         Expr::Var { name, .. } => {
             let (ptr, var_ty) = locals.get(name).ok_or_else(|| {
                 LowerError::Unsupported(format!("variable `{name}` not found during lowering"))
@@ -561,6 +567,9 @@ fn lower_expr(
         Expr::Binary { op, lhs, rhs, .. } => {
             let l = lower_expr(lhs, ctx, instructions, reg, locals)?;
             let r = lower_expr(rhs, ctx, instructions, reg, locals)?;
+            if lhs.ty() == Ty::Str {
+                return lower_str_comparison(*op, &l, &r, instructions, reg);
+            }
             let instr = binary_instruction(*op, &lhs.ty(), &l, &r)?;
             let dest = next_reg(reg);
             instructions.push(format!("  {dest} = {instr}"));
@@ -732,6 +741,39 @@ fn lower_expr(
             Ok(dest)
         }
     }
+}
+
+/// Lowers a `str`-typed `Eq`..`Ge` comparison to a `strcmp` call followed by
+/// an `icmp` on its result against `0` -- content/lexicographic comparison,
+/// matching Rust's `str` `PartialEq`/`PartialOrd`, not pointer identity.
+/// `Ge`/`Gt`/`Lt`/`Le`'s only reachable operand type is `str` here because
+/// `hir::validate` requires both `Binary` operands to share a type, and this
+/// helper is only called when `lhs.ty() == Ty::Str`.
+fn lower_str_comparison(
+    op: BinOp,
+    l: &str,
+    r: &str,
+    instructions: &mut Vec<String>,
+    reg: &mut usize,
+) -> Result<String, LowerError> {
+    let predicate = match op {
+        BinOp::Eq => "eq",
+        BinOp::Ne => "ne",
+        BinOp::Lt => "slt",
+        BinOp::Le => "sle",
+        BinOp::Gt => "sgt",
+        BinOp::Ge => "sge",
+        other => {
+            return Err(LowerError::Unsupported(format!(
+                "operator `{other:?}` is not supported for str operands"
+            )))
+        }
+    };
+    let cmp = next_reg(reg);
+    instructions.push(format!("  {cmp} = call i32 @strcmp(ptr {l}, ptr {r})"));
+    let dest = next_reg(reg);
+    instructions.push(format!("  {dest} = icmp {predicate} i32 {cmp}, 0"));
+    Ok(dest)
 }
 
 fn binary_instruction(op: BinOp, ty: &Ty, l: &str, r: &str) -> Result<String, LowerError> {
