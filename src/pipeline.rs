@@ -40,7 +40,7 @@ pub enum PipelineError {
 /// `frontend` and link the result to a native executable at `output_path`,
 /// at optimization level 0. A thin single-file wrapper over
 /// [`compile_modules`].
-pub fn compile<F: Frontend>(
+pub fn compile<F: Frontend + ?Sized>(
     frontend: &F,
     source: &str,
     file: &str,
@@ -53,7 +53,7 @@ pub fn compile<F: Frontend>(
 /// link every module together into a native executable at `output_path`
 /// with `-O<opt_level>`. See [`compile_modules_to_ir`] for the
 /// frontend/diagnostic/linkage-checking phase this builds on.
-pub fn compile_modules<F: Frontend>(
+pub fn compile_modules<F: Frontend + ?Sized>(
     frontend: &F,
     sources: &[(String, String)],
     output_path: &Path,
@@ -65,6 +65,11 @@ pub fn compile_modules<F: Frontend>(
     Ok(diagnostics)
 }
 
+/// `(file, module)` pairs in input order, every diagnostic produced, and
+/// the total token usage across all modules that reported any -- see
+/// [`compile_modules_to_hir`].
+type ModulesToHirResult = (Vec<(String, Module)>, Vec<Diagnostic>, Option<TokenUsage>);
+
 /// `(file, ir)` pairs in input order, every diagnostic produced, and the
 /// total token usage across all modules that reported any -- see
 /// [`compile_modules_to_ir`].
@@ -72,19 +77,19 @@ type ModulesToIrResult = (Vec<(String, String)>, Vec<Diagnostic>, Option<TokenUs
 
 /// Compile every `(file, source)` pair through `frontend` -- each retried
 /// independently up to [`MAX_FRONTEND_RETRIES`] times if it fails to
-/// produce HIR -- check cross-module linkage (exactly one `main` across all
-/// modules; every import resolves to exactly one matching export; see
-/// [`hir::validate_linkage`]), then lower every module to LLVM IR text.
-/// Does *not* link -- used both by [`compile_modules`] (which does) and by
-/// the CLI's `-c`/`--emit=llvm` paths (which don't). Returns `(file, ir)`
-/// pairs in input order, every diagnostic produced (including warnings on
-/// an otherwise-successful compile), and the total token usage across all
-/// modules that reported any (for `-v`; `None` if none did, e.g. the CLI's
-/// JSON dev-path frontend, which never calls an LLM).
-pub fn compile_modules_to_ir<F: Frontend>(
+/// produce HIR -- then check cross-module linkage (exactly one `main`
+/// across all modules; every import resolves to exactly one matching
+/// export; see [`hir::validate_linkage`]). Does *not* lower or link --
+/// backs both [`compile_modules_to_ir`] (which lowers) and the CLI's
+/// `--emit=hir` path (which just wants validated HIR). Returns `(file,
+/// module)` pairs in input order, every diagnostic produced (including
+/// warnings on an otherwise-successful compile), and the total token usage
+/// across all modules that reported any (for `-v`; `None` if none did,
+/// e.g. the CLI's JSON dev-path frontend, which never calls an LLM).
+pub fn compile_modules_to_hir<F: Frontend + ?Sized>(
     frontend: &F,
     sources: &[(String, String)],
-) -> Result<ModulesToIrResult, PipelineError> {
+) -> Result<ModulesToHirResult, PipelineError> {
     let mut modules: Vec<Module> = Vec::with_capacity(sources.len());
     let mut diagnostics = Vec::new();
     let mut total_usage: Option<TokenUsage> = None;
@@ -157,10 +162,27 @@ pub fn compile_modules_to_ir<F: Frontend>(
         return Err(PipelineError::Diagnostics(messages));
     }
 
-    let irs: Vec<(String, String)> = sources
+    let modules: Vec<(String, Module)> = sources
         .iter()
-        .zip(&modules)
-        .map(|((file, _), module)| lower::lower_module(module).map(|ir| (file.clone(), ir)))
+        .zip(modules)
+        .map(|((file, _), module)| (file.clone(), module))
+        .collect();
+
+    Ok((modules, diagnostics, total_usage))
+}
+
+/// [`compile_modules_to_hir`] plus lowering every module to LLVM IR text.
+/// Used both by [`compile_modules`] (which links, too) and by the CLI's
+/// `-c`/`--emit=llvm` paths (which don't link).
+pub fn compile_modules_to_ir<F: Frontend + ?Sized>(
+    frontend: &F,
+    sources: &[(String, String)],
+) -> Result<ModulesToIrResult, PipelineError> {
+    let (modules, diagnostics, total_usage) = compile_modules_to_hir(frontend, sources)?;
+
+    let irs: Vec<(String, String)> = modules
+        .iter()
+        .map(|(file, module)| lower::lower_module(module).map(|ir| (file.clone(), ir)))
         .collect::<Result<_, lower::LowerError>>()?;
 
     Ok((irs, diagnostics, total_usage))
@@ -321,6 +343,21 @@ mod tests {
             other => panic!("expected a Diagnostics error for missing main, got: {other:?}"),
         }
         assert!(!output.exists());
+    }
+
+    #[test]
+    fn compile_modules_to_hir_returns_validated_modules_without_lowering() {
+        let frontend = MockFrontend::succeeding(hello_world_module());
+
+        let (modules, diagnostics, usage) =
+            compile_modules_to_hir(&frontend, &[("main.txt".to_string(), "irrelevant".to_string())])
+                .expect("a single well-formed module should validate");
+
+        assert_eq!(modules.len(), 1);
+        assert_eq!(modules[0].0, "main.txt");
+        assert_eq!(modules[0].1.name, "main");
+        assert!(diagnostics.is_empty());
+        assert_eq!(usage, None);
     }
 
     #[test]

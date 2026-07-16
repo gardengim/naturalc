@@ -3,7 +3,7 @@ use std::time::Instant;
 
 use clap::Parser;
 use naturalc::cli::{Args, EmitKind};
-use naturalc::frontend::{Frontend, FrontendError, FrontendOutput};
+use naturalc::frontend::{self, Frontend, FrontendError, FrontendOutput, TokenUsage};
 use naturalc::{hir, link, pipeline};
 
 fn main() {
@@ -14,14 +14,25 @@ fn main() {
     }
 
     if args.inputs.iter().all(|p| is_hir_json(p)) {
-        run_hir_backend(&args);
+        run_backend(&args, &HirJsonFrontend);
         return;
     }
 
-    eprintln!(
-        "naturalc: compilation pipeline not yet implemented for source input (see tasks/plan.md)"
-    );
-    std::process::exit(1);
+    let provider = match frontend::select_provider(args.provider) {
+        Ok(provider) => provider,
+        Err(e) => {
+            eprintln!("naturalc: {e}");
+            std::process::exit(1);
+        }
+    };
+    let built_frontend = match frontend::build_frontend(provider, args.api_key.clone()) {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("naturalc: {e}");
+            std::process::exit(1);
+        }
+    };
+    run_backend(&args, built_frontend.as_ref());
 }
 
 fn is_hir_json(path: &Path) -> bool {
@@ -31,7 +42,7 @@ fn is_hir_json(path: &Path) -> bool {
 /// Dev-only frontend that treats the input file as literal HIR JSON,
 /// bypassing the LLM entirely. Lets the deterministic pipeline (retry
 /// policy, diagnostics, cross-module linkage, lowering, linking) be
-/// exercised end to end before the real front end exists (Task 9).
+/// exercised end to end without a live provider API key.
 struct HirJsonFrontend;
 
 impl Frontend for HirJsonFrontend {
@@ -52,16 +63,20 @@ fn stem_output_path(input: &Path, extension: &str) -> PathBuf {
     PathBuf::from(format!("{stem}.{extension}"))
 }
 
+fn report_token_usage(usage: Option<TokenUsage>) {
+    match usage {
+        Some(u) => eprintln!("naturalc: token usage: {} input, {} output", u.input_tokens, u.output_tokens),
+        None => eprintln!("naturalc: token usage: n/a (no live LLM call)"),
+    }
+}
+
 /// Compile one module per input file (each file is its own module, per
 /// SPEC), resolving cross-module imports/exports, then either dump
-/// intermediates (`--emit=llvm`), emit object files (`-c`), or link them
-/// all into one executable at `-o`.
-fn run_hir_backend(args: &Args) {
-    if args.emit == Some(EmitKind::Hir) {
-        eprintln!("naturalc: --emit=hir is not yet implemented (see tasks/plan.md, Task 9)");
-        std::process::exit(1);
-    }
-
+/// intermediates (`--emit=hir`, `--emit=llvm`), emit object files (`-c`),
+/// or link them all into one executable at `-o`. `frontend` is either the
+/// CLI's JSON dev-path ([`HirJsonFrontend`]) or a real LLM-backed
+/// [`Frontend`] -- everything past reading the input files is identical.
+fn run_backend(args: &Args, frontend: &dyn Frontend) {
     let mut sources = Vec::with_capacity(args.inputs.len());
     for input in &args.inputs {
         match std::fs::read_to_string(input) {
@@ -73,15 +88,19 @@ fn run_hir_backend(args: &Args) {
         }
     }
 
+    if args.emit == Some(EmitKind::Hir) {
+        run_emit_hir(args, frontend, &sources);
+        return;
+    }
+
     let frontend_start = Instant::now();
-    let (irs, diagnostics, usage) =
-        match pipeline::compile_modules_to_ir(&HirJsonFrontend, &sources) {
-            Ok(result) => result,
-            Err(e) => {
-                eprintln!("naturalc: {e}");
-                std::process::exit(1);
-            }
-        };
+    let (irs, diagnostics, usage) = match pipeline::compile_modules_to_ir(frontend, &sources) {
+        Ok(result) => result,
+        Err(e) => {
+            eprintln!("naturalc: {e}");
+            std::process::exit(1);
+        }
+    };
 
     for diagnostic in &diagnostics {
         eprintln!("{diagnostic}");
@@ -89,13 +108,7 @@ fn run_hir_backend(args: &Args) {
 
     if args.verbose {
         eprintln!("naturalc: frontend + lowering: {:?}", frontend_start.elapsed());
-        match usage {
-            Some(u) => eprintln!(
-                "naturalc: token usage: {} input, {} output",
-                u.input_tokens, u.output_tokens
-            ),
-            None => eprintln!("naturalc: token usage: n/a (no live LLM call)"),
-        }
+        report_token_usage(usage);
     }
 
     if args.emit == Some(EmitKind::Llvm) {
@@ -134,5 +147,33 @@ fn run_hir_backend(args: &Args) {
     }
     if args.verbose {
         eprintln!("naturalc: linking: {:?}", link_start.elapsed());
+    }
+}
+
+/// `--emit=hir`: run the frontend and cross-module linkage checks (same
+/// gating as a normal compile) but stop before lowering, and print each
+/// module's validated HIR as pretty-printed JSON to stdout.
+fn run_emit_hir(args: &Args, frontend: &dyn Frontend, sources: &[(String, String)]) {
+    let frontend_start = Instant::now();
+    let (modules, diagnostics, usage) = match pipeline::compile_modules_to_hir(frontend, sources) {
+        Ok(result) => result,
+        Err(e) => {
+            eprintln!("naturalc: {e}");
+            std::process::exit(1);
+        }
+    };
+
+    for diagnostic in &diagnostics {
+        eprintln!("{diagnostic}");
+    }
+
+    if args.verbose {
+        eprintln!("naturalc: frontend: {:?}", frontend_start.elapsed());
+        report_token_usage(usage);
+    }
+
+    for (_file, module) in &modules {
+        let json = serde_json::to_string_pretty(module).expect("HIR always serializes to JSON");
+        println!("{json}");
     }
 }

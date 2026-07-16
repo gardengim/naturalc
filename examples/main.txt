@@ -1,0 +1,1 @@
+Print the numbers from 1 to 5, one per line. Then print their total sum on its own line.

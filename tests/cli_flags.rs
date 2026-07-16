@@ -103,6 +103,23 @@ fn emit_llvm_output_is_accepted_by_clang_standalone() {
 }
 
 #[test]
+fn emit_hir_prints_valid_pretty_printed_hir_json_to_stdout() {
+    let scratch = ScratchDir::new("emit-hir");
+    let input = fixture_path("hello_world.json");
+
+    let run = naturalc(&[input.to_str().unwrap(), "--emit=hir"], &scratch.0);
+    assert!(run.status.success(), "compile should succeed: {:?}", run.stderr);
+
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert!(stdout.contains("\n  "), "expected pretty-printed (indented) JSON, got: {stdout}");
+
+    let value: serde_json::Value =
+        serde_json::from_str(&stdout).expect("stdout should be a single valid JSON document");
+    assert_eq!(value["name"], "main");
+    assert_eq!(value["functions"][0]["name"], "main");
+}
+
+#[test]
 fn optimization_level_2_applies_and_binary_is_still_correct() {
     if !clang_available() {
         eprintln!("skipping: clang not found on PATH");
