@@ -8,11 +8,13 @@
 //! (retry policy, diagnostic gating, lowering, linking) is exercised
 //! identically no matter which one is selected.
 
+mod cache;
 pub mod claude;
 pub mod gemini;
 pub mod openai;
 mod prompt;
 
+pub use cache::{CacheOutcome, CachingFrontend};
 pub use claude::ClaudeFrontend;
 pub use gemini::GeminiFrontend;
 pub use openai::OpenAIFrontend;
