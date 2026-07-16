@@ -91,11 +91,80 @@ naturalc <INPUT>... [-o <OUTPUT>]        # compile and link to executable
   --emit=hir|llvm        dump intermediate representation instead of linking
   -O0|-O1|-O2|-O3        optimization level (default -O0)
   --provider <name>      claude|openai|gemini (default: auto-detect from API key env vars)
+  --api-key <key>        override the provider's usual env var (prefer the env var when possible)
+  --no-cache             bypass HIR caching for this invocation (always call the live frontend)
   -v, --verbose          show pipeline stages, token usage
 ```
 
 Multiple input files = multiple modules, linked together (symbol
 export/import resolved across them).
+
+`--no-cache` bypasses HIR caching (see "HIR Caching" below) for that
+invocation.
+
+## HIR Caching (Post-MVP)
+
+**Objective:** skip the live LLM call entirely when a file's source text
+hasn't changed since the last successful compile, reducing naturalc's
+largest cost — token spend and per-compile latency — for the common case of
+recompiling unchanged input (`-c`/`-O`/`--emit` experimentation, CI re-runs,
+editing one file in a multi-module project).
+
+- **Cache key:** `hash(source text + SYSTEM_PROMPT content + cache format
+  version)` — deliberately *not* including provider/model. A cache entry
+  produced by any provider is reused by any other, since the HIR contract is
+  provider-agnostic and independently re-validated regardless of which model
+  produced it. Editing `SYSTEM_PROMPT` (the normal Task-9-style prompt
+  iteration loop) automatically invalidates every existing entry — no manual
+  cache-clearing needed after a prompt change.
+- **Storage:** `.naturalc/cache/<hex-hash>.json` relative to the current
+  working directory — project-local, not shared across checkouts, gitignored.
+  Each entry stores the validated `hir` and `diagnostics` from the
+  `FrontendOutput` that produced it, not `usage` — a cache hit spends no
+  tokens, so `-v` reports usage the same way it already reports the CLI's
+  JSON dev-path: `token usage: n/a (no live LLM call)`.
+- **Only successful frontend calls are cached.** A frontend failure (network
+  error, malformed response) is never written — the existing in-process
+  retry policy already handles that; caching only applies once a
+  `FrontendOutput` exists.
+- **Default:** on. `--no-cache` bypasses both lookup and write for that
+  invocation (useful when iterating on a prompt and wanting a
+  guaranteed-fresh call without waiting for the hash to change).
+- **Implementation shape:** a `CachingFrontend<F: Frontend>` decorator that
+  wraps any concrete provider frontend and implements `Frontend` itself, so
+  `pipeline.rs` doesn't need to know caching exists — `main.rs` wraps
+  `built_frontend` in `CachingFrontend::new(..)` unless `--no-cache` was
+  passed.
+- **`-v` reporting:** logs `cache hit (<file>)` or `cache miss (<file>)` per
+  input file, alongside the existing stage timings.
+
+**Acceptance criteria:**
+- [ ] Compiling the same input file twice makes exactly one live frontend
+      call (verified with a call-counting test `Frontend` wrapped in
+      `CachingFrontend`, no live API needed)
+- [ ] Changing `SYSTEM_PROMPT` invalidates all existing cache entries (a
+      second call happens after the wrapped constant changes)
+- [ ] `--no-cache` always calls the frontend, even with a matching cache entry
+- [ ] Switching `--provider` between two runs of the same unchanged source
+      reuses the cache (no live call on the second run)
+- [ ] `cargo test` passes offline — each test uses its own temp cache
+      directory, never a directory shared between tests
+
+**Boundaries specific to this feature:**
+- **Always:** cache only successful `FrontendOutput`s; invalidate
+  automatically on `SYSTEM_PROMPT`/cache-format changes (never require the
+  user to manually clear `.naturalc/cache/` after a normal prompt edit);
+  re-validate every cache read through the same `serde` + semantic-check
+  path as a live response (never trust a cached entry blindly).
+- **Never:** cache a frontend failure; let caching change compile *output*
+  for unchanged input (a hit must produce byte-identical HIR to what the
+  original live call produced).
+- **Known limitation (accepted for this feature's MVP):** the hash uses
+  Rust's `std::hash::DefaultHasher` (SipHash), whose output is not
+  guaranteed stable across Rust compiler versions. A toolchain upgrade may
+  cause cache misses — correctness is unaffected, it just re-calls the LLM —
+  an accepted tradeoff to avoid a new hashing dependency (see Boundaries:
+  "ask first: adding dependencies").
 
 ## Project Structure
 
@@ -107,6 +176,8 @@ src/frontend/      → `Frontend` trait, `MockFrontend`, provider selection
 src/frontend/claude.rs → Claude Messages API client
 src/frontend/openai.rs → OpenAI (+ compatible proxy) Chat Completions client
 src/frontend/gemini.rs → Google Gemini generateContent client
+src/frontend/prompt.rs → shared SYSTEM_PROMPT + response envelope parsing
+src/frontend/cache.rs  → `CachingFrontend` decorator (see "HIR Caching")
 src/hir.rs         → JSON HIR type definitions (serde structs) + semantic checks
 src/lower.rs       → HIR → LLVM lowering
 src/link.rs        → object emission, linking via clang, libc
@@ -180,8 +251,9 @@ Every HIR node carries its type explicitly — no `Option<Ty>` in the HIR.
 ## Out of Scope (MVP)
 
 Dynamic typing/runtime; structs, generics, closures, full type system;
-LLM-drives-LLVM-via-tool-calls; stdlib beyond libc; incremental compilation /
-HIR caching (nice-to-have later, enabled by the module design).
+LLM-drives-LLVM-via-tool-calls; stdlib beyond libc. HIR caching is now
+speced separately (see "HIR Caching" above) but remains post-MVP — it is
+not part of the MVP Success Criteria below.
 
 ## Open Questions
 

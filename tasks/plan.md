@@ -77,6 +77,18 @@ fast on the risky lowering work), then attach the LLM front end last.
 - [ ] All SPEC.md success criteria checked off
 - [ ] Ready for review
 
+### Phase 5: HIR caching (post-MVP; SPEC "HIR Caching" section, confirmed 2026-07-15)
+
+- [ ] Task 13: `CachingFrontend` decorator + on-disk cache entries
+- [ ] Task 14: CLI wiring — `--no-cache`, `main.rs` integration, `-v` hit/miss reporting
+
+### Checkpoint E: Caching complete
+- [ ] All acceptance criteria in SPEC's "HIR Caching" section checked off
+- [ ] `cargo test` still offline-green; clippy clean
+- [ ] Live sanity check (user-run, same protocol as Task 9's note): compile the
+      same input twice with `-v` — second run reports `cache hit` and makes no
+      API call
+
 ## Task Details
 
 ---
@@ -395,6 +407,90 @@ manual Checkpoint D gate.
 
 **Dependencies:** Task 11
 **Files likely touched:** `examples/*`, `readme.md`, `scripts/smoke.sh`
+**Estimated scope:** S
+
+---
+
+## Task 13: `CachingFrontend` decorator + on-disk cache entries
+
+**Description:** New `src/frontend/cache.rs`: a `CachingFrontend` that wraps
+any inner `Frontend` (concretely `Box<dyn Frontend>` from `build_frontend`)
+and implements `Frontend` itself, so `pipeline.rs` never learns caching
+exists. On `compile_to_hir`: compute the key, try the cache, on miss call the
+inner frontend and write the entry. Key = `DefaultHasher` over (source text,
+`SYSTEM_PROMPT`, a `CACHE_FORMAT_VERSION` const) — deliberately excludes
+provider/model per SPEC, and takes the prompt as a *parameter* of the key
+function (pure, testable with arbitrary prompt strings, no need to actually
+edit the real constant in a test). Entries live at
+`<cache_dir>/<hex-hash>.json` where `cache_dir` is a constructor argument
+(prod: `.naturalc/cache/`; tests: per-test temp dirs, never shared).
+
+Implementation notes discovered while planning, so they don't surprise mid-task:
+- `Diagnostic` (diag.rs) has no serde derives; the cache entry format defines
+  its own serializable representation, reusing the envelope's
+  `"warning"`/`"error"` severity strings from `prompt.rs` rather than adding
+  serde to `diag.rs` (keeps the "ask first: non-backward-compatible schema
+  changes" boundary untouched).
+- Entry stores `hir` + `diagnostics` only, never `usage` — a hit reports
+  `usage: None`, which `-v` already renders as "n/a (no live LLM call)".
+- A `FrontendOutput` carrying *error* diagnostics is still a successful
+  frontend call and is cached (deterministic; repeated compiles of gibberish
+  don't re-spend tokens; `--no-cache` forces a fresh judgment). Only
+  `FrontendError` failures are never written.
+- Every cache read re-parses through `hir::parse_module`'s validation path —
+  a corrupt/tampered/stale-format entry is treated as a miss (delete or
+  ignore, call the inner frontend), never an error and never trusted blindly.
+
+**Acceptance criteria:**
+- [ ] Same source compiled twice through `CachingFrontend` → exactly one call
+      on a call-counting inner `Frontend` (offline test)
+- [ ] Different prompt string (simulating a `SYSTEM_PROMPT` edit) → key
+      changes → second call happens
+- [ ] Two `CachingFrontend`s over *different* inner frontends sharing one
+      cache dir → second one hits (proves provider-agnostic key)
+- [ ] Corrupt entry file on disk → treated as a miss, inner frontend called,
+      no panic/error
+- [ ] Cache write after an inner `FrontendError` never happens
+
+**Verification:**
+- [ ] `cargo test` passes offline (each test its own temp cache dir);
+      `cargo clippy -- -D warnings` clean
+
+**Dependencies:** Task 9 (SYSTEM_PROMPT + envelope exist; done)
+**Files likely touched:** `src/frontend/cache.rs` (new), `src/frontend/mod.rs`
+**Estimated scope:** M
+
+---
+
+## Task 14: CLI wiring — `--no-cache`, `main.rs` integration, `-v` reporting
+
+**Description:** Add `--no-cache` to `cli.rs` (and to the hand-written `Debug
+for Args` impl — easy to forget). In `main.rs`, wrap the provider frontend
+from `build_frontend` in `CachingFrontend::new(inner, ".naturalc/cache")`
+unless `--no-cache` was passed. The JSON dev-path (`HirJsonFrontend`) is
+*never* wrapped — there's no LLM call to save. Under `-v`, log
+`naturalc: cache hit (<file>)` / `cache miss (<file>)` per input alongside
+existing stage timings (mechanism: `CachingFrontend` records hit/miss per
+file; `main.rs` reads it after the pipeline runs — an interior-mutability
+`Cell`/`RefCell` log like `MockFrontend`'s `call_count`, since
+`compile_to_hir` takes `&self`).
+
+**Acceptance criteria:**
+- [ ] `--no-cache` parses; with it, the frontend is always called even with a
+      matching entry on disk (offline test at the `CachingFrontend` level:
+      constructor flag or bypass mode)
+- [ ] `naturalc <input>.json ...` (dev path) never creates `.naturalc/`
+- [ ] `-v` output includes hit/miss per input file (unit-testable via the
+      recorded log; exact stderr format checked by eye in the live check)
+- [ ] `Debug for Args` covers `no_cache`; `--api-key` stays redacted
+
+**Verification:**
+- [ ] `cargo test` + `cargo clippy` green offline
+- [ ] Checkpoint E live check (user-run): identical compile twice with `-v`,
+      second reports `cache hit`, token usage "n/a"
+
+**Dependencies:** Task 13
+**Files likely touched:** `src/cli.rs`, `src/main.rs`, `src/frontend/cache.rs`, `tests/cli_flags.rs`
 **Estimated scope:** S
 
 ---
