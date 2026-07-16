@@ -36,7 +36,7 @@ Details, acceptance criteria, and verification per task: `tasks/plan.md`.
 - [x] Task 15: Diagnostics with source spans — `line: Option<u32>` (S)
 - [x] Task 16: String operations — `BinOp::Concat` + `to_str`, print-only (M)
 - [~] **Checkpoint F:** spans + string ops offline-green — done, and live-verified offline via `string_ops.json`'s e2e test (real compile+link+run, stdout `Sum: 15\ntrue\nfalse\n`). A true *live-LLM* check (the model itself producing this pattern from plain English, not a hand-written fixture) is still pending user, same protocol as Checkpoint C
-- [ ] Task 17: Arrays — HIR schema + validation (M)
+- [x] Task 17: Arrays — HIR schema + validation (M)
 - [ ] Task 18: Arrays — lowering + runtime bounds trap (M)
 - [ ] **Checkpoint G:** array fixture e2e green; runtime OOB index traps with nonzero exit
 - [ ] Task 19: Structs — HIR schema + validation (M)

@@ -108,7 +108,7 @@ arrays land first).
       output compiles and runs correctly; an ambiguous input's warning shows
       a `file:line:` prefix when the model supplies one
 
-- [ ] Task 17: Arrays — HIR schema + validation (`Ty::Array`, `ArrayLit`, `Index`)
+- [x] Task 17: Arrays — HIR schema + validation (`Ty::Array`, `ArrayLit`, `Index`)
 - [ ] Task 18: Arrays — lowering + runtime bounds trap
 
 ### Checkpoint G: Arrays
@@ -645,19 +645,19 @@ clones. Do it in this task so Task 18 starts from a compiling baseline.
 prompt text/sync test must be updated here, not deferred to Task 18.
 
 **Acceptance criteria:**
-- [ ] Well-formed array fixture (literal, indexed reads in a loop) parses
+- [x] Well-formed array fixture (literal, indexed reads in a loop) parses
       and validates; `serde` round-trips `Ty::Array` (JSON shape documented
       in the prompt schema text)
-- [ ] Malformed fixtures each rejected with a distinct semantic error:
+- [x] Malformed fixtures each rejected with a distinct semantic error:
       wrong element count, mismatched element type, non-`i64` index,
       indexing a non-array, literal index out of range
-- [ ] `SYSTEM_PROMPT` documents the array type/literal/index JSON shape with
+- [x] `SYSTEM_PROMPT` documents the array type/literal/index JSON shape with
       a few-shot example; prompt sync tests cover the new `Ty`/`Expr` variants
-- [ ] Lowering explicitly returns `Unsupported` (not a panic) for array
+- [x] Lowering explicitly returns `Unsupported` (not a panic) for array
       nodes in this task — the backend half is Task 18
 
 **Verification:**
-- [ ] `cargo test` offline-green; clippy clean
+- [x] `cargo test` offline-green; clippy clean
 
 **Dependencies:** None (Tasks 15/16 independent)
 **Files likely touched:** `src/hir.rs`, `src/frontend/prompt.rs`, `src/lower.rs` (Copy-ripple + `Unsupported` stubs), `tests/fixtures/*`, `tests/hir_validate.rs`
