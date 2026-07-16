@@ -24,20 +24,8 @@ fn main() {
         return;
     }
 
-    let provider = match frontend::select_provider(args.provider) {
-        Ok(provider) => provider,
-        Err(e) => {
-            eprintln!("naturalc: {e}");
-            std::process::exit(1);
-        }
-    };
-    let built_frontend = match frontend::build_frontend(provider, args.api_key.clone()) {
-        Ok(f) => f,
-        Err(e) => {
-            eprintln!("naturalc: {e}");
-            std::process::exit(1);
-        }
-    };
+    let provider = exit_on_error(frontend::select_provider(args.provider));
+    let built_frontend = exit_on_error(frontend::build_frontend(provider, args.api_key.clone()));
 
     if should_use_cache(&args) {
         let cached = CachingFrontend::new(built_frontend, CACHE_DIR);
@@ -53,6 +41,21 @@ fn main() {
 /// the side effects (constructing `CachingFrontend`, touching disk) around it.
 fn should_use_cache(args: &Args) -> bool {
     !args.no_cache
+}
+
+/// Unwrap `result`, or print it as `naturalc: {e}` and exit(1) -- the
+/// uniform failure path for every frontend/pipeline/link stage that
+/// reports its own complete error message (as opposed to the input-reading
+/// paths below, which add their own "failed to read/write `<path>`" context
+/// around a raw io::Error).
+fn exit_on_error<T, E: std::fmt::Display>(result: Result<T, E>) -> T {
+    match result {
+        Ok(value) => value,
+        Err(e) => {
+            eprintln!("naturalc: {e}");
+            std::process::exit(1);
+        }
+    }
 }
 
 fn is_hir_json(path: &Path) -> bool {
@@ -131,13 +134,7 @@ fn run_backend(args: &Args, frontend: &dyn Frontend) {
     }
 
     let frontend_start = Instant::now();
-    let (irs, diagnostics, usage) = match pipeline::compile_modules_to_ir(frontend, &sources) {
-        Ok(result) => result,
-        Err(e) => {
-            eprintln!("naturalc: {e}");
-            std::process::exit(1);
-        }
-    };
+    let (irs, diagnostics, usage) = exit_on_error(pipeline::compile_modules_to_ir(frontend, &sources));
 
     for diagnostic in &diagnostics {
         eprintln!("{diagnostic}");
@@ -166,10 +163,7 @@ fn run_backend(args: &Args, frontend: &dyn Frontend) {
     if args.compile_only {
         for (input, (_file, ir)) in args.inputs.iter().zip(&irs) {
             let path = stem_output_path(input, "o");
-            if let Err(e) = link::compile_object(ir, &path, args.opt_level) {
-                eprintln!("naturalc: {e}");
-                std::process::exit(1);
-            }
+            exit_on_error(link::compile_object(ir, &path, args.opt_level));
             if args.verbose {
                 eprintln!("naturalc: wrote {}", path.display());
             }
@@ -179,10 +173,7 @@ fn run_backend(args: &Args, frontend: &dyn Frontend) {
 
     let link_start = Instant::now();
     let ir_refs: Vec<&str> = irs.iter().map(|(_file, ir)| ir.as_str()).collect();
-    if let Err(e) = link::link_modules_with_opt(&ir_refs, &args.output, args.opt_level) {
-        eprintln!("naturalc: {e}");
-        std::process::exit(1);
-    }
+    exit_on_error(link::link_modules_with_opt(&ir_refs, &args.output, args.opt_level));
     if args.verbose {
         eprintln!("naturalc: linking: {:?}", link_start.elapsed());
     }
@@ -193,13 +184,7 @@ fn run_backend(args: &Args, frontend: &dyn Frontend) {
 /// module's validated HIR as pretty-printed JSON to stdout.
 fn run_emit_hir(args: &Args, frontend: &dyn Frontend, sources: &[(String, String)]) {
     let frontend_start = Instant::now();
-    let (modules, diagnostics, usage) = match pipeline::compile_modules_to_hir(frontend, sources) {
-        Ok(result) => result,
-        Err(e) => {
-            eprintln!("naturalc: {e}");
-            std::process::exit(1);
-        }
-    };
+    let (modules, diagnostics, usage) = exit_on_error(pipeline::compile_modules_to_hir(frontend, sources));
 
     for diagnostic in &diagnostics {
         eprintln!("{diagnostic}");
