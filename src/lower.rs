@@ -836,10 +836,7 @@ fn lower_expr(
             ));
             instructions.push(format!("  store i32 {variant_index}, ptr {tag_ptr}"));
 
-            let payload_ptr = next_reg(reg);
-            instructions.push(format!(
-                "  {payload_ptr} = getelementptr {adt_llvm_ty}, ptr {temp_ptr}, i32 0, i32 1"
-            ));
+            let payload_ptr = adt_payload_ptr(&adt_llvm_ty, &temp_ptr, instructions, reg);
             for field_init in fields {
                 let offset = adt_field_byte_offset(variant_def, &field_init.name, &ctx.adt_defs)?;
                 let field_llvm_ty = map_ty(&field_init.value.ty())?;
@@ -865,12 +862,7 @@ fn lower_expr(
             };
             let adt_llvm_ty = format!("%adt.{adt_name}");
             let value_operand = lower_expr(value, ctx, instructions, reg, locals)?;
-
-            // Same "spill an SSA aggregate to a temp slot so GEP has an
-            // address" move `AdtField`/`Index` use.
-            let temp_ptr = next_reg(reg);
-            instructions.push(format!("  {temp_ptr} = alloca {adt_llvm_ty}"));
-            instructions.push(format!("  store {adt_llvm_ty} {value_operand}, ptr {temp_ptr}"));
+            let temp_ptr = spill_adt_value(&adt_llvm_ty, &value_operand, instructions, reg);
 
             let tag_ptr = next_reg(reg);
             instructions.push(format!(
@@ -902,15 +894,9 @@ fn lower_expr(
             let adt_llvm_ty = format!("%adt.{adt_name}");
             let field_llvm_ty = map_ty(ty)?;
             let value_operand = lower_expr(value, ctx, instructions, reg, locals)?;
+            let temp_ptr = spill_adt_value(&adt_llvm_ty, &value_operand, instructions, reg);
 
-            let temp_ptr = next_reg(reg);
-            instructions.push(format!("  {temp_ptr} = alloca {adt_llvm_ty}"));
-            instructions.push(format!("  store {adt_llvm_ty} {value_operand}, ptr {temp_ptr}"));
-
-            let payload_ptr = next_reg(reg);
-            instructions.push(format!(
-                "  {payload_ptr} = getelementptr {adt_llvm_ty}, ptr {temp_ptr}, i32 0, i32 1"
-            ));
+            let payload_ptr = adt_payload_ptr(&adt_llvm_ty, &temp_ptr, instructions, reg);
             let field_ptr = next_reg(reg);
             instructions.push(format!(
                 "  {field_ptr} = getelementptr i8, ptr {payload_ptr}, i32 {offset}"
@@ -941,6 +927,40 @@ fn lower_expr(
             Ok(dest)
         }
     }
+}
+
+/// Spills an SSA-valued ADT aggregate (`value_operand`, of LLVM type
+/// `adt_llvm_ty`) to a fresh stack slot so its tag/payload can be
+/// addressed via `getelementptr`, returning the slot's pointer register --
+/// the "materialize an SSA aggregate so GEP has an address" move shared by
+/// every ADT-reading lowering path (`AdtTag`, `AdtField`).
+fn spill_adt_value(
+    adt_llvm_ty: &str,
+    value_operand: &str,
+    instructions: &mut Vec<String>,
+    reg: &mut usize,
+) -> String {
+    let temp_ptr = next_reg(reg);
+    instructions.push(format!("  {temp_ptr} = alloca {adt_llvm_ty}"));
+    instructions.push(format!("  store {adt_llvm_ty} {value_operand}, ptr {temp_ptr}"));
+    temp_ptr
+}
+
+/// GEPs from an ADT's own pointer (`base_ptr`, of LLVM type `adt_llvm_ty`)
+/// to its payload buffer (field index 1 -- field 0 is always the `i32`
+/// tag), returning the payload pointer register. Shared by `AdtLit`
+/// (writing fields) and `AdtField` (reading one).
+fn adt_payload_ptr(
+    adt_llvm_ty: &str,
+    base_ptr: &str,
+    instructions: &mut Vec<String>,
+    reg: &mut usize,
+) -> String {
+    let payload_ptr = next_reg(reg);
+    instructions.push(format!(
+        "  {payload_ptr} = getelementptr {adt_llvm_ty}, ptr {base_ptr}, i32 0, i32 1"
+    ));
+    payload_ptr
 }
 
 /// Lowers a `str`-typed `Eq`..`Ge` comparison to a `strcmp` call followed by
@@ -1032,15 +1052,6 @@ fn next_reg(reg: &mut usize) -> String {
     format!("%t{}", next_id(reg))
 }
 
-/// The byte size of a value of type `ty` when packed into an ADT's raw
-/// payload buffer (see `adt_max_variant_size`). Every field is packed
-/// sequentially with no alignment padding -- reads/writes into the buffer
-/// always use `align 1` (see `lower_adt_lit`/`lower_adt_field`), so
-/// there's no correctness reason to align, and packing tightly keeps the
-/// buffer size minimal. `Ty::Adt(name)` recurses into that ADT's own total
-/// size (tag + its own max variant) -- safe from infinite recursion
-/// because `hir::validate`'s self-reference check already rejects any
-/// unboxed cycle before lowering ever runs.
 /// Whether any function body in `module` contains a `box` expression
 /// anywhere in its expression trees -- used to decide whether `malloc`
 /// needs declaring at all (see `lower_module`).
@@ -1075,6 +1086,15 @@ fn expr_uses_box(expr: &Expr) -> bool {
     }
 }
 
+/// The byte size of a value of type `ty` when packed into an ADT's raw
+/// payload buffer (see `adt_max_variant_size`). Every field is packed
+/// sequentially with no alignment padding -- reads/writes into the buffer
+/// always use `align 1` (see `lower_adt_lit`/`lower_adt_field`), so
+/// there's no correctness reason to align, and packing tightly keeps the
+/// buffer size minimal. `Ty::Adt(name)` recurses into that ADT's own total
+/// size (tag + its own max variant) -- safe from infinite recursion
+/// because `hir::validate`'s self-reference check already rejects any
+/// unboxed cycle before lowering ever runs.
 fn ty_byte_size(ty: &Ty, adt_defs: &HashMap<String, AdtDef>) -> Result<u32, LowerError> {
     match ty {
         Ty::I64 | Ty::F64 | Ty::Str | Ty::Box(_) => Ok(8),

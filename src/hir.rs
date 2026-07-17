@@ -590,13 +590,11 @@ fn check_no_self_reference(
 /// can ever run. Termination discipline (see [`validate_function_body`])
 /// applies to it exactly like the other three.
 fn is_terminator_stmt(stmt: &Stmt) -> bool {
-    matches!(
-        stmt,
-        Stmt::Return { .. } | Stmt::Jump { .. } | Stmt::CondJump { .. }
-    ) || matches!(
-        stmt,
-        Stmt::Expr { expr: Expr::Call { callee, .. } } if callee == EXIT_INTRINSIC
-    )
+    match stmt {
+        Stmt::Return { .. } | Stmt::Jump { .. } | Stmt::CondJump { .. } => true,
+        Stmt::Expr { expr: Expr::Call { callee, .. } } => callee == EXIT_INTRINSIC,
+        _ => false,
+    }
 }
 
 /// Validates a function's flat statement body. Two passes, since a
@@ -1108,10 +1106,10 @@ fn validate_expr(
         }
         Expr::Box { value, ty } => {
             validate_expr(value, scope, local_sigs, import_sigs, adt_sigs, in_function, false)?;
-            if *ty != Ty::Box(std::boxed::Box::new(value.ty())) {
+            let expected_ty = Ty::Box(Box::new(value.ty()));
+            if *ty != expected_ty {
                 return Err(HirError::Semantic(format!(
-                    "in function `{in_function}`: box declared as {ty:?}, expected {:?}",
-                    Ty::Box(std::boxed::Box::new(value.ty()))
+                    "in function `{in_function}`: box declared as {ty:?}, expected {expected_ty:?}"
                 )));
             }
             Ok(())
