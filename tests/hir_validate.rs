@@ -140,6 +140,14 @@ fn main_with_a_bool_param_is_a_semantic_error() {
 }
 
 #[test]
+fn calculator_fixture_parses_and_validates() {
+    let json = fixture("calculator.json");
+    let module = hir::parse_module(&json).expect("calculator fixture should parse and validate");
+
+    assert_eq!(module.name, "main");
+}
+
+#[test]
 fn exit_with_non_i64_argument_is_a_semantic_error() {
     let json = fixture("exit_intrinsic.json").replace(
         r#"{ "kind": "int_lit", "value": 2, "ty": "i64" }"#,

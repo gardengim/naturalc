@@ -124,6 +124,87 @@ fn main_cli_args_fixture_receives_real_argv() {
 }
 
 #[test]
+fn wrong_argc_prints_an_error_and_exits_1() {
+    let Some((stdout, stderr, code)) = compile_and_run_with_args("main_cli_args.json", &["Alice"])
+    else {
+        return;
+    };
+    assert_eq!(stdout, "", "no output should have been produced before the argc check");
+    assert!(stderr.contains('2'), "stderr should name the expected count: {stderr}");
+    assert!(stderr.contains('1'), "stderr should name the actual count: {stderr}");
+    assert_eq!(code, 1);
+}
+
+#[test]
+fn wrong_argc_with_too_many_arguments_also_prints_an_error_and_exits_1() {
+    let Some((stdout, stderr, code)) =
+        compile_and_run_with_args("main_cli_args.json", &["Alice", "42", "extra"])
+    else {
+        return;
+    };
+    assert_eq!(stdout, "");
+    assert!(!stderr.is_empty());
+    assert_eq!(code, 1);
+}
+
+#[test]
+fn a_non_numeric_argument_for_an_i64_param_prints_an_error_and_exits_1() {
+    let Some((stdout, stderr, code)) =
+        compile_and_run_with_args("main_cli_args.json", &["Alice", "notanumber"])
+    else {
+        return;
+    };
+    assert_eq!(stdout, "");
+    assert!(stderr.contains("count"), "stderr should name the offending param: {stderr}");
+    assert!(stderr.contains("notanumber"), "stderr should include the actual value: {stderr}");
+    assert_eq!(code, 1);
+}
+
+#[test]
+fn well_formed_cli_args_are_unaffected_by_the_validation_added_for_malformed_ones() {
+    let Some((stdout, stderr, code)) =
+        compile_and_run_with_args("main_cli_args.json", &["Alice", "42"])
+    else {
+        return;
+    };
+    assert_eq!(stdout, "Alice\n42\n");
+    assert_eq!(stderr, "");
+    assert_eq!(code, 0);
+}
+
+/// Offline stand-in for the live check in Checkpoint J: a hand-built HIR
+/// mirroring `examples/calculator.md`'s exact shape (string-routed `main`
+/// with CLI args, calling helper functions, `divide`'s exit-on-zero using
+/// the `exit` intrinsic) -- proves Tasks 24-26 work together on the
+/// program that motivated all three, without needing a live LLM call.
+#[test]
+fn calculator_fixture_routes_on_the_operation_string_argument() {
+    let Some((stdout, code)) =
+        compile_and_run_with_args("calculator.json", &["add", "7", "8"]).map(|(o, _, c)| (o, c))
+    else {
+        return;
+    };
+    assert_eq!(stdout, "15\n");
+    assert_eq!(code, 0);
+
+    let Some((stdout, code)) =
+        compile_and_run_with_args("calculator.json", &["sub", "10", "4"]).map(|(o, _, c)| (o, c))
+    else {
+        return;
+    };
+    assert_eq!(stdout, "6\n");
+    assert_eq!(code, 0);
+
+    let Some((stdout, code)) =
+        compile_and_run_with_args("calculator.json", &["mul", "6", "7"]).map(|(o, _, c)| (o, c))
+    else {
+        return;
+    };
+    assert_eq!(stdout, "42\n");
+    assert_eq!(code, 0);
+}
+
+#[test]
 fn arrays_fixture_builds_a_list_and_prints_each_element_via_index() {
     let Some((stdout, code)) = compile_and_run("arrays.json") else {
         return;

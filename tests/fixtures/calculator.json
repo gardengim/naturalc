@@ -1,0 +1,89 @@
+{
+  "name": "main",
+  "exports": [],
+  "imports": [],
+  "functions": [
+    {
+      "name": "main",
+      "params": [
+        { "name": "operation", "ty": "str" },
+        { "name": "operand1", "ty": "i64" },
+        { "name": "operand2", "ty": "i64" }
+      ],
+      "ret_ty": "i64",
+      "body": [
+        { "kind": "let", "name": "result", "ty": "i64", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } },
+        {
+          "kind": "if",
+          "cond": { "kind": "binary", "op": "eq", "lhs": { "kind": "var", "name": "operation", "ty": "str" }, "rhs": { "kind": "str_lit", "value": "add", "ty": "str" }, "ty": "bool" },
+          "then": [
+            { "kind": "assign", "name": "result", "value": { "kind": "call", "callee": "add", "args": [ { "kind": "var", "name": "operand1", "ty": "i64" }, { "kind": "var", "name": "operand2", "ty": "i64" } ], "ty": "i64" } }
+          ],
+          "else": [
+            {
+              "kind": "if",
+              "cond": { "kind": "binary", "op": "eq", "lhs": { "kind": "var", "name": "operation", "ty": "str" }, "rhs": { "kind": "str_lit", "value": "sub", "ty": "str" }, "ty": "bool" },
+              "then": [
+                { "kind": "assign", "name": "result", "value": { "kind": "call", "callee": "subtract", "args": [ { "kind": "var", "name": "operand1", "ty": "i64" }, { "kind": "var", "name": "operand2", "ty": "i64" } ], "ty": "i64" } }
+              ],
+              "else": [
+                {
+                  "kind": "if",
+                  "cond": { "kind": "binary", "op": "eq", "lhs": { "kind": "var", "name": "operation", "ty": "str" }, "rhs": { "kind": "str_lit", "value": "mul", "ty": "str" }, "ty": "bool" },
+                  "then": [
+                    { "kind": "assign", "name": "result", "value": { "kind": "call", "callee": "multiply", "args": [ { "kind": "var", "name": "operand1", "ty": "i64" }, { "kind": "var", "name": "operand2", "ty": "i64" } ], "ty": "i64" } }
+                  ],
+                  "else": []
+                }
+              ]
+            }
+          ]
+        },
+        { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "var", "name": "result", "ty": "i64" } ], "ty": "unit" } },
+        { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "str_lit", "value": "\n", "ty": "str" } ], "ty": "unit" } },
+        { "kind": "return", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } }
+      ]
+    },
+    {
+      "name": "add",
+      "params": [ { "name": "op1", "ty": "i64" }, { "name": "op2", "ty": "i64" } ],
+      "ret_ty": "i64",
+      "body": [
+        { "kind": "return", "value": { "kind": "binary", "op": "add", "lhs": { "kind": "var", "name": "op1", "ty": "i64" }, "rhs": { "kind": "var", "name": "op2", "ty": "i64" }, "ty": "i64" } }
+      ]
+    },
+    {
+      "name": "subtract",
+      "params": [ { "name": "op1", "ty": "i64" }, { "name": "op2", "ty": "i64" } ],
+      "ret_ty": "i64",
+      "body": [
+        { "kind": "return", "value": { "kind": "binary", "op": "sub", "lhs": { "kind": "var", "name": "op1", "ty": "i64" }, "rhs": { "kind": "var", "name": "op2", "ty": "i64" }, "ty": "i64" } }
+      ]
+    },
+    {
+      "name": "multiply",
+      "params": [ { "name": "op1", "ty": "i64" }, { "name": "op2", "ty": "i64" } ],
+      "ret_ty": "i64",
+      "body": [
+        { "kind": "return", "value": { "kind": "binary", "op": "mul", "lhs": { "kind": "var", "name": "op1", "ty": "i64" }, "rhs": { "kind": "var", "name": "op2", "ty": "i64" }, "ty": "i64" } }
+      ]
+    },
+    {
+      "name": "divide",
+      "params": [ { "name": "op1", "ty": "i64" }, { "name": "op2", "ty": "i64" } ],
+      "ret_ty": "i64",
+      "body": [
+        {
+          "kind": "if",
+          "cond": { "kind": "binary", "op": "eq", "lhs": { "kind": "var", "name": "op2", "ty": "i64" }, "rhs": { "kind": "int_lit", "value": 0, "ty": "i64" }, "ty": "bool" },
+          "then": [
+            { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "str_lit", "value": "op2 can't be 0\n", "ty": "str" } ], "ty": "unit" } },
+            { "kind": "expr", "expr": { "kind": "call", "callee": "exit", "args": [ { "kind": "int_lit", "value": 1, "ty": "i64" } ], "ty": "unit" } }
+          ],
+          "else": []
+        },
+        { "kind": "return", "value": { "kind": "binary", "op": "div", "lhs": { "kind": "var", "name": "op1", "ty": "i64" }, "rhs": { "kind": "var", "name": "op2", "ty": "i64" }, "ty": "i64" } }
+      ]
+    }
+  ]
+}

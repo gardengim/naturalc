@@ -105,6 +105,14 @@ pub fn lower_module(module: &Module) -> Result<String, LowerError> {
     // Backs `main`'s CLI-argument parsing for i64/f64-typed params.
     out.push_str("declare i64 @strtoll(ptr, ptr, i32)\n");
     out.push_str("declare double @strtod(ptr, ptr)\n");
+    // Backs `main`'s CLI-argument validation error messages. `dprintf(fd,
+    // ...)` writes formatted output straight to a file descriptor (2 =
+    // stderr here) -- unlike `fprintf(stderr, ...)`, it needs no directly
+    // linked `stderr` symbol, which differs between glibc (`stderr`) and
+    // Darwin/BSD libc (`__stderrp`); it's POSIX and variadic exactly like
+    // the already-declared `printf`, reusing the same format-string-
+    // constant machinery.
+    out.push_str("declare i32 @dprintf(i32, ptr, ...)\n");
     // Backs `str` comparison (`Eq`..`Ge`): content/lexicographic comparison
     // of the two null-terminated buffers, the same semantics as Rust's
     // `str` `PartialEq`/`PartialOrd`.
@@ -174,7 +182,7 @@ fn lower_function(
     let mut locals: Locals = HashMap::new();
 
     let param_list = if is_entry && !function.params.is_empty() {
-        lower_main_cli_args(function, &mut instructions, &mut reg, &mut locals)?;
+        lower_main_cli_args(function, ctx, &mut instructions, &mut reg, &mut locals)?;
         "i32 %argc, ptr %argv".to_string()
     } else {
         // Materialize each parameter into a stack slot so it behaves exactly
@@ -237,16 +245,52 @@ fn lower_function(
 /// Populates `main`'s declared params (assumed by `hir::validate` to be
 /// `i64`/`f64`/`str` only) from the real `argv` the linked binary's actual
 /// `main(i32 %argc, ptr %argv)` receives -- `argv[0]` is the program name,
-/// so declared param `i` reads `argv[i + 1]`. Well-formed input only: no
-/// `argc` bounds check, and `strtoll`/`strtod`'s `endptr` is null (a failed
-/// parse silently yields `0`/`0.0`) -- validating the actual argv against
-/// `main`'s declared params is Task 26, not this one.
+/// so declared param `i` reads `argv[i + 1]`.
+///
+/// Validates first: a wrong `argc`, or a non-numeric string for an
+/// `i64`/`f64` param, prints an error to stderr (via `dprintf(2, ...)` --
+/// see the prelude comment for why not `fprintf(stderr, ...)`) and calls
+/// `exit(1)`, per SPEC Open Question 5 -- this is ordinary, expected input
+/// validation, not an internal invariant violation, so it gets a message
+/// and a clean exit rather than `abort()`. The `argc` check runs *before*
+/// any `argv` read, so a short count never reads out of bounds. Reported
+/// counts exclude `argv[0]` (the program name) -- "expected N argument(s)"
+/// means N *user-supplied* arguments, matching how a person invoking the
+/// binary thinks about it, not the raw `argc` value.
 fn lower_main_cli_args(
     function: &Function,
+    ctx: &mut LowerCtx,
     instructions: &mut Vec<String>,
     reg: &mut usize,
     locals: &mut Locals,
 ) -> Result<(), LowerError> {
+    let expected_args = function.params.len();
+    let expected_argc = expected_args as i64 + 1;
+
+    let id = next_id(reg);
+    let argc_ok_label = format!("argv.argc.ok.{id}");
+    let argc_err_label = format!("argv.argc.err.{id}");
+
+    let argc_matches = next_reg(reg);
+    instructions.push(format!("  {argc_matches} = icmp eq i32 %argc, {expected_argc}"));
+    instructions.push(format!(
+        "  br i1 {argc_matches}, label %{argc_ok_label}, label %{argc_err_label}"
+    ));
+
+    instructions.push(format!("{argc_err_label}:"));
+    let actual_args = next_reg(reg);
+    instructions.push(format!("  {actual_args} = sub i32 %argc, 1"));
+    let argc_msg = ctx.intern_string(&format!(
+        "error: expected {expected_args} argument(s), got %d\n"
+    ));
+    instructions.push(format!(
+        "  call i32 (i32, ptr, ...) @dprintf(i32 2, ptr @{argc_msg}, i32 {actual_args})"
+    ));
+    instructions.push("  call void @exit(i32 1)".to_string());
+    instructions.push("  unreachable".to_string());
+
+    instructions.push(format!("{argc_ok_label}:"));
+
     for (i, param) in function.params.iter().enumerate() {
         let argv_index = i + 1;
         let elem_ptr = next_reg(reg);
@@ -259,15 +303,27 @@ fn lower_main_cli_args(
         let (llvm_ty, converted) = match param.ty {
             Ty::Str => ("ptr".to_string(), arg_str),
             Ty::I64 => {
+                let endptr_slot = next_reg(reg);
+                instructions.push(format!("  {endptr_slot} = alloca ptr"));
                 let val = next_reg(reg);
                 instructions.push(format!(
-                    "  {val} = call i64 @strtoll(ptr {arg_str}, ptr null, i32 10)"
+                    "  {val} = call i64 @strtoll(ptr {arg_str}, ptr {endptr_slot}, i32 10)"
                 ));
+                lower_cli_parse_check(
+                    &param.name, i, "integer", &arg_str, &endptr_slot, ctx, instructions, reg,
+                );
                 ("i64".to_string(), val)
             }
             Ty::F64 => {
+                let endptr_slot = next_reg(reg);
+                instructions.push(format!("  {endptr_slot} = alloca ptr"));
                 let val = next_reg(reg);
-                instructions.push(format!("  {val} = call double @strtod(ptr {arg_str}, ptr null)"));
+                instructions.push(format!(
+                    "  {val} = call double @strtod(ptr {arg_str}, ptr {endptr_slot})"
+                ));
+                lower_cli_parse_check(
+                    &param.name, i, "float", &arg_str, &endptr_slot, ctx, instructions, reg,
+                );
                 ("double".to_string(), val)
             }
             _ => {
@@ -285,6 +341,52 @@ fn lower_main_cli_args(
         locals.insert(param.name.clone(), (ptr_reg, param.ty.clone()));
     }
     Ok(())
+}
+
+/// Checks `strtoll`/`strtod`'s `endptr` out-param against the string it
+/// parsed: if `endptr` still equals the original pointer, zero characters
+/// were consumed -- not a valid number -- so print an error naming the
+/// argument (1-indexed, matching how a person counts command-line
+/// arguments) and its actual string value, then `exit(1)`. If parsing
+/// consumed at least one character, falls through to `ok_label` and lets
+/// the caller continue (this doesn't require the *entire* string to have
+/// been consumed -- e.g. trailing whitespace -- only that it wasn't
+/// rejected outright).
+#[allow(clippy::too_many_arguments)]
+fn lower_cli_parse_check(
+    param_name: &str,
+    index: usize,
+    kind_noun: &str,
+    arg_str: &str,
+    endptr_slot: &str,
+    ctx: &mut LowerCtx,
+    instructions: &mut Vec<String>,
+    reg: &mut usize,
+) {
+    let endptr_val = next_reg(reg);
+    instructions.push(format!("  {endptr_val} = load ptr, ptr {endptr_slot}"));
+    let parsed_ok = next_reg(reg);
+    instructions.push(format!("  {parsed_ok} = icmp ne ptr {endptr_val}, {arg_str}"));
+
+    let id = next_id(reg);
+    let ok_label = format!("argv.parse.ok.{id}");
+    let err_label = format!("argv.parse.err.{id}");
+    instructions.push(format!(
+        "  br i1 {parsed_ok}, label %{ok_label}, label %{err_label}"
+    ));
+
+    instructions.push(format!("{err_label}:"));
+    let msg = ctx.intern_string(&format!(
+        "error: argument {} ('{param_name}') is not a valid {kind_noun}: '%s'\n",
+        index + 1
+    ));
+    instructions.push(format!(
+        "  call i32 (i32, ptr, ...) @dprintf(i32 2, ptr @{msg}, ptr {arg_str})"
+    ));
+    instructions.push("  call void @exit(i32 1)".to_string());
+    instructions.push("  unreachable".to_string());
+
+    instructions.push(format!("{ok_label}:"));
 }
 
 /// Lower a straight-line sequence of statements into `instructions`.
