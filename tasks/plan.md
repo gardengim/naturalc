@@ -115,16 +115,19 @@ arrays land first).
 - [x] Array fixture compiles, links, runs, prints correct elements (offline e2e)
 - [x] Runtime out-of-range index traps with nonzero exit (integration test)
 
-- [x] Task 19: Structs — HIR schema + validation (`StructDef`, `StructLit`, `FieldAccess`)
-- [x] Task 20: Structs — lowering + e2e
+- [x] ~~Task 19: Structs — HIR schema + validation (`StructDef`, `StructLit`, `FieldAccess`)~~ — superseded 2026-07-17 by Task 29 (ADTs)
+- [x] ~~Task 20: Structs — lowering + e2e~~ — superseded 2026-07-17 by Task 30 (ADTs)
+- [ ] Task 33: Sharpen ambiguous-vs-contradictory diagnostic severity guidance in SYSTEM_PROMPT
 
 ### Checkpoint H: Language features complete
-- [x] All acceptance criteria in SPEC's "Post-MVP Language Features" section
-      checked off (offline-verifiable ones)
+- [x] All acceptance criteria in SPEC's "Post-MVP Language Features" §§1-3
+      (spans, string ops, arrays) checked off (offline-verifiable ones);
+      §4 (Structs) superseded by Checkpoint L (ADTs), no longer gates this
+      checkpoint
 - [x] `cargo test` + clippy green; every HIR node kind (old and new) still has
       a lowering test (Checkpoint B's invariant, re-verified)
 - [ ] Live check (user-run): one plain-English input exercising strings +
-      arrays + structs together compiles and runs correctly
+      arrays together compiles and runs correctly
 
 ### Phase 7: Model selection & reasoning effort (post-MVP; SPEC "Model Selection & Reasoning Effort" section, confirmed 2026-07-16)
 
@@ -135,8 +138,9 @@ unblocks the others reusing the same `from_config` shape), then
 consistently across all three), then `--effort` last (needs the per-provider
 wire-format open question resolved first — see SPEC Open Question 4).
 
-- [ ] Task 21: `--model` override + Claude parity (`CLAUDE_MODEL`, `DEFAULT_MODEL` rename)
-- [ ] Task 22: `--list-models` (static, live-shaped signature)
+- [x] Task 21: `--model` override + Claude parity (`CLAUDE_MODEL`, `DEFAULT_MODEL` rename)
+- [x] Task 22: `--list-models` (static, live-shaped signature)
+- [ ] Task 22.5: Resolve `--effort` per-provider wire mapping (research only)
 - [ ] Task 23: `--effort` reasoning-effort flag, threaded per-provider
 
 ### Checkpoint I: Model selection complete
@@ -762,6 +766,11 @@ as `if`/`while` lowering.
 
 ## Task 19: Structs — HIR schema + validation
 
+> **Superseded 2026-07-17** by Task 29 (`Ty::Adt`/`AdtDef` schema) /
+> Task 30 (ADT lowering) — see SPEC.md's "Turing-Complete Core" §2. Kept
+> below only as a historical design record; already removed from the
+> codebase.
+
 **Description:** Per SPEC §"4. Structs", the schema half:
 `Module.structs: Vec<StructDef>` (`#[serde(default)]` — every existing
 fixture parses unchanged), `StructDef { name, fields: Vec<Param> }`,
@@ -799,6 +808,11 @@ non-`Copy` `Ty` ripple already done there)
 ---
 
 ## Task 20: Structs — lowering + e2e
+
+> **Superseded 2026-07-17** by Task 29 (`Ty::Adt`/`AdtDef` schema) /
+> Task 30 (ADT lowering) — see SPEC.md's "Turing-Complete Core" §2. Kept
+> below only as a historical design record; already removed from the
+> codebase.
 
 **Description:** The backend half of SPEC §"4. Structs": one named LLVM
 struct type (`%struct.Name = type { ... }`) per `StructDef`; `StructLit`
@@ -903,17 +917,46 @@ consistent across all three providers).
 
 ---
 
+## Task 22.5: Resolve `--effort` per-provider wire mapping (research only)
+
+**Description:** Resolves SPEC Open Question 4. Fetch each provider's
+*current* official API reference — not from memory, since model knowledge
+cutoffs predate "current" by construction — for: Claude's Messages API
+extended-thinking/effort-equivalent parameter (today hardcoded
+`thinking: {"kind": "adaptive"}` in `src/frontend/claude.rs`), OpenAI's
+Chat Completions `reasoning_effort` parameter and which models accept it,
+and Gemini's `generateContent` thinking-budget config field name and value
+shape. Record the three concrete field names/value shapes and the chosen
+`--effort` default (must not silently change Claude's currently-observed
+`"adaptive"` behavior unless explicitly decided) as an update to SPEC.md's
+Open Question 4, marking it resolved with a date — mirroring how Open
+Questions 1 and 5 were closed. No code changes in this task; output is a
+SPEC.md diff only.
+
+**Acceptance criteria:**
+- [ ] SPEC.md Open Question 4 updated with resolved wire-format details for
+      all three providers, sourced from fetched docs (URLs/dates noted),
+      and the default `--effort` value decided
+- [ ] Explicitly confirms whether Claude's default should change from
+      today's hardcoded `"adaptive"` or stay as the `--effort` default
+
+**Verification:**
+- [ ] No test — this is a research/decision task. Human should skim the
+      cited doc sources before Task 23 proceeds.
+
+**Dependencies:** none.
+**Files likely touched:** `SPEC.md`
+**Estimated scope:** XS
+
+---
+
 ## Task 23: `--effort` reasoning-effort flag
 
-**Description:** Per SPEC §"Model Selection & Reasoning Effort" §3 —
-**blocked on SPEC Open Question 4** (exact per-provider wire mapping for
-Claude's `thinking` field, OpenAI's `reasoning_effort`, Gemini's
-thinking-budget config, and what default preserves today's Claude
-`"adaptive"` behavior) being resolved first, via
-`source-driven-development`/current provider API docs, not assumption. Once
-resolved: new `--effort <low|medium|high>` `value_enum` on `Args`, threaded
-into all three request builders; a provider with no effort-equivalent knob
-silently ignores it rather than erroring.
+**Description:** Per SPEC §"Model Selection & Reasoning Effort" §3, once
+Task 22.5 has resolved the per-provider wire mapping: new
+`--effort <low|medium|high>` `value_enum` on `Args`, threaded into all
+three request builders; a provider with no effort-equivalent knob silently
+ignores it rather than erroring.
 
 **Acceptance criteria:**
 - [ ] `--effort` is parsed and threaded into all three providers' request
@@ -926,7 +969,7 @@ silently ignores it rather than erroring.
 **Verification:**
 - [ ] `cargo test` offline-green; clippy clean; no live API key needed
 
-**Dependencies:** SPEC Open Question 4 resolved.
+**Dependencies:** Task 22.5.
 **Files likely touched:** `src/cli.rs`, `src/frontend/{claude,openai,gemini}.rs`
 **Estimated scope:** M
 
@@ -1108,6 +1151,56 @@ attach the checks to).
       and exits `1`, wrong/malformed CLI args print and exit `1`
 - [ ] SPEC.md's Open Question 5 marked resolved; the Post-MVP Language
       Features section reflects the shipped design (not just the proposal)
+
+---
+
+## Task 33: Sharpen ambiguous-vs-contradictory diagnostic severity guidance
+
+**Description:** Closes the Checkpoint J live-run finding above: a real
+run against `examples/calculator.md` (2026-07-16) had Gemini notice a
+genuinely self-contradictory routing table (`"sub"` mapped twice, a
+typo'd `"div"` → `subtract`), silently repair it, and report only
+`Severity::Warning` — which never aborts compilation (`src/diag.rs`).
+`src/frontend/prompt.rs`'s diagnostics section already distinguishes
+"ambiguous but workable" (warning) from "incomprehensible, contradictory,
+or inexpressible" (error) in prose and lists "contradictory" as an error
+trigger, but its only few-shot example is a *vagueness* case (missing
+numbers) — there is no example showing a *self-contradiction* case, so
+the model reads "contradictory" as still falling under "can still produce
+a reasonable, working program" (i.e. guessable) rather than as its own
+error trigger. Rewrite the diagnostics section to explicitly separate
+three buckets: (a) vague/underspecified → warning + stated assumption
+(existing example, keep as-is), (b) internally self-contradictory (the
+same key mapped to two different things, a reference that doesn't match
+anything else stated in the input) → error, with a new few-shot example
+modeled directly on the `calculator.md` routing-table bug, (c)
+incomprehensible/inexpressible → error (existing example, keep as-is). No
+HIR/schema change — `Severity` already has exactly `Warning`/`Error`; this
+is prose and example only.
+
+**Acceptance criteria:**
+- [ ] `SYSTEM_PROMPT` explicitly names "self-contradictory" as its own
+      error trigger, distinct from "vague," with a rule of thumb
+      distinguishing the two
+- [ ] New few-shot example: an input whose stated rules conflict with each
+      other (routing-table-with-a-duplicate/mismatched-key style),
+      producing `severity: "error"` with a message naming the conflict
+- [ ] Existing vague-input and incomprehensible-input examples are
+      unchanged (regression: no behavior change for those two buckets)
+- [ ] Prompt/schema sync tests (the no-wildcard-match tests in `prompt.rs`)
+      still pass — this task adds prose/examples only, no new enum
+      variants, so no new match arms are needed
+
+**Verification:**
+- [ ] `cargo test` offline-green; clippy clean
+- [ ] Genuinely proving this works requires a live re-run of
+      `examples/calculator.md` (or its now-fixed routing table
+      reintroduced with the bug) against a real provider — **user-run**,
+      same protocol as every other live checkpoint in this project
+
+**Dependencies:** none.
+**Files likely touched:** `src/frontend/prompt.rs`
+**Estimated scope:** S
 
 ---
 

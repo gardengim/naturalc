@@ -39,15 +39,22 @@ Details, acceptance criteria, and verification per task: `tasks/plan.md`.
 - [x] Task 17: Arrays — HIR schema + validation (M)
 - [x] Task 18: Arrays — lowering + runtime bounds trap (M)
 - [x] **Checkpoint G:** array fixture e2e green; runtime OOB index traps with nonzero exit
-- [ ] Task 19: Structs — HIR schema + validation (M)
-- [ ] Task 20: Structs — lowering + e2e (M)
+- [x] ~~Task 19: Structs — HIR schema + validation (M)~~ — superseded
+      2026-07-17 by ADTs; see Task 29
+- [x] ~~Task 20: Structs — lowering + e2e (M)~~ — superseded 2026-07-17
+      by ADTs; see Task 30
 - [x] Task 20.5: `str` operands for `Eq`/`Ne`/`Lt`/`Le`/`Gt`/`Ge` — content/lexicographic comparison via `strcmp`, matching Rust's `str` semantics; `str` values usable outside `print` (S) — prerequisite for Task 25, unblocks `calculator.md`'s string-routing logic
-- [ ] **Checkpoint H:** SPEC "Post-MVP Language Features" criteria met; every HIR node kind has a lowering test; live combined check (user-run)
+- [ ] **Checkpoint H:** SPEC "Post-MVP Language Features" §§1-3 (spans,
+      string ops, arrays) criteria met; §4 (Structs) superseded by
+      Checkpoint L (ADTs) — no longer gates this checkpoint; every HIR
+      node kind has a lowering test; live combined check (user-run)
 
 ## Phase 7: Model selection & reasoning effort (post-MVP; SPEC "Model Selection & Reasoning Effort" section)
 - [x] Task 21: `--model` override + Claude parity (`CLAUDE_MODEL`, `DEFAULT_MODEL` rename) (S)
 - [x] Task 22: `--list-models` (static, live-shaped signature) (S)
-- [ ] Task 23: `--effort` reasoning-effort flag, threaded per-provider (M) — **blocked: SPEC Open Question 4 (per-provider wire mapping) must be resolved first**
+- [ ] Task 22.5: Resolve `--effort` per-provider wire mapping (research
+      only, resolves SPEC Open Question 4) (XS)
+- [ ] Task 23: `--effort` reasoning-effort flag, threaded per-provider (M) — depends on Task 22.5
 - [ ] **Checkpoint I:** SPEC "Model Selection & Reasoning Effort" criteria met; `cargo test` offline-green; live check that `--model` actually changes the model a live call hits (user-run)
 
 ## Phase 8: CLI arguments to `main` (post-MVP; SPEC "Post-MVP Language Features" §5)
@@ -56,6 +63,10 @@ Details, acceptance criteria, and verification per task: `tasks/plan.md`.
 - [x] Task 26: `main` CLI arguments — validation errors — wrong `argc` or failed numeric parse → `dprintf(2, ...)` + `exit(1)` (Task 24), per resolved SPEC Open Question 5 (M) — depends on Tasks 24 and 25
 - [~] **Checkpoint J:** `cargo test` offline-green; clippy clean — done (206 tests). Offline stand-in for the live check: a hand-built HIR mirroring `examples/calculator.md`'s exact shape (`calculator.json` fixture) compiles, links, and runs correctly for `add`/`sub`/`mul`, proving Tasks 24-26 work together on the program that motivated them. The live check itself (the model producing this from `examples/calculator.md`'s plain English, not a hand-written fixture) is still **pending user**, same protocol as Checkpoint C
   - **Live-run finding (user, 2026-07-16), not yet acted on:** `examples/calculator.md`'s own routing table has real bugs -- `"sub" -> subtract` listed twice, and (after a manual edit) `"div"` mapped to `subtract` (a typo for `divide`). The frontend (Gemini) noticed both, silently reinterpreted the input to what it inferred was intended, and reported this only as a `Severity::Warning` (`src/diag.rs`) -- which never aborts compilation (see `src/diag.rs`'s doc comment: only `Error` does). User expectation: an input this self-contradictory should be an `Error` that aborts, not a warning the model quietly papers over. Severity choice is entirely the LLM's own judgment call today (`SYSTEM_PROMPT` doesn't distinguish "ambiguous, needs a guessed fix" from "contradictory, should fail") -- this is a `SYSTEM_PROMPT`/prompt-engineering gap, not a deterministic-backend one. Needs its own task before Checkpoint C-style live-run acceptance can be considered met.
+- [ ] Task 33: Sharpen ambiguous-vs-contradictory diagnostic severity
+      guidance in SYSTEM_PROMPT (S) — closes the Checkpoint J live-run
+      finding above (self-contradictory calculator.md routing table
+      silently repaired and reported as Warning instead of Error)
 
 ## Phase 9: Turing-Complete Core -- primitive control flow (post-MVP; SPEC "Turing-Complete Core" §1, confirmed 2026-07-17)
 
