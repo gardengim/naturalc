@@ -178,9 +178,13 @@ fn run_backend(args: &Args, frontend: &dyn Frontend) {
     }
 
     if args.compile_only {
-        for (input, (_file, ir)) in args.inputs.iter().zip(&irs) {
+        for (input, (file, ir)) in args.inputs.iter().zip(&irs) {
             let path = stem_output_path(input, "o");
             exit_on_error(link::compile_object(ir, &path, args.opt_level));
+            // Only now -- clang actually assembled this file's IR without
+            // error -- is its frontend response worth caching; see
+            // `Frontend::commit`'s doc comment.
+            frontend.commit(file);
             if args.verbose {
                 eprintln!("naturalc: wrote {}", path.display());
             }
@@ -191,6 +195,13 @@ fn run_backend(args: &Args, frontend: &dyn Frontend) {
     let link_start = Instant::now();
     let ir_refs: Vec<&str> = irs.iter().map(|(_file, ir)| ir.as_str()).collect();
     exit_on_error(link::link_modules_with_opt(&ir_refs, &args.output, args.opt_level));
+    // Only now -- lowered *and* successfully linked by clang -- are these
+    // files' frontend responses worth caching; see `Frontend::commit`'s
+    // doc comment. A clang failure above exits the process first, so this
+    // is only ever reached on full success.
+    for (file, _) in &irs {
+        frontend.commit(file);
+    }
     if args.verbose {
         eprintln!("naturalc: linking: {:?}", link_start.elapsed());
     }

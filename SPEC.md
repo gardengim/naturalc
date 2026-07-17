@@ -126,10 +126,18 @@ editing one file in a multi-module project).
   `FrontendOutput` that produced it, not `usage` — a cache hit spends no
   tokens, so `-v` reports usage the same way it already reports the CLI's
   JSON dev-path: `token usage: n/a (no live LLM call)`.
-- **Only successful frontend calls are cached.** A frontend failure (network
-  error, malformed response) is never written — the existing in-process
-  retry policy already handles that; caching only applies once a
-  `FrontendOutput` exists.
+- **Only a response that compiles all the way through is cached.** A
+  frontend failure (network error, malformed response) is never written —
+  the existing in-process retry policy already handles that. But a
+  frontend *success* isn't enough either (fixed 2026-07-16, after a live
+  run hit exactly this): `compile_to_hir` only *stages* a miss's output in
+  memory; the write to disk happens in `Frontend::commit`, called by the
+  pipeline only once that file's HIR has been lowered *and* successfully
+  linked/assembled by clang. A response that fails at the LLVM-verifier
+  step (a real lowering bug, not an LLM mistake) is simply dropped, never
+  touching disk — so it can't get replayed from cache on the next run
+  instead of giving the frontend (and any prompt/lowering fix in between)
+  another chance.
 - **Default:** on. `--no-cache` bypasses both lookup and write for that
   invocation (useful when iterating on a prompt and wanting a
   guaranteed-fresh call without waiting for the hash to change).
@@ -152,6 +160,10 @@ editing one file in a multi-module project).
       reuses the cache (no live call on the second run)
 - [ ] `cargo test` passes offline — each test uses its own temp cache
       directory, never a directory shared between tests
+- [x] A response that's never `commit`ted (simulating a downstream
+      lowering/clang failure) is never written to disk, and the next
+      compile of the same input calls the frontend again rather than
+      replaying it (added 2026-07-16, after a live run surfaced this)
 
 **Boundaries specific to this feature:**
 - **Always:** cache only successful `FrontendOutput`s; invalidate
@@ -159,9 +171,10 @@ editing one file in a multi-module project).
   user to manually clear `.naturalc/cache/` after a normal prompt edit);
   re-validate every cache read through the same `serde` + semantic-check
   path as a live response (never trust a cached entry blindly).
-- **Never:** cache a frontend failure; let caching change compile *output*
-  for unchanged input (a hit must produce byte-identical HIR to what the
-  original live call produced).
+- **Never:** cache a frontend failure, or a response that never made it
+  through lowering and clang (see `Frontend::commit`); let caching change
+  compile *output* for unchanged input (a hit must produce byte-identical
+  HIR to what the original live call produced).
 - **Known limitation (accepted for this feature's MVP):** the hash uses
   Rust's `std::hash::DefaultHasher` (SipHash), whose output is not
   guaranteed stable across Rust compiler versions. A toolchain upgrade may

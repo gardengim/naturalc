@@ -1,10 +1,15 @@
 //! `CachingFrontend` -- wraps any [`Frontend`] to skip the live LLM call
-//! when the same `(source, prompt)` pair has already been compiled
-//! successfully. See SPEC.md's "HIR Caching" section for the design.
+//! when the same `(source, prompt)` pair has already been compiled all the
+//! way through to a working binary. See SPEC.md's "HIR Caching" section
+//! for the design.
 //!
 //! `pipeline.rs` never learns this exists: `CachingFrontend<F>` implements
 //! [`Frontend`] itself, so it's a drop-in wrapper around whatever concrete
-//! frontend `main.rs` builds.
+//! frontend `main.rs` builds. The one thing the caller *does* need to know
+//! about (via the plain [`Frontend`] trait, not this type) is to call
+//! [`Frontend::commit`] once it knows the response survived lowering and
+//! clang -- see that method's doc comment for why the write is deferred
+//! that long instead of happening inside `compile_to_hir` itself.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -38,6 +43,13 @@ pub struct CachingFrontend<F: Frontend> {
     cache_dir: PathBuf,
     prompt: &'static str,
     log: RefCell<HashMap<String, CacheOutcome>>,
+    /// A cache-miss response staged in memory, keyed by `file`, not yet
+    /// written to disk -- `compile_to_hir` populates this on a miss instead
+    /// of writing immediately; [`Frontend::commit`] is what actually
+    /// persists it, once the caller knows the response survived lowering
+    /// *and* clang. A response that never gets `commit`ted (the pipeline
+    /// fails downstream) is simply dropped, never touching disk.
+    pending: RefCell<HashMap<String, (PathBuf, FrontendOutput)>>,
 }
 
 impl<F: Frontend> CachingFrontend<F> {
@@ -50,7 +62,13 @@ impl<F: Frontend> CachingFrontend<F> {
     /// Used by tests to simulate a `SYSTEM_PROMPT` edit without touching
     /// the real constant; production code always goes through [`Self::new`].
     fn with_prompt(inner: F, cache_dir: impl Into<PathBuf>, prompt: &'static str) -> Self {
-        Self { inner, cache_dir: cache_dir.into(), prompt, log: RefCell::new(HashMap::new()) }
+        Self {
+            inner,
+            cache_dir: cache_dir.into(),
+            prompt,
+            log: RefCell::new(HashMap::new()),
+            pending: RefCell::new(HashMap::new()),
+        }
     }
 
     /// The hit/miss outcome recorded for `file` by the most recent call to
@@ -82,14 +100,24 @@ impl<F: Frontend> Frontend for CachingFrontend<F> {
 
         self.record(file, CacheOutcome::Miss);
         let output = self.inner.compile_to_hir(source, file)?;
-        // Best-effort: a cache write failure (permissions, disk full) must
-        // never fail the compile that just succeeded.
-        let _ = write_entry(&path, &output);
+        // Staged, not written -- see `commit`. A later `compile_to_hir` for
+        // the same file (a frontend retry) simply overwrites this entry;
+        // only the eventually-successful attempt's output should ever be
+        // eligible to persist.
+        self.pending.borrow_mut().insert(file.to_string(), (path, output.clone()));
         Ok(output)
     }
 
     fn cache_outcome(&self, file: &str) -> Option<CacheOutcome> {
         self.outcome_for(file)
+    }
+
+    fn commit(&self, file: &str) {
+        if let Some((path, output)) = self.pending.borrow_mut().remove(file) {
+            // Best-effort: a cache write failure (permissions, disk full)
+            // must never fail the compile that just succeeded.
+            let _ = write_entry(&path, &output);
+        }
     }
 }
 
@@ -262,11 +290,39 @@ mod tests {
 
         cached.compile_to_hir("some source", "main.txt").expect("first call should succeed");
         assert_eq!(cached.outcome_for("main.txt"), Some(CacheOutcome::Miss));
+        cached.commit("main.txt");
 
         cached.compile_to_hir("some source", "main.txt").expect("second call should succeed");
         assert_eq!(cached.outcome_for("main.txt"), Some(CacheOutcome::Hit));
 
         assert_eq!(calls.get(), 1, "the inner frontend should only be called once");
+    }
+
+    #[test]
+    fn a_response_that_is_never_committed_is_not_cached() {
+        // Simulates the real bug this staged-write design fixes: a
+        // response that later fails lowering/clang must never poison the
+        // cache -- the next run should call the inner frontend again, not
+        // replay the same broken response forever.
+        let dir = ScratchCacheDir::new("never-committed");
+        let calls = Rc::new(Cell::new(0));
+        let cached = CachingFrontend::new(CountingFrontend::succeeding(calls.clone(), hello_world_module()), &dir.0);
+
+        cached.compile_to_hir("some source", "main.txt").expect("first call should succeed");
+        assert_eq!(cached.outcome_for("main.txt"), Some(CacheOutcome::Miss));
+        // No `commit` call -- the pipeline never reached one, as if
+        // lowering or clang had failed downstream.
+
+        let path = cached.entry_path("some source", SYSTEM_PROMPT);
+        assert!(!path.exists(), "an uncommitted response should never be written to disk");
+
+        cached.compile_to_hir("some source", "main.txt").expect("second call should succeed");
+        assert_eq!(
+            cached.outcome_for("main.txt"),
+            Some(CacheOutcome::Miss),
+            "without a commit, the second call must call the inner frontend again, not replay a cached miss"
+        );
+        assert_eq!(calls.get(), 2);
     }
 
     #[test]
@@ -280,6 +336,7 @@ mod tests {
 
         as_dyn.compile_to_hir("some source", "main.txt").expect("first call should succeed");
         assert_eq!(as_dyn.cache_outcome("main.txt"), Some(CacheOutcome::Miss));
+        as_dyn.commit("main.txt");
 
         as_dyn.compile_to_hir("some source", "main.txt").expect("second call should succeed");
         assert_eq!(as_dyn.cache_outcome("main.txt"), Some(CacheOutcome::Hit));
@@ -317,6 +374,7 @@ mod tests {
         let frontend_a =
             CachingFrontend::new(CountingFrontend::succeeding(calls_a.clone(), hello_world_module()), &dir.0);
         frontend_a.compile_to_hir("some source", "main.txt").expect("first provider should succeed");
+        frontend_a.commit("main.txt");
 
         let frontend_b =
             CachingFrontend::new(CountingFrontend::succeeding(calls_b.clone(), hello_world_module()), &dir.0);
@@ -371,6 +429,7 @@ mod tests {
         let cached = CachingFrontend::new(inner, &dir.0);
 
         cached.compile_to_hir("some source", "main.txt").expect("an error diagnostic doesn't fail the call itself");
+        cached.commit("main.txt");
         cached.compile_to_hir("some source", "main.txt").expect("second call should hit the cache");
 
         assert_eq!(calls.get(), 1, "error-diagnostic output should still be cached");
@@ -388,6 +447,7 @@ mod tests {
         let cached = CachingFrontend::new(inner, &dir.0);
 
         cached.compile_to_hir("some source", "main.txt").expect("first call should succeed");
+        cached.commit("main.txt");
         let second = cached
             .compile_to_hir("some source", "main.txt")
             .expect("second call should hit the cache");
@@ -413,6 +473,7 @@ mod tests {
         let cached = CachingFrontend::new(inner, &dir.0);
 
         cached.compile_to_hir("some source", "main.txt").expect("first call should succeed");
+        cached.commit("main.txt");
         let second = cached
             .compile_to_hir("some source", "main.txt")
             .expect("second call should hit the cache");
@@ -458,6 +519,7 @@ mod tests {
 
         let first = cached.compile_to_hir("some source", "main.txt").expect("first call should succeed");
         assert_eq!(first.usage, Some(TokenUsage { input_tokens: 100, output_tokens: 50 }));
+        cached.commit("main.txt");
 
         let second = cached.compile_to_hir("some source", "main.txt").expect("second call should hit the cache");
         assert_eq!(second.usage, None, "a cache hit spends no tokens, so usage should be None");

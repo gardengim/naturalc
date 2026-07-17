@@ -201,13 +201,25 @@ pub trait Frontend {
     fn cache_outcome(&self, _file: &str) -> Option<CacheOutcome> {
         None
     }
+
+    /// Called by the pipeline once `file`'s `compile_to_hir` output has been
+    /// proven good all the way through -- lowered *and* linked/assembled by
+    /// clang without error, not just semantically valid HIR. Only
+    /// [`CachingFrontend`] does anything with this (persists the pending
+    /// write for `file`, which `compile_to_hir` stages in memory rather than
+    /// writing immediately); every other frontend's default no-op is
+    /// correct as-is. This is what keeps a response that fails at the
+    /// clang/LLVM-verifier step (a real lowering bug, not an LLM mistake)
+    /// from being cached and silently replayed on the next run instead of
+    /// giving the model another chance.
+    fn commit(&self, _file: &str) {}
 }
 
-/// Forwards both [`Frontend`] methods to the boxed value's own
+/// Forwards every [`Frontend`] method to the boxed value's own
 /// implementation -- without this, a `Box<dyn Frontend>` wrapped in
-/// [`CachingFrontend`] would silently use this trait's *default*
-/// `cache_outcome` (always `None`) instead of dispatching to whatever the
-/// boxed frontend actually implements.
+/// [`CachingFrontend`] would silently use this trait's *default* methods
+/// (always a no-op/`None`) instead of dispatching to whatever the boxed
+/// frontend actually implements.
 impl Frontend for Box<dyn Frontend> {
     fn compile_to_hir(&self, source: &str, file: &str) -> Result<FrontendOutput, FrontendError> {
         self.as_ref().compile_to_hir(source, file)
@@ -215,6 +227,10 @@ impl Frontend for Box<dyn Frontend> {
 
     fn cache_outcome(&self, file: &str) -> Option<CacheOutcome> {
         self.as_ref().cache_outcome(file)
+    }
+
+    fn commit(&self, file: &str) {
+        self.as_ref().commit(file)
     }
 }
 
