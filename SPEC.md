@@ -1205,6 +1205,89 @@ to exactly the env vars already documented above.
 **Dependencies:** none. **Files likely touched:** `Cargo.toml` (+
 `dotenvy`), `src/main.rs`, `.gitignore`, `tests/cli_flags.rs`.
 
+## Unary Operators: negation and boolean `not` (Post-MVP, confirmed 2026-07-17)
+
+**Objective:** `-5` and "not this flag" are missing entirely today — the
+only way to negate a number is `0 - 5`, and there is no way to invert a
+`bool` at all. This is a genuine gap, not a deliberate MVP cut (unlike
+generics/closures/GC): every other mainstream language treats unary
+negation and boolean negation as basic, unremarkable operators, and their
+absence is the kind of thing that trips up plain-English input in ordinary
+ways ("if the number is NOT negative", "the opposite of this condition").
+
+- **New `Expr::Unary { op: UnaryOp, value: Box<Expr>, ty: Ty }`** — a
+  dedicated variant, not folded into `BinOp`. `BinOp` structurally implies
+  two operands (`lhs`/`rhs`); forcing a unary operator through it (e.g. via
+  a dummy second operand) would violate the HIR's existing "every node kind
+  is explicit, no coercion tricks" stance that the no-wildcard-match
+  pattern in `prompt.rs` exists to enforce.
+- **`UnaryOp` is one of two lowercase strings:** `"neg"` (arithmetic
+  negation: `i64 -> i64` or `f64 -> f64`, `ty` must match `value`'s type
+  exactly) and `"not"` (boolean negation: `bool -> bool`). No bitwise-not:
+  there are currently zero bitwise operators (`&`/`|`/`^`/`<<`/`>>`)
+  anywhere in the language, so an isolated bitwise-not would be
+  inconsistent scope creep for what is otherwise a small, well-bounded
+  feature — bitwise operators, if ever wanted, are a separate, larger
+  decision to make as a group.
+- **No placement restriction.** Unlike `Concat`/`to_str` (print-argument-
+  only, to avoid needing a runtime string value or heap allocation), a
+  `Unary` expression may appear anywhere an ordinary expression can: `let`,
+  `assign`, `return`, a function argument, or nested inside another
+  expression (including another `Unary` or a `Binary`). There is no
+  architectural reason to restrict it — `neg`/`not` need no allocation and
+  produce an ordinary scalar value exactly like their operand's type.
+- **Validation:** `"neg"` on a non-numeric operand (`bool`, `str`, array,
+  ADT) is a semantic error naming the mismatch; `"not"` on a non-`bool`
+  operand is likewise a semantic error — same distinct-error shape as the
+  existing `BinOp` operand-type-mismatch check.
+- **Lowering:** `"neg"` on `i64` emits `sub i64 0, %x` (LLVM has no
+  dedicated integer negate instruction); `"neg"` on `f64` emits `fneg
+  double %x` (LLVM's dedicated float-negate instruction); `"not"` emits
+  `xor i1 %x, true`. No new libc declarations, no new traps, no change to
+  any existing lowering path.
+
+**Acceptance criteria:**
+- [ ] `Expr::Unary` parses; `"neg"` type-checks `i64 -> i64` and `f64 ->
+      f64`; `"not"` type-checks `bool -> bool`; `ty` must exactly match
+      (`"neg"`) or be `bool` (`"not"`), same as every other typed `Expr`
+      node
+- [ ] `"neg"` on a `bool`/`str`/array/ADT operand is a semantic error
+      naming the mismatch; `"not"` on a non-`bool` operand is likewise a
+      distinct semantic error
+- [ ] A `Unary` expression is legal anywhere an ordinary `Expr` is --
+      `let`, `assign`, `return`, a function argument, nested inside
+      `Binary`/another `Unary` -- no schema-level restriction exists
+      (verified by a fixture using it in each of these positions)
+- [ ] Lowering emits `sub i64 0, ...` for integer `"neg"`, `fneg double
+      ...` for float `"neg"`, and `xor i1 ..., true` for `"not"`; each has
+      at least one lowering test (Checkpoint B's invariant, carried
+      forward)
+- [ ] An e2e fixture using both operators (e.g. a negative-number
+      computation and an inverted boolean flag controlling a `cond_jump`)
+      compiles, links, and runs, printing the correct result
+- [ ] `SYSTEM_PROMPT` updated with the new `Expr::Unary` shape and a
+      few-shot example; prompt/schema sync tests updated (no-wildcard
+      matches over `Expr`/new `UnaryOp` force this, per the existing
+      `prompt.rs` pattern)
+- [ ] `cargo test` offline-green; clippy clean
+
+**Boundaries specific to this feature:**
+- **Always:** validate operand type before lowering (never let a
+  type-mismatched `Unary` reach LLVM IR generation); keep `"neg"`/`"not"`
+  exactly type-preserving (no implicit coercion, matching every other
+  `Expr` node's existing "no implicit coercions anywhere" rule).
+- **Ask first:** adding bitwise operators (bitwise-not or otherwise) --
+  explicitly out of scope for this pass, a separate decision if ever
+  wanted.
+- **Never:** restrict where `Unary` may appear the way `Concat`/`to_str`
+  are restricted -- there is no allocation/runtime-value reason to, and
+  doing so anyway would be an inconsistent, unmotivated restriction.
+
+**Dependencies:** none. **Files likely touched:** `src/hir.rs` (new
+`Expr::Unary`, `UnaryOp`), `src/lower.rs` (three new lowering cases),
+`src/frontend/prompt.rs` (new `Expr` shape + few-shot example),
+`tests/fixtures/*`, `tests/hir_validate.rs`, `tests/e2e_backend.rs`.
+
 ## Project Structure
 
 ```

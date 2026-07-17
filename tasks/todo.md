@@ -125,3 +125,19 @@ per task: `tasks/plan.md`.
 - [x] Task 37: `effort_wire_shape` resolution + Claude's `ThinkingBudgetTokens` shape (M)
 - [x] Task 38: Gemini per-model effort capability resolution (`gemini-3` -> `thinkingLevel`) (S) -- independent of Tasks 34-37, can run any time
 - [~] **Checkpoint O:** all SPEC.md "Provider Registry" acceptance criteria met (165 lib + 2 + 7 + 27 + 59 passing, up from 150 at Task 34's start); clippy clean -- done. Live check (user-run) that a legacy-Claude/Gemini-3 `--model`+`--effort` run actually hits the newly-resolved wire shape still pending, same protocol as every prior checkpoint
+
+## Phase 13: Unary operators -- negation and boolean `not` (post-MVP; SPEC "Unary Operators", confirmed 2026-07-17)
+
+`-5` and boolean inversion are missing entirely today (only `0 - 5` works;
+no way to negate a `bool` at all) -- a genuine gap, not a deliberate MVP
+cut. New `Expr::Unary { op: UnaryOp, value, ty }` with `UnaryOp` =
+`Neg`(`i64`/`f64`) or `Not`(`bool`); no bitwise-not (no bitwise ops exist
+anywhere yet); no placement restriction (unlike `Concat`/`to_str`, since
+no allocation is involved). Per "back end before front end": schema +
+lowering + fixture/e2e land first, `SYSTEM_PROMPT` second. Details,
+acceptance criteria, and verification per task: `tasks/plan.md`.
+
+- [ ] Task 39: `Expr::Unary` -- HIR schema, validation, lowering, fixture + e2e (M)
+- [ ] **Checkpoint P:** backend complete; `cargo test` offline-green; `unary_ops.json` e2e passes; every new node kind has a lowering test; human review before touching `SYSTEM_PROMPT`
+- [ ] Task 40: `SYSTEM_PROMPT` update for `Expr::Unary` (S) -- depends on Task 39
+- [ ] **Checkpoint Q:** all SPEC.md "Unary Operators" acceptance criteria met; `cargo test` offline-green; clippy clean; live check (user-run) that plain-English negation/"not" phrasing produces correct `Unary` HIR

@@ -190,6 +190,25 @@ wire-format open question resolved first — see SPEC Open Question 4).
 - [x] Acceptance criteria met; `cargo test` offline-green; clippy clean
 - [ ] Live check (user-run): `.env`-supplied credential works end-to-end; real shell env var overrides a conflicting `.env` value
 
+### Phase 12: Provider Registry -- generic adapters + per-model capability resolution (post-MVP; SPEC "Provider Registry", confirmed 2026-07-17)
+
+- [x] Task 34: `GenericFrontend` (OpenAI-compatible) + migrate `OpenAIFrontend`
+- [x] Task 35: Add `AnthropicCompatible` branch + migrate `ClaudeFrontend`
+- [x] Task 36: Extensibility proof -- test-only third `ProviderSpec`
+- [x] Task 37: `effort_wire_shape` resolution + Claude's `ThinkingBudgetTokens` shape
+- [x] Task 38: Gemini per-model effort capability resolution
+
+### Checkpoint O: Provider Registry spec complete
+- [x] Acceptance criteria met (one noted implementation deviation, see SPEC.md); `cargo test` offline-green; clippy clean
+- [ ] Live check (user-run): legacy-Claude/Gemini-3 `--model`+`--effort` run hits the newly-resolved wire shape
+
+### Phase 13: Unary operators -- negation and boolean `not` (post-MVP; SPEC "Unary Operators", confirmed 2026-07-17)
+
+- [ ] Task 39: `Expr::Unary` -- HIR schema, validation, lowering, fixture + e2e
+- [ ] Checkpoint P: backend complete
+- [ ] Task 40: `SYSTEM_PROMPT` update for `Expr::Unary`
+- [ ] Checkpoint Q: feature complete
+
 ## Task Details
 
 ---
@@ -1906,6 +1925,115 @@ network call.
       gemini-3-... --effort low` run (if/when such a model is reachable)
       actually hit the newly-resolved wire shape -- offline tests prove
       the *logic*, not that a real provider accepts the resulting request
+
+---
+
+## Task 39: `Expr::Unary` -- HIR schema, validation, lowering, fixture + e2e
+
+**Description:** Add `UnaryOp { Neg, Not }` and `Expr::Unary { op: UnaryOp,
+value: Box<Expr>, ty: Ty }` to `src/hir.rs`. `validate_expr`'s new arm:
+recursively validate `value`; `Neg` requires `value.ty()` in `{I64, F64}`
+(reject `Bool`/`Str`/`Array`/`Adt`/`Box` with a semantic error naming the
+mismatch); `Not` requires `value.ty() == Bool` (reject anything else,
+distinct error); declared `ty` must equal `value.ty()` for `Neg` and `Bool`
+for `Not`, checked the same way `Binary`'s result-type check works today
+(`src/hir.rs`, `validate_expr`, `Expr::Binary` arm). `lower_expr`'s new arm
+(`src/lower.rs`) calls a new `unary_instruction(op: UnaryOp, ty: &Ty, v:
+&str) -> Result<String, LowerError>`: `(Neg, I64) => format!("sub i64 0,
+{v}")`, `(Neg, F64) => format!("fneg double {v}")`, `(Not, Bool) =>
+format!("xor i1 {v}, true")` -- `Not`/`Bool` is the only valid `(Not, _)`
+pair per validation, so no other arms needed. New fixture
+`tests/fixtures/unary_ops.json`: a function using `neg` on both an `i64`
+and an `f64` value, and `not` on a `bool` controlling a `cond_jump`, printing
+a derived result -- modeled on `arithmetic.json`/`float_arithmetic.json`'s
+shape. Add to `tests/hir_validate.rs` (parses/validates) and
+`tests/e2e_backend.rs` (compiles, links, runs, asserts stdout/exit code),
+plus malformed-fixture tests for both type-mismatch cases (naming the
+distinct errors, matching the existing `BinOp` mismatch test pattern).
+
+**Acceptance criteria:**
+- [ ] `Expr::Unary`/`UnaryOp` parse; `Neg` type-checks `i64->i64`/`f64->f64`;
+      `Not` type-checks `bool->bool`; declared `ty` must match exactly
+- [ ] `Neg` on a `bool`/`str`/array/ADT operand is a semantic error naming
+      the mismatch; `Not` on a non-`bool` operand is a distinct semantic error
+- [ ] A `Unary` expression validates in every ordinary `Expr` position --
+      `let`, `assign`, `return`, a function argument, nested inside
+      `Binary`/another `Unary` -- proven by the new fixture using at least
+      two of these positions
+- [ ] Lowering emits `sub i64 0, ...` for integer `Neg`, `fneg double ...`
+      for float `Neg`, `xor i1 ..., true` for `Not`; each has at least one
+      lowering unit test
+- [ ] `unary_ops.json` fixture compiles, links, and runs correctly
+      (offline e2e, clang-gated, same as every other fixture)
+- [ ] `cargo test` offline-green; clippy clean
+
+**Verification:**
+- [ ] `cargo test` offline-green; clippy clean; no live API key needed
+
+**Dependencies:** none.
+**Files likely touched:** `src/hir.rs`, `src/lower.rs`,
+`tests/fixtures/unary_ops.json`, `tests/hir_validate.rs`,
+`tests/e2e_backend.rs`
+**Estimated scope:** M
+
+---
+
+## Checkpoint P: Unary operators backend complete
+
+- [ ] `cargo test` offline-green; clippy clean; `unary_ops.json` e2e passes
+- [ ] Every new node kind (`Expr::Unary`, both `UnaryOp` variants) has at
+      least one lowering test (Checkpoint B's invariant, carried forward)
+- [ ] Human review before touching `SYSTEM_PROMPT` (per "back end before
+      front end")
+
+---
+
+## Task 40: `SYSTEM_PROMPT` update for `Expr::Unary`
+
+**Description:** Add the `Expr::Unary` shape to `SYSTEM_PROMPT`'s `Expr`
+tagged-union documentation (alongside the existing `Binary` entry), naming
+both `UnaryOp` strings (`"neg"`, `"not"`) and their type rules. Add one
+few-shot example exercising both operators (e.g. a negative computed value
+printed via `to_str`/`concat`, or a boolean flag inverted to drive a
+`cond_jump` -- pick whichever reads most naturally against the input-example
+style already used elsewhere in the prompt). In `prompt.rs`: add the
+`Expr::Unary { .. } => "unary"` arm to `expr_kind_name`; add `fn
+unary_op_kind_name(op: UnaryOp) -> &'static str` mirroring
+`bin_op_kind_name`; extend whatever exhaustive-enumeration helper
+(`every_bin_op()`-style) feeds the "`SYSTEM_PROMPT` mentions every kind
+name" test with a `every_unary_op()` equivalent, so the test fails to
+compile/pass if `UnaryOp` ever gains a variant without a matching prompt
+update.
+
+**Acceptance criteria:**
+- [ ] `SYSTEM_PROMPT` documents `Expr::Unary`'s JSON shape and both
+      `UnaryOp` values with their type rules
+- [ ] A few-shot example uses at least one `Unary` expression
+- [ ] `expr_kind_name`/`unary_op_kind_name` exist and are exhaustive
+      (no-wildcard match, matching the existing `bin_op_kind_name` pattern)
+- [ ] The existing "`SYSTEM_PROMPT` mentions every HIR node kind" test
+      (and its `BinOp`-equivalent for `UnaryOp`) passes, and would fail if
+      `Unary`/`UnaryOp` weren't mentioned -- verified by the test itself
+      exercising the new kind names
+- [ ] `cargo test` offline-green; clippy clean
+
+**Verification:**
+- [ ] `cargo test` offline-green; clippy clean; no live API key needed
+
+**Dependencies:** Task 39 (needs `Expr::Unary`/`UnaryOp` to exist).
+**Files likely touched:** `src/frontend/prompt.rs`
+**Estimated scope:** S
+
+---
+
+## Checkpoint Q: Unary operators feature complete
+
+- [ ] All acceptance criteria in SPEC.md's "Unary Operators" section
+      checked off
+- [ ] `cargo test` offline-green; clippy clean
+- [ ] Live check (user-run, same protocol as every prior checkpoint): a
+      plain-English input using negative numbers or "not"/"opposite of"
+      phrasing produces correct `Unary` HIR from a real provider
 
 ---
 
