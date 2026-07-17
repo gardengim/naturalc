@@ -11,6 +11,7 @@ use naturalc::{hir, link, pipeline};
 const CACHE_DIR: &str = ".naturalc/cache";
 
 fn main() {
+    load_dotenv();
     let args = Args::parse();
 
     if args.verbose {
@@ -38,6 +39,29 @@ fn main() {
         run_backend(&args, &cached);
     } else {
         run_backend(&args, built_frontend.as_ref());
+    }
+}
+
+/// Loads `.env` from the current working directory only -- never
+/// `dotenvy::dotenv()`'s default of walking up parent directories, which
+/// risks silently picking up an unrelated project's `.env` when naturalc
+/// runs from a nested working directory. Fills in only environment
+/// variables not already set in the real environment (`from_path`'s own
+/// default behavior, not `from_path_override`) -- a real env var set
+/// before naturalc ran always wins over the same key in `.env`. A missing
+/// `.env` is not an error; a `.env` that exists but fails to parse (or
+/// isn't readable) is a clear usage error, exit code 2, per this
+/// project's "0 success, 1 compile error, 2 usage error" convention --
+/// never silently ignored, since a malformed file the user clearly meant
+/// to use is a real mistake worth surfacing.
+fn load_dotenv() {
+    match dotenvy::from_path(".env") {
+        Ok(()) => {}
+        Err(dotenvy::Error::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            eprintln!("naturalc: failed to load `.env`: {e}");
+            std::process::exit(2);
+        }
     }
 }
 

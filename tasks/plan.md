@@ -179,10 +179,10 @@ wire-format open question resolved first — see SPEC Open Question 4).
 
 ### Phase 11: Compilation configuration (post-MVP; SPEC "Compilation Configuration: `.env` support", confirmed 2026-07-17)
 
-- [ ] Task 32: `.env` support via `dotenvy` (cwd-only, non-overriding)
+- [x] Task 32: `.env` support via `dotenvy` (cwd-only, non-overriding)
 
 ### Checkpoint M: `.env` support complete
-- [ ] Acceptance criteria met; `cargo test` offline-green; clippy clean
+- [x] Acceptance criteria met; `cargo test` offline-green; clippy clean
 - [ ] Live check (user-run): `.env`-supplied credential works end-to-end; real shell env var overrides a conflicting `.env` value
 
 ## Task Details
@@ -1494,19 +1494,19 @@ binary (`Command::new(env!("CARGO_BIN_EXE_naturalc"))`) with a controlled
 with the test process itself.
 
 **Acceptance criteria:**
-- [ ] No `.env` file present → behavior unchanged (existing `cargo test`
+- [x] No `.env` file present → behavior unchanged (existing `cargo test`
       suite, which never creates a `.env`, stays green as-is — this is
       the "no regression" proof, not a new assertion)
-- [ ] New integration test in `tests/cli_flags.rs`: a temp dir with no
+- [x] New integration test in `tests/cli_flags.rs`: a temp dir with no
       `.env`, running `naturalc --list-models` there (`.current_dir`,
       needs no input files, no network, no key) exits 0 with normal
       output — proves the missing-file path is a true no-op end to end
-- [ ] New integration test: a temp dir with a malformed `.env` (e.g. a
+- [x] New integration test: a temp dir with a malformed `.env` (e.g. a
       line with no `=`), same `--list-models` invocation, exits 2 with a
       clear stderr message mentioning `.env` — proves malformed input is
       surfaced, not silently ignored or a panic
-- [ ] `.env` is listed in `.gitignore`
-- [ ] `cargo clippy -- -D warnings` clean
+- [x] `.env` is listed in `.gitignore`
+- [x] `cargo clippy -- -D warnings` clean
 
 **Explicitly deferred to a live check, not an offline test (documented
 here, not silently skipped):** whether a `.env`-supplied credential that
@@ -1525,9 +1525,9 @@ actually gets used (surfaces as an auth error from the provider, proving
 the shell's value won).
 
 **Verification:**
-- [ ] `cargo test` offline-green (existing suite + the two new
-      `cli_flags.rs` tests)
-- [ ] `cargo clippy -- -D warnings` clean
+- [x] `cargo test` offline-green (131+2+7+27+59 passing, incl. the two
+      new `cli_flags.rs` tests)
+- [x] `cargo clippy -- -D warnings` clean
 - [ ] Live check per the note above (user-run)
 
 **Dependencies:** none.
@@ -1539,7 +1539,7 @@ the shell's value won).
 
 ## Checkpoint M: `.env` support complete
 
-- [ ] `.env` support acceptance criteria above all met; `cargo test`
+- [x] `.env` support acceptance criteria above all met; `cargo test`
       offline-green; clippy clean
 - [ ] Live check (user-run): a `.env`-supplied credential works
       end-to-end, and a real shell env var overrides a conflicting `.env`

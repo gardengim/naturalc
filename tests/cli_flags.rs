@@ -144,6 +144,34 @@ fn emit_hir_prints_valid_pretty_printed_hir_json_to_stdout() {
 }
 
 #[test]
+fn missing_dotenv_file_is_a_true_no_op() {
+    // No `.env` in the scratch dir -- `--list-models` needs no key, no
+    // network, no `<INPUT>`, so this proves the missing-file path doesn't
+    // change behavior at all, not just "doesn't crash".
+    let scratch = ScratchDir::new("dotenv-missing");
+
+    let run = naturalc(&["--list-models"], &scratch.0);
+    assert!(run.status.success(), "should succeed with no .env present: {:?}", run.stderr);
+    assert!(run.stderr.is_empty(), "no .env-related message should print when there is no .env: {:?}", run.stderr);
+
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert!(stdout.contains("claude:") && stdout.contains("openai:") && stdout.contains("gemini:"));
+}
+
+#[test]
+fn malformed_dotenv_file_produces_a_clear_error_and_exits_2() {
+    let scratch = ScratchDir::new("dotenv-malformed");
+    std::fs::write(scratch.0.join(".env"), "THIS_LINE_HAS_NO_EQUALS_SIGN\n")
+        .expect("scratch .env should be writable");
+
+    let run = naturalc(&["--list-models"], &scratch.0);
+    assert_eq!(run.status.code(), Some(2), "a malformed .env should be a usage error: {:?}", run);
+
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(stderr.contains(".env"), "error should mention .env: {stderr}");
+}
+
+#[test]
 fn optimization_level_2_applies_and_binary_is_still_correct() {
     if !clang_available() {
         eprintln!("skipping: clang not found on PATH");

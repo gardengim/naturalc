@@ -91,5 +91,5 @@ decision. `dotenvy::from_path` already implements the required "real env
 always wins" precedence as its own default, so no custom logic needed for
 that part. Details, acceptance criteria, and verification: `tasks/plan.md`.
 
-- [ ] Task 32: `.env` support via `dotenvy` (cwd-only, non-overriding) (S)
-- [ ] **Checkpoint M:** acceptance criteria met; `cargo test` offline-green; clippy clean; live check (user-run) pending
+- [x] Task 32: `.env` support via `dotenvy` (cwd-only, non-overriding) (S)
+- [~] **Checkpoint M:** acceptance criteria met; `cargo test` offline-green (131+2+7+27+59); clippy clean -- done. Live check (user-run) still pending
