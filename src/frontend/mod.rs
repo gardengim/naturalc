@@ -48,6 +48,44 @@ impl Provider {
     }
 }
 
+/// Reasoning/thinking effort level, threaded from `--effort` into every
+/// provider's request. Per-provider wire mapping resolved in SPEC.md's Open
+/// Questions §4 (Task 22.5): Claude gets a top-level `output_config.effort`
+/// field, OpenAI a `reasoning.effort` field, Gemini a numeric
+/// `generationConfig.thinkingConfig.thinkingBudget` (its default model,
+/// `gemini-2.5-pro`, is 2.5-generation and has no named-level field).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+#[value(rename_all = "lower")]
+pub enum Effort {
+    Low,
+    Medium,
+    High,
+}
+
+impl Effort {
+    /// The wire-level string Claude's `output_config.effort` and OpenAI's
+    /// `reasoning.effort` both expect verbatim.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Effort::Low => "low",
+            Effort::Medium => "medium",
+            Effort::High => "high",
+        }
+    }
+
+    /// Gemini 2.5-generation models have no named effort level -- only a
+    /// numeric `thinkingBudget` token count. These are arbitrary but
+    /// ordered budgets (effort is a behavioral signal here, not a precise
+    /// contract) within `gemini-2.5-pro`'s documented range.
+    pub fn as_gemini_thinking_budget(self) -> u32 {
+        match self {
+            Effort::Low => 1024,
+            Effort::Medium => 8192,
+            Effort::High => 24576,
+        }
+    }
+}
+
 /// One model a provider is known to support -- used by `--list-models`.
 /// Static today (each provider's single hardcoded default), but the
 /// `Result`-returning functions that produce these (`claude::known_models`
@@ -123,17 +161,20 @@ fn select_provider_from(
 /// provider's usual environment variable (e.g. `ANTHROPIC_API_KEY`). `model`
 /// (from `--model`) takes precedence if given; otherwise falls back to that
 /// provider's usual model environment variable (e.g. `CLAUDE_MODEL`), then
-/// its hardcoded default. Any other provider-specific overrides (base URL)
-/// always come from the environment.
+/// its hardcoded default. `effort` (from `--effort`) is threaded into every
+/// request this frontend sends if given; `None` sends no effort-related
+/// field at all, preserving today's behavior exactly. Any other
+/// provider-specific overrides (base URL) always come from the environment.
 pub fn build_frontend(
     provider: Provider,
     api_key: Option<String>,
     model: Option<String>,
+    effort: Option<Effort>,
 ) -> Result<Box<dyn Frontend>, FrontendError> {
     match provider {
-        Provider::Claude => Ok(Box::new(ClaudeFrontend::from_env(api_key, model)?)),
-        Provider::OpenAI => Ok(Box::new(OpenAIFrontend::from_env(api_key, model)?)),
-        Provider::Gemini => Ok(Box::new(GeminiFrontend::from_env(api_key, model)?)),
+        Provider::Claude => Ok(Box::new(ClaudeFrontend::from_env(api_key, model, effort)?)),
+        Provider::OpenAI => Ok(Box::new(OpenAIFrontend::from_env(api_key, model, effort)?)),
+        Provider::Gemini => Ok(Box::new(GeminiFrontend::from_env(api_key, model, effort)?)),
     }
 }
 
@@ -365,7 +406,7 @@ mod tests {
         // the failure path is reachable and well-formed, not the specific
         // key state of this process (which the test doesn't control).
         for provider in [Provider::Claude, Provider::OpenAI, Provider::Gemini] {
-            match build_frontend(provider, None, None) {
+            match build_frontend(provider, None, None, None) {
                 Ok(_) => {} // a key happens to be set in this environment
                 Err(e) => assert!(!e.to_string().is_empty()),
             }
@@ -377,7 +418,7 @@ mod tests {
         // Regardless of this process's real env, an explicit key should
         // always be enough to construct successfully.
         for provider in [Provider::Claude, Provider::OpenAI, Provider::Gemini] {
-            let frontend = build_frontend(provider, Some("explicit-test-key".to_string()), None);
+            let frontend = build_frontend(provider, Some("explicit-test-key".to_string()), None, None);
             assert!(frontend.is_ok(), "explicit key should be sufficient for {provider:?}");
         }
     }
@@ -397,6 +438,32 @@ mod tests {
         let listing = list_models(Some(Provider::Gemini)).expect("static listing never fails");
         assert_eq!(listing.len(), 1);
         assert_eq!(listing[0].0, Provider::Gemini);
+    }
+
+    #[test]
+    fn effort_as_str_matches_wire_level_names() {
+        assert_eq!(Effort::Low.as_str(), "low");
+        assert_eq!(Effort::Medium.as_str(), "medium");
+        assert_eq!(Effort::High.as_str(), "high");
+    }
+
+    #[test]
+    fn effort_gemini_thinking_budgets_are_strictly_ordered() {
+        assert!(Effort::Low.as_gemini_thinking_budget() < Effort::Medium.as_gemini_thinking_budget());
+        assert!(Effort::Medium.as_gemini_thinking_budget() < Effort::High.as_gemini_thinking_budget());
+    }
+
+    #[test]
+    fn build_frontend_with_an_effort_level_still_constructs() {
+        for provider in [Provider::Claude, Provider::OpenAI, Provider::Gemini] {
+            let frontend = build_frontend(
+                provider,
+                Some("explicit-test-key".to_string()),
+                None,
+                Some(Effort::Low),
+            );
+            assert!(frontend.is_ok(), "effort should not block construction for {provider:?}");
+        }
     }
 
     #[test]

@@ -664,20 +664,20 @@ all three providers' requests.
   pass it (e.g. auto-detected provider).
 
 **Acceptance criteria:**
-- [ ] `--model` overrides the default for all three providers; `CLAUDE_MODEL`
+- [x] `--model` overrides the default for all three providers; `CLAUDE_MODEL`
       env var works the same way `GEMINI_MODEL`/`OPENAI_MODEL` already do
-- [ ] `--model` flag takes precedence over the env var, matching `--api-key`
-- [ ] `--list-models` runs with no API key set and no `<INPUT>` given, exits 0
-- [ ] `--list-models --provider gemini` prints only Gemini's model(s)
-- [ ] `--list-models` with no `--provider` prints all three, in
+- [x] `--model` flag takes precedence over the env var, matching `--api-key`
+- [x] `--list-models` runs with no API key set and no `<INPUT>` given, exits 0
+- [x] `--list-models --provider gemini` prints only Gemini's model(s)
+- [x] `--list-models` with no `--provider` prints all three, in
       claude/openai/gemini order
-- [ ] Every provider's `known_models`-style function returns
+- [x] Every provider's `known_models`-style function returns
       `Result<Vec<ModelInfo>, FrontendError>` even though today's body is
       infallible — verified by the type signature, not a runtime check
-- [ ] `--effort` is parsed and threaded into all three providers' request
-      construction (exact per-provider wire mapping deferred — see Open
-      Questions)
-- [ ] `cargo test` passes offline; none of the three sub-features requires a
+- [x] `--effort` is parsed and threaded into all three providers' request
+      construction (exact per-provider wire mapping resolved 2026-07-17 —
+      see Open Questions §4)
+- [x] `cargo test` passes offline; none of the three sub-features requires a
       live API key to test
 
 **Boundaries specific to this feature:**

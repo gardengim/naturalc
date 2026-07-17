@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use clap::{Parser, ValueEnum};
 
-use crate::frontend::Provider;
+use crate::frontend::{Effort, Provider};
 
 /// Compile natural language to native machine code.
 #[derive(Parser)]
@@ -59,6 +59,12 @@ pub struct Args {
     #[arg(long = "list-models")]
     pub list_models: bool,
 
+    /// Reasoning/thinking effort level, threaded into the selected
+    /// provider's request. Omitting this flag sends no effort-related field
+    /// at all, preserving each provider's own default behavior.
+    #[arg(long = "effort", value_enum)]
+    pub effort: Option<Effort>,
+
     /// Bypass HIR caching for this invocation: always call the live
     /// frontend, and never read or write `.naturalc/cache/`.
     #[arg(long = "no-cache")]
@@ -83,6 +89,7 @@ impl std::fmt::Debug for Args {
             .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
             .field("model", &self.model)
             .field("list_models", &self.list_models)
+            .field("effort", &self.effort)
             .field("no_cache", &self.no_cache)
             .field("verbose", &self.verbose)
             .finish()
@@ -122,6 +129,7 @@ mod tests {
         assert!(!args.list_models);
         assert!(!args.no_cache);
         assert!(!args.verbose);
+        assert_eq!(args.effort, None);
     }
 
     #[test]
@@ -230,6 +238,19 @@ mod tests {
             Args::try_parse_from(["naturalc", "--list-models"]).expect("should parse without <INPUT>");
         assert!(args.list_models);
         assert!(args.inputs.is_empty());
+    }
+
+    #[test]
+    fn effort_flag_is_parsed() {
+        assert_eq!(parse(&["input.txt", "--effort=low"]).effort, Some(Effort::Low));
+        assert_eq!(parse(&["input.txt", "--effort=medium"]).effort, Some(Effort::Medium));
+        assert_eq!(parse(&["input.txt", "--effort=high"]).effort, Some(Effort::High));
+    }
+
+    #[test]
+    fn invalid_effort_value_is_rejected() {
+        let full = ["naturalc", "input.txt", "--effort=extreme"];
+        assert!(Args::try_parse_from(full).is_err());
     }
 
     #[test]

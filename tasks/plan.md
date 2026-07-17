@@ -141,15 +141,16 @@ wire-format open question resolved first — see SPEC Open Question 4).
 - [x] Task 21: `--model` override + Claude parity (`CLAUDE_MODEL`, `DEFAULT_MODEL` rename)
 - [x] Task 22: `--list-models` (static, live-shaped signature)
 - [x] Task 22.5: Resolve `--effort` per-provider wire mapping (research only)
-- [ ] Task 23: `--effort` reasoning-effort flag, threaded per-provider
+- [x] Task 23: `--effort` reasoning-effort flag, threaded per-provider
 
 ### Checkpoint I: Model selection complete
-- [ ] All acceptance criteria in SPEC's "Model Selection & Reasoning Effort"
-      section checked off
-- [ ] `cargo test` offline-green; clippy clean; none of the three requires a
+- [x] All acceptance criteria in SPEC's "Model Selection & Reasoning Effort"
+      section checked off (offline-verifiable ones)
+- [x] `cargo test` offline-green; clippy clean; none of the three requires a
       live API key to test
 - [ ] Live check (user-run): `--model` override actually changes which model
-      a live call hits (visible in the request or in provider-side logs)
+      a live call hits (visible in the request or in provider-side logs);
+      `--effort` visibly changes response behavior/latency
 
 ### Phase 8: CLI arguments to `main` (post-MVP; SPEC "Post-MVP Language Features" §5, confirmed 2026-07-16)
 
@@ -959,18 +960,23 @@ three request builders; a provider with no effort-equivalent knob silently
 ignores it rather than erroring.
 
 **Acceptance criteria:**
-- [ ] `--effort` is parsed and threaded into all three providers' request
+- [x] `--effort` is parsed and threaded into all three providers' request
       construction
-- [ ] Claude's existing `"adaptive"` behavior is preserved unless the
-      resolved open question explicitly changes it
-- [ ] A provider without an effort-equivalent knob accepts `--effort`
-      without error and without sending a meaningless parameter
+- [x] Claude's existing `"adaptive"` behavior is preserved unless the
+      resolved open question explicitly changes it (unaffected: `--effort`
+      adds a separate `output_config.effort` field, never touching the
+      existing `thinking` config)
+- [x] A provider without an effort-equivalent knob accepts `--effort`
+      without error and without sending a meaningless parameter (moot for
+      all three current providers -- each has a mapping; the `Option`-based
+      wiring means a future provider lacking one would simply never set
+      its field)
 
 **Verification:**
-- [ ] `cargo test` offline-green; clippy clean; no live API key needed
+- [x] `cargo test` offline-green (241 tests); clippy clean; no live API key needed
 
 **Dependencies:** Task 22.5.
-**Files likely touched:** `src/cli.rs`, `src/frontend/{claude,openai,gemini}.rs`
+**Files likely touched:** `src/cli.rs`, `src/frontend/{mod,claude,openai,gemini}.rs`, `src/main.rs`
 **Estimated scope:** M
 
 ---

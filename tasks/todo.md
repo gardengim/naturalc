@@ -54,8 +54,8 @@ Details, acceptance criteria, and verification per task: `tasks/plan.md`.
 - [x] Task 22: `--list-models` (static, live-shaped signature) (S)
 - [x] Task 22.5: Resolve `--effort` per-provider wire mapping (research
       only, resolves SPEC Open Question 4) (XS)
-- [ ] Task 23: `--effort` reasoning-effort flag, threaded per-provider (M) — depends on Task 22.5
-- [ ] **Checkpoint I:** SPEC "Model Selection & Reasoning Effort" criteria met; `cargo test` offline-green; live check that `--model` actually changes the model a live call hits (user-run)
+- [x] Task 23: `--effort` reasoning-effort flag, threaded per-provider (M) — depends on Task 22.5
+- [ ] **Checkpoint I:** SPEC "Model Selection & Reasoning Effort" criteria met (offline-verifiable ones done); `cargo test` offline-green; live check that `--model` actually changes the model a live call hits, and that `--effort` visibly changes response behavior (user-run)
 
 ## Phase 8: CLI arguments to `main` (post-MVP; SPEC "Post-MVP Language Features" §5)
 - [x] Task 24: `exit(code)` intrinsic — callable from any function, terminates the current basic block like `return` (S) — surfaced by `calculator.md`'s divide-by-zero branch, which needs it

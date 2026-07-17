@@ -12,7 +12,7 @@
 use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
 
-use super::{Frontend, FrontendError, FrontendOutput, ModelInfo, TokenUsage, SYSTEM_PROMPT};
+use super::{Effort, Frontend, FrontendError, FrontendOutput, ModelInfo, TokenUsage, SYSTEM_PROMPT};
 
 const API_URL: &str = "https://api.anthropic.com/v1/messages";
 const ANTHROPIC_VERSION: &str = "2023-06-01";
@@ -36,24 +36,32 @@ pub struct ClaudeFrontend {
     api_key: String,
     base_url: String,
     model: String,
+    effort: Option<Effort>,
 }
 
 impl ClaudeFrontend {
     /// Construct a client using `explicit_key` if given (from `--api-key`),
     /// otherwise `ANTHROPIC_API_KEY` from the environment; the optional
     /// `explicit_model` (from `--model`) takes precedence over `CLAUDE_MODEL`
-    /// from the environment.
+    /// from the environment. `effort` (from `--effort`) is threaded into
+    /// every request's `output_config.effort` field if given.
     pub fn from_env(
         explicit_key: Option<String>,
         explicit_model: Option<String>,
+        effort: Option<Effort>,
     ) -> Result<Self, FrontendError> {
         Self::from_config(
             explicit_key.or_else(|| std::env::var("ANTHROPIC_API_KEY").ok()),
             explicit_model.or_else(|| std::env::var("CLAUDE_MODEL").ok()),
+            effort,
         )
     }
 
-    fn from_config(api_key: Option<String>, model: Option<String>) -> Result<Self, FrontendError> {
+    fn from_config(
+        api_key: Option<String>,
+        model: Option<String>,
+        effort: Option<Effort>,
+    ) -> Result<Self, FrontendError> {
         let api_key = api_key.ok_or_else(|| {
             FrontendError::Failed(
                 "ANTHROPIC_API_KEY is not set. Get an API key from \
@@ -67,6 +75,7 @@ impl ClaudeFrontend {
             api_key,
             base_url: API_URL.to_string(),
             model: model.unwrap_or_else(|| DEFAULT_MODEL.to_string()),
+            effort,
         })
     }
 
@@ -78,6 +87,7 @@ impl ClaudeFrontend {
             api_key: api_key.into(),
             base_url: base_url.into(),
             model: DEFAULT_MODEL.to_string(),
+            effort: None,
         }
     }
 }
@@ -88,6 +98,8 @@ struct MessagesRequest<'a> {
     max_tokens: u32,
     system: &'a str,
     thinking: ThinkingConfig<'a>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    output_config: Option<OutputConfig<'a>>,
     messages: Vec<MessageParam<'a>>,
 }
 
@@ -95,6 +107,13 @@ struct MessagesRequest<'a> {
 struct ThinkingConfig<'a> {
     #[serde(rename = "type")]
     kind: &'a str,
+}
+
+/// `--effort`'s wire form for Claude -- a top-level field independent of
+/// `thinking`, not nested inside it (SPEC.md Open Question 4, Task 22.5).
+#[derive(Serialize)]
+struct OutputConfig<'a> {
+    effort: &'a str,
 }
 
 #[derive(Serialize)]
@@ -141,6 +160,7 @@ impl Frontend for ClaudeFrontend {
             max_tokens: MAX_TOKENS,
             system: SYSTEM_PROMPT,
             thinking: ThinkingConfig { kind: "adaptive" },
+            output_config: self.effort.map(|e| OutputConfig { effort: e.as_str() }),
             messages: vec![MessageParam { role: "user", content: source }],
         };
 
@@ -229,16 +249,18 @@ mod tests {
 
     #[test]
     fn missing_api_key_fails_fast_with_a_helpful_message() {
-        let err = ClaudeFrontend::from_config(None, None).expect_err("no key should be an error");
+        let err =
+            ClaudeFrontend::from_config(None, None, None).expect_err("no key should be an error");
         assert!(matches!(err, FrontendError::Failed(_)));
         assert!(err.to_string().contains("ANTHROPIC_API_KEY"));
     }
 
     #[test]
     fn present_api_key_constructs_with_defaults() {
-        let frontend = ClaudeFrontend::from_config(Some("sk-ant-test".to_string()), None)
+        let frontend = ClaudeFrontend::from_config(Some("sk-ant-test".to_string()), None, None)
             .expect("a present key should construct a client");
         assert_eq!(frontend.model, DEFAULT_MODEL);
+        assert_eq!(frontend.effort, None);
     }
 
     #[test]
@@ -246,9 +268,21 @@ mod tests {
         let frontend = ClaudeFrontend::from_config(
             Some("sk-ant-test".to_string()),
             Some("claude-haiku-4-5".to_string()),
+            None,
         )
         .expect("should construct");
         assert_eq!(frontend.model, "claude-haiku-4-5");
+    }
+
+    #[test]
+    fn effort_override_is_honored() {
+        let frontend = ClaudeFrontend::from_config(
+            Some("sk-ant-test".to_string()),
+            None,
+            Some(Effort::Low),
+        )
+        .expect("should construct");
+        assert_eq!(frontend.effort, Some(Effort::Low));
     }
 
     #[test]
@@ -272,6 +306,7 @@ mod tests {
             max_tokens: MAX_TOKENS,
             system: "system prompt",
             thinking: ThinkingConfig { kind: "adaptive" },
+            output_config: None,
             messages: vec![MessageParam { role: "user", content: "hello" }],
         };
         let json: serde_json::Value = serde_json::to_value(&request).unwrap();
@@ -281,6 +316,51 @@ mod tests {
         assert_eq!(json["thinking"]["type"], "adaptive");
         assert_eq!(json["messages"][0]["role"], "user");
         assert_eq!(json["messages"][0]["content"], "hello");
+    }
+
+    #[test]
+    fn output_config_is_omitted_from_the_request_when_no_effort_is_set() {
+        let request = MessagesRequest {
+            model: DEFAULT_MODEL,
+            max_tokens: MAX_TOKENS,
+            system: "system prompt",
+            thinking: ThinkingConfig { kind: "adaptive" },
+            output_config: None,
+            messages: vec![MessageParam { role: "user", content: "hello" }],
+        };
+        let json: serde_json::Value = serde_json::to_value(&request).unwrap();
+        assert!(json.get("output_config").is_none());
+    }
+
+    #[test]
+    fn output_config_effort_is_included_in_the_request_when_set() {
+        let request = MessagesRequest {
+            model: DEFAULT_MODEL,
+            max_tokens: MAX_TOKENS,
+            system: "system prompt",
+            thinking: ThinkingConfig { kind: "adaptive" },
+            output_config: Some(OutputConfig { effort: Effort::Low.as_str() }),
+            messages: vec![MessageParam { role: "user", content: "hello" }],
+        };
+        let json: serde_json::Value = serde_json::to_value(&request).unwrap();
+        assert_eq!(json["output_config"]["effort"], "low");
+    }
+
+    #[test]
+    fn compile_to_hir_includes_output_config_effort_when_frontend_has_one_set() {
+        let frontend =
+            ClaudeFrontend::from_config(Some("sk-ant-test".to_string()), None, Some(Effort::High))
+                .expect("should construct");
+        let request = MessagesRequest {
+            model: &frontend.model,
+            max_tokens: MAX_TOKENS,
+            system: SYSTEM_PROMPT,
+            thinking: ThinkingConfig { kind: "adaptive" },
+            output_config: frontend.effort.map(|e| OutputConfig { effort: e.as_str() }),
+            messages: vec![MessageParam { role: "user", content: "hello" }],
+        };
+        let json: serde_json::Value = serde_json::to_value(&request).unwrap();
+        assert_eq!(json["output_config"]["effort"], "high");
     }
 
     #[test]

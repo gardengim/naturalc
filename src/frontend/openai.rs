@@ -11,7 +11,7 @@
 use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
 
-use super::{Frontend, FrontendError, FrontendOutput, ModelInfo, TokenUsage, SYSTEM_PROMPT};
+use super::{Effort, Frontend, FrontendError, FrontendOutput, ModelInfo, TokenUsage, SYSTEM_PROMPT};
 
 const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
 /// Configurable via `OPENAI_MODEL` -- OpenAI's model lineup moves faster
@@ -33,21 +33,26 @@ pub struct OpenAIFrontend {
     api_key: String,
     base_url: String,
     model: String,
+    effort: Option<Effort>,
 }
 
 impl OpenAIFrontend {
     /// Construct a client using `explicit_key` if given (from `--api-key`),
     /// otherwise `OPENAI_API_KEY` from the environment; `OPENAI_BASE_URL`
     /// comes from the environment; `explicit_model` (from `--model`) takes
-    /// precedence over `OPENAI_MODEL` from the environment.
+    /// precedence over `OPENAI_MODEL` from the environment. `effort` (from
+    /// `--effort`) is threaded into every request's `reasoning.effort`
+    /// field if given.
     pub fn from_env(
         explicit_key: Option<String>,
         explicit_model: Option<String>,
+        effort: Option<Effort>,
     ) -> Result<Self, FrontendError> {
         Self::from_config(
             explicit_key.or_else(|| std::env::var("OPENAI_API_KEY").ok()),
             std::env::var("OPENAI_BASE_URL").ok(),
             explicit_model.or_else(|| std::env::var("OPENAI_MODEL").ok()),
+            effort,
         )
     }
 
@@ -55,6 +60,7 @@ impl OpenAIFrontend {
         api_key: Option<String>,
         base_url: Option<String>,
         model: Option<String>,
+        effort: Option<Effort>,
     ) -> Result<Self, FrontendError> {
         let api_key = api_key.ok_or_else(|| {
             FrontendError::Failed(
@@ -70,6 +76,7 @@ impl OpenAIFrontend {
             api_key,
             base_url: base_url.unwrap_or_else(|| DEFAULT_BASE_URL.to_string()),
             model: model.unwrap_or_else(|| DEFAULT_MODEL.to_string()),
+            effort,
         })
     }
 
@@ -81,6 +88,7 @@ impl OpenAIFrontend {
             api_key: api_key.into(),
             base_url: base_url.into(),
             model: DEFAULT_MODEL.to_string(),
+            effort: None,
         }
     }
 }
@@ -94,6 +102,18 @@ struct ChatCompletionsRequest<'a> {
     model: &'a str,
     messages: Vec<ChatMessage<'a>>,
     response_format: ResponseFormat<'a>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reasoning: Option<ReasoningConfig<'a>>,
+}
+
+/// `--effort`'s wire form for OpenAI (SPEC.md Open Question 4, Task 22.5).
+/// The research pass confirmed this shape against OpenAI's general
+/// reasoning guide but not the `/v1/chat/completions` parameter table
+/// specifically -- re-verify before relying on it against a live model
+/// that claims `reasoning_effort` support instead.
+#[derive(Serialize)]
+struct ReasoningConfig<'a> {
+    effort: &'a str,
 }
 
 #[derive(Serialize)]
@@ -151,6 +171,7 @@ impl Frontend for OpenAIFrontend {
                 ChatMessage { role: "user", content: source },
             ],
             response_format: ResponseFormat { kind: "json_object" },
+            reasoning: self.effort.map(|e| ReasoningConfig { effort: e.as_str() }),
         };
 
         let response = self
@@ -236,17 +257,19 @@ mod tests {
 
     #[test]
     fn missing_api_key_fails_fast_with_a_helpful_message() {
-        let err = OpenAIFrontend::from_config(None, None, None).expect_err("no key should error");
+        let err =
+            OpenAIFrontend::from_config(None, None, None, None).expect_err("no key should error");
         assert!(matches!(err, FrontendError::Failed(_)));
         assert!(err.to_string().contains("OPENAI_API_KEY"));
     }
 
     #[test]
     fn present_api_key_constructs_with_defaults() {
-        let frontend = OpenAIFrontend::from_config(Some("sk-test".to_string()), None, None)
+        let frontend = OpenAIFrontend::from_config(Some("sk-test".to_string()), None, None, None)
             .expect("a present key should construct a client");
         assert_eq!(frontend.base_url, DEFAULT_BASE_URL);
         assert_eq!(frontend.model, DEFAULT_MODEL);
+        assert_eq!(frontend.effort, None);
     }
 
     #[test]
@@ -255,10 +278,19 @@ mod tests {
             Some("sk-test".to_string()),
             Some("http://localhost:8080/v1".to_string()),
             Some("local-llama".to_string()),
+            None,
         )
         .expect("should construct");
         assert_eq!(frontend.base_url, "http://localhost:8080/v1");
         assert_eq!(frontend.model, "local-llama");
+    }
+
+    #[test]
+    fn effort_override_is_honored() {
+        let frontend =
+            OpenAIFrontend::from_config(Some("sk-test".to_string()), None, None, Some(Effort::Medium))
+                .expect("should construct");
+        assert_eq!(frontend.effort, Some(Effort::Medium));
     }
 
     #[test]
@@ -296,6 +328,7 @@ mod tests {
                 ChatMessage { role: "user", content: "hello" },
             ],
             response_format: ResponseFormat { kind: "json_object" },
+            reasoning: None,
         };
         let json: serde_json::Value = serde_json::to_value(&request).unwrap();
 
@@ -303,6 +336,30 @@ mod tests {
         assert_eq!(json["messages"][1]["role"], "user");
         assert_eq!(json["messages"][1]["content"], "hello");
         assert_eq!(json["response_format"]["type"], "json_object");
+    }
+
+    #[test]
+    fn reasoning_is_omitted_from_the_request_when_no_effort_is_set() {
+        let request = ChatCompletionsRequest {
+            model: DEFAULT_MODEL,
+            messages: vec![ChatMessage { role: "user", content: "hello" }],
+            response_format: ResponseFormat { kind: "json_object" },
+            reasoning: None,
+        };
+        let json: serde_json::Value = serde_json::to_value(&request).unwrap();
+        assert!(json.get("reasoning").is_none());
+    }
+
+    #[test]
+    fn reasoning_effort_is_included_in_the_request_when_set() {
+        let request = ChatCompletionsRequest {
+            model: DEFAULT_MODEL,
+            messages: vec![ChatMessage { role: "user", content: "hello" }],
+            response_format: ResponseFormat { kind: "json_object" },
+            reasoning: Some(ReasoningConfig { effort: Effort::High.as_str() }),
+        };
+        let json: serde_json::Value = serde_json::to_value(&request).unwrap();
+        assert_eq!(json["reasoning"]["effort"], "high");
     }
 
     #[test]

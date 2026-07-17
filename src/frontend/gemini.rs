@@ -10,7 +10,7 @@
 use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
 
-use super::{Frontend, FrontendError, FrontendOutput, ModelInfo, TokenUsage, SYSTEM_PROMPT};
+use super::{Effort, Frontend, FrontendError, FrontendOutput, ModelInfo, TokenUsage, SYSTEM_PROMPT};
 
 const DEFAULT_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1beta";
 /// Configurable via `GEMINI_MODEL` -- Gemini's model lineup moves faster
@@ -32,24 +32,33 @@ pub struct GeminiFrontend {
     api_key: String,
     base_url: String,
     model: String,
+    effort: Option<Effort>,
 }
 
 impl GeminiFrontend {
     /// Construct a client using `explicit_key` if given (from `--api-key`),
     /// otherwise `GEMINI_API_KEY` from the environment; `explicit_model`
     /// (from `--model`) takes precedence over `GEMINI_MODEL` from the
-    /// environment.
+    /// environment. `effort` (from `--effort`) is threaded into every
+    /// request's `generationConfig.thinkingConfig.thinkingBudget` field if
+    /// given.
     pub fn from_env(
         explicit_key: Option<String>,
         explicit_model: Option<String>,
+        effort: Option<Effort>,
     ) -> Result<Self, FrontendError> {
         Self::from_config(
             explicit_key.or_else(|| std::env::var("GEMINI_API_KEY").ok()),
             explicit_model.or_else(|| std::env::var("GEMINI_MODEL").ok()),
+            effort,
         )
     }
 
-    fn from_config(api_key: Option<String>, model: Option<String>) -> Result<Self, FrontendError> {
+    fn from_config(
+        api_key: Option<String>,
+        model: Option<String>,
+        effort: Option<Effort>,
+    ) -> Result<Self, FrontendError> {
         let api_key = api_key.ok_or_else(|| {
             FrontendError::Failed(
                 "GEMINI_API_KEY is not set. Get an API key from \
@@ -63,6 +72,7 @@ impl GeminiFrontend {
             api_key,
             base_url: DEFAULT_BASE_URL.to_string(),
             model: model.unwrap_or_else(|| DEFAULT_MODEL.to_string()),
+            effort,
         })
     }
 
@@ -74,6 +84,7 @@ impl GeminiFrontend {
             api_key: api_key.into(),
             base_url: base_url.into(),
             model: DEFAULT_MODEL.to_string(),
+            effort: None,
         }
     }
 }
@@ -102,6 +113,19 @@ struct GenerateContentRequest<'a> {
 struct GenerationConfig {
     #[serde(rename = "responseMimeType")]
     response_mime_type: &'static str,
+    #[serde(rename = "thinkingConfig", skip_serializing_if = "Option::is_none")]
+    thinking_config: Option<ThinkingConfig>,
+}
+
+/// `--effort`'s wire form for Gemini (SPEC.md Open Question 4, Task 22.5).
+/// `gemini-2.5-pro` (this provider's default model) is 2.5-generation and
+/// has no named effort level -- only a numeric token budget. A
+/// `--model`-overridden Gemini 3-generation model would need `thinkingLevel`
+/// instead; that case is an accepted, documented limitation (see SPEC.md).
+#[derive(Serialize)]
+struct ThinkingConfig {
+    #[serde(rename = "thinkingBudget")]
+    thinking_budget: u32,
 }
 
 #[derive(Serialize)]
@@ -168,7 +192,12 @@ impl Frontend for GeminiFrontend {
         let request = GenerateContentRequest {
             contents: vec![Content { role: "user", parts: vec![Part { text: source }] }],
             system_instruction: SystemInstruction { parts: vec![Part { text: SYSTEM_PROMPT }] },
-            generation_config: GenerationConfig { response_mime_type: "application/json" },
+            generation_config: GenerationConfig {
+                response_mime_type: "application/json",
+                thinking_config: self.effort.map(|e| ThinkingConfig {
+                    thinking_budget: e.as_gemini_thinking_budget(),
+                }),
+            },
         };
 
         let url = generate_content_url(&self.base_url, &self.model, &self.api_key);
@@ -255,25 +284,37 @@ mod tests {
 
     #[test]
     fn missing_api_key_fails_fast_with_a_helpful_message() {
-        let err = GeminiFrontend::from_config(None, None).expect_err("no key should error");
+        let err = GeminiFrontend::from_config(None, None, None).expect_err("no key should error");
         assert!(matches!(err, FrontendError::Failed(_)));
         assert!(err.to_string().contains("GEMINI_API_KEY"));
     }
 
     #[test]
     fn present_api_key_constructs_with_defaults() {
-        let frontend = GeminiFrontend::from_config(Some("test-key".to_string()), None)
+        let frontend = GeminiFrontend::from_config(Some("test-key".to_string()), None, None)
             .expect("a present key should construct a client");
         assert_eq!(frontend.base_url, DEFAULT_BASE_URL);
         assert_eq!(frontend.model, DEFAULT_MODEL);
+        assert_eq!(frontend.effort, None);
     }
 
     #[test]
     fn model_override_is_honored() {
-        let frontend =
-            GeminiFrontend::from_config(Some("test-key".to_string()), Some("gemini-flash".to_string()))
-                .expect("should construct");
+        let frontend = GeminiFrontend::from_config(
+            Some("test-key".to_string()),
+            Some("gemini-flash".to_string()),
+            None,
+        )
+        .expect("should construct");
         assert_eq!(frontend.model, "gemini-flash");
+    }
+
+    #[test]
+    fn effort_override_is_honored() {
+        let frontend =
+            GeminiFrontend::from_config(Some("test-key".to_string()), None, Some(Effort::High))
+                .expect("should construct");
+        assert_eq!(frontend.effort, Some(Effort::High));
     }
 
     #[test]
@@ -313,7 +354,10 @@ mod tests {
             system_instruction: SystemInstruction {
                 parts: vec![Part { text: "system prompt" }],
             },
-            generation_config: GenerationConfig { response_mime_type: "application/json" },
+            generation_config: GenerationConfig {
+                response_mime_type: "application/json",
+                thinking_config: None,
+            },
         };
         let json: serde_json::Value = serde_json::to_value(&request).unwrap();
 
@@ -321,6 +365,36 @@ mod tests {
         assert_eq!(json["contents"][0]["parts"][0]["text"], "hello");
         assert_eq!(json["systemInstruction"]["parts"][0]["text"], "system prompt");
         assert_eq!(json["generationConfig"]["responseMimeType"], "application/json");
+    }
+
+    #[test]
+    fn thinking_config_is_omitted_from_the_request_when_no_effort_is_set() {
+        let request = GenerateContentRequest {
+            contents: vec![Content { role: "user", parts: vec![Part { text: "hello" }] }],
+            system_instruction: SystemInstruction { parts: vec![Part { text: "system prompt" }] },
+            generation_config: GenerationConfig {
+                response_mime_type: "application/json",
+                thinking_config: None,
+            },
+        };
+        let json: serde_json::Value = serde_json::to_value(&request).unwrap();
+        assert!(json["generationConfig"].get("thinkingConfig").is_none());
+    }
+
+    #[test]
+    fn thinking_budget_is_included_in_the_request_when_effort_is_set() {
+        let request = GenerateContentRequest {
+            contents: vec![Content { role: "user", parts: vec![Part { text: "hello" }] }],
+            system_instruction: SystemInstruction { parts: vec![Part { text: "system prompt" }] },
+            generation_config: GenerationConfig {
+                response_mime_type: "application/json",
+                thinking_config: Some(ThinkingConfig {
+                    thinking_budget: Effort::Medium.as_gemini_thinking_budget(),
+                }),
+            },
+        };
+        let json: serde_json::Value = serde_json::to_value(&request).unwrap();
+        assert_eq!(json["generationConfig"]["thinkingConfig"]["thinkingBudget"], 8192);
     }
 
     #[test]
