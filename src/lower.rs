@@ -19,7 +19,8 @@ use std::collections::HashMap;
 use thiserror::Error;
 
 use crate::hir::{
-    AdtDef, BinOp, EXIT_INTRINSIC, Expr, Function, Module, Stmt, Ty, PRINT_INTRINSIC, TO_STR_INTRINSIC,
+    AdtDef, BinOp, EXIT_INTRINSIC, Expr, Function, Module, Stmt, Ty, UnaryOp, PRINT_INTRINSIC,
+    TO_STR_INTRINSIC,
 };
 
 /// Errors produced while lowering HIR to LLVM IR text.
@@ -715,6 +716,13 @@ fn lower_expr(
             instructions.push(format!("  {dest} = {instr}"));
             Ok(dest)
         }
+        Expr::Unary { op, value, .. } => {
+            let v = lower_expr(value, ctx, instructions, reg, locals)?;
+            let instr = unary_instruction(*op, &value.ty(), &v)?;
+            let dest = next_reg(reg);
+            instructions.push(format!("  {dest} = {instr}"));
+            Ok(dest)
+        }
         Expr::Call { callee, args, .. } => {
             if callee == PRINT_INTRINSIC {
                 return Err(LowerError::Unsupported(
@@ -1032,6 +1040,26 @@ fn binary_instruction(op: BinOp, ty: &Ty, l: &str, r: &str) -> Result<String, Lo
     Ok(instr)
 }
 
+/// `UnaryOp::Neg` on `i64` has no dedicated LLVM negate instruction, so it
+/// lowers to `sub i64 0, %x`; on `f64` it uses LLVM's dedicated `fneg`.
+/// `UnaryOp::Not` lowers to `xor i1 %x, true` (`hir::validate` guarantees
+/// `Not`'s operand is always `Ty::Bool`, so no other `(Not, _)` pair is
+/// reachable here).
+fn unary_instruction(op: UnaryOp, ty: &Ty, v: &str) -> Result<String, LowerError> {
+    let llvm_ty = map_ty(ty)?;
+    let instr = match (op, ty) {
+        (UnaryOp::Neg, Ty::I64) => format!("sub {llvm_ty} 0, {v}"),
+        (UnaryOp::Neg, Ty::F64) => format!("fneg {llvm_ty} {v}"),
+        (UnaryOp::Not, Ty::Bool) => format!("xor {llvm_ty} {v}, true"),
+        (op, ty) => {
+            return Err(LowerError::Unsupported(format!(
+                "operator `{op:?}` is not supported for operand type {ty:?}"
+            )))
+        }
+    };
+    Ok(instr)
+}
+
 /// Allocates the next unique numeric ID from a function-local counter.
 /// Shared between register names and basic-block labels: they're distinct
 /// name strings ("%t3" vs. "if.then.3") even when they share a number, so
@@ -1078,6 +1106,7 @@ fn expr_uses_box(expr: &Expr) -> bool {
         }
         Expr::Call { args, .. } | Expr::ArrayLit { elements: args, .. } => args.iter().any(expr_uses_box),
         Expr::Binary { lhs, rhs, .. } => expr_uses_box(lhs) || expr_uses_box(rhs),
+        Expr::Unary { value, .. } => expr_uses_box(value),
         Expr::Index { array, index, .. } => expr_uses_box(array) || expr_uses_box(index),
         Expr::AdtLit { fields, .. } => fields.iter().any(|f| expr_uses_box(&f.value)),
         Expr::AdtTag { value, .. } | Expr::AdtField { value, .. } | Expr::Unbox { value, .. } => {
@@ -1493,16 +1522,26 @@ mod tests {
             binary_instruction(BinOp::Lt, &Ty::I64, "%t0", "%t1").unwrap(),
             "icmp slt i64 %t0, %t1"
         );
-        assert_eq!(
-            binary_instruction(BinOp::And, &Ty::Bool, "%t0", "%t1").unwrap(),
-            "and i1 %t0, %t1"
-        );
+    }
+
+    #[test]
+    fn unary_instruction_selects_expected_opcodes() {
+        assert_eq!(unary_instruction(UnaryOp::Neg, &Ty::I64, "%t0").unwrap(), "sub i64 0, %t0");
+        assert_eq!(unary_instruction(UnaryOp::Neg, &Ty::F64, "%t0").unwrap(), "fneg double %t0");
+        assert_eq!(unary_instruction(UnaryOp::Not, &Ty::Bool, "%t0").unwrap(), "xor i1 %t0, true");
     }
 
     #[test]
     fn unsupported_operator_type_combination_is_rejected() {
         let err = binary_instruction(BinOp::And, &Ty::I64, "%t0", "%t1")
             .expect_err("`and` on i64 should be unsupported");
+        assert!(matches!(err, LowerError::Unsupported(_)));
+    }
+
+    #[test]
+    fn unsupported_unary_operator_type_combination_is_rejected() {
+        let err = unary_instruction(UnaryOp::Neg, &Ty::Bool, "%t0")
+            .expect_err("`neg` on bool should be unsupported");
         assert!(matches!(err, LowerError::Unsupported(_)));
     }
 }

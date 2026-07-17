@@ -443,6 +443,30 @@ fn div_mod_fixture_parses_and_validates() {
 }
 
 #[test]
+fn unary_ops_fixture_parses_and_validates() {
+    let json = fixture("unary_ops.json");
+    hir::parse_module(&json).expect("unary_ops fixture should parse and validate");
+}
+
+#[test]
+fn neg_on_a_bool_operand_is_a_semantic_error() {
+    let json = fixture("malformed_neg_on_bool.json");
+    let err = hir::parse_module(&json).expect_err("neg on a bool operand should fail validation");
+
+    assert!(matches!(err, HirError::Semantic(_)));
+    assert!(err.to_string().contains("requires a numeric operand"));
+}
+
+#[test]
+fn not_on_a_non_bool_operand_is_a_semantic_error() {
+    let json = fixture("malformed_not_on_i64.json");
+    let err = hir::parse_module(&json).expect_err("not on an i64 operand should fail validation");
+
+    assert!(matches!(err, HirError::Semantic(_)));
+    assert!(err.to_string().contains("requires a bool operand"));
+}
+
+#[test]
 fn float_arithmetic_fixture_parses_and_validates() {
     let json = fixture("float_arithmetic.json");
     hir::parse_module(&json).expect("float_arithmetic fixture should parse and validate");

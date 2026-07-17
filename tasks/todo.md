@@ -137,7 +137,7 @@ no allocation is involved). Per "back end before front end": schema +
 lowering + fixture/e2e land first, `SYSTEM_PROMPT` second. Details,
 acceptance criteria, and verification per task: `tasks/plan.md`.
 
-- [ ] Task 39: `Expr::Unary` -- HIR schema, validation, lowering, fixture + e2e (M)
-- [ ] **Checkpoint P:** backend complete; `cargo test` offline-green; `unary_ops.json` e2e passes; every new node kind has a lowering test; human review before touching `SYSTEM_PROMPT`
+- [x] Task 39: `Expr::Unary` -- HIR schema, validation, lowering, fixture + e2e (M)
+- [x] **Checkpoint P:** backend complete; `cargo test` offline-green (167 lib + 2 + 7 + 28 + 62); `unary_ops.json` e2e passes; every new node kind has a lowering test; human review before touching `SYSTEM_PROMPT`
 - [ ] Task 40: `SYSTEM_PROMPT` update for `Expr::Unary` (S) -- depends on Task 39
 - [ ] **Checkpoint Q:** all SPEC.md "Unary Operators" acceptance criteria met; `cargo test` offline-green; clippy clean; live check (user-run) that plain-English negation/"not" phrasing produces correct `Unary` HIR

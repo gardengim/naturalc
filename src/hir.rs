@@ -110,6 +110,18 @@ pub enum BinOp {
     Concat,
 }
 
+/// A unary operator, used by [`Expr::Unary`]. `Neg` (arithmetic negation)
+/// requires a [`Ty::I64`] or [`Ty::F64`] operand and produces that same
+/// type; `Not` (boolean negation) requires [`Ty::Bool`] and produces
+/// [`Ty::Bool`]. Unlike `BinOp::Concat`, neither has a placement
+/// restriction -- no allocation or runtime string value is involved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnaryOp {
+    Neg,
+    Not,
+}
+
 /// A single function parameter, and also an ADT variant field declaration
 /// (see [`VariantDef`]) -- both are just "a name with a type".
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
@@ -161,6 +173,9 @@ pub enum Expr {
     Var { name: String, ty: Ty },
     Call { callee: String, args: Vec<Expr>, ty: Ty },
     Binary { op: BinOp, lhs: Box<Expr>, rhs: Box<Expr>, ty: Ty },
+    /// A unary operator applied to `value` -- see [`UnaryOp`]. Legal
+    /// anywhere an ordinary `Expr` is (no placement restriction).
+    Unary { op: UnaryOp, value: Box<Expr>, ty: Ty },
     /// A fixed-size array literal. `elements.len()` must equal `ty`'s
     /// declared `len`, and every element's type must equal `ty`'s `elem`.
     ArrayLit { elements: Vec<Expr>, ty: Ty },
@@ -209,6 +224,7 @@ impl Expr {
             | Expr::Var { ty, .. }
             | Expr::Call { ty, .. }
             | Expr::Binary { ty, .. }
+            | Expr::Unary { ty, .. }
             | Expr::ArrayLit { ty, .. }
             | Expr::Index { ty, .. }
             | Expr::AdtLit { ty, .. }
@@ -931,6 +947,34 @@ fn validate_expr(
                 }
             };
 
+            if *ty != expected_result_ty {
+                return Err(HirError::Semantic(format!(
+                    "in function `{in_function}`: `{op:?}` result declared as {ty:?} but should be {expected_result_ty:?}"
+                )));
+            }
+            Ok(())
+        }
+        Expr::Unary { op, value, ty } => {
+            validate_expr(value, scope, local_sigs, import_sigs, adt_sigs, in_function, false)?;
+            let value_ty = value.ty();
+            let expected_result_ty = match op {
+                UnaryOp::Neg => {
+                    if !matches!(value_ty, Ty::I64 | Ty::F64) {
+                        return Err(HirError::Semantic(format!(
+                            "in function `{in_function}`: `{op:?}` requires a numeric operand, got {value_ty:?}"
+                        )));
+                    }
+                    value_ty.clone()
+                }
+                UnaryOp::Not => {
+                    if value_ty != Ty::Bool {
+                        return Err(HirError::Semantic(format!(
+                            "in function `{in_function}`: `{op:?}` requires a bool operand, got {value_ty:?}"
+                        )));
+                    }
+                    Ty::Bool
+                }
+            };
             if *ty != expected_result_ty {
                 return Err(HirError::Semantic(format!(
                     "in function `{in_function}`: `{op:?}` result declared as {ty:?} but should be {expected_result_ty:?}"

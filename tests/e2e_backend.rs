@@ -83,6 +83,18 @@ fn arithmetic_fixture_computes_and_prints_correctly() {
 }
 
 #[test]
+fn unary_ops_fixture_negates_and_inverts_correctly() {
+    // neg(5) + 1 = -4; neg(5) directly as a call argument = -5;
+    // neg(2.5) = -2.5 (printed via "%f"); not(true) = false, so the
+    // cond_jump takes its if_false branch ("flag was true").
+    let Some((stdout, code)) = compile_and_run("unary_ops.json") else {
+        return;
+    };
+    assert_eq!(stdout, "-4\n-5\n-2.500000\nflag was true\n");
+    assert_eq!(code, 0);
+}
+
+#[test]
 fn string_ops_fixture_prints_composed_output_via_concat_and_to_str() {
     let Some((stdout, code)) = compile_and_run("string_ops.json") else {
         return;

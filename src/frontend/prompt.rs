@@ -647,6 +647,10 @@ fn expr_kind_name(expr: &Expr) -> &'static str {
         Expr::AdtField { .. } => "adt_field",
         Expr::Box { .. } => "box",
         Expr::Unbox { .. } => "unbox",
+        // Task 39 (HIR/lowering only): this arm is required for
+        // exhaustiveness, but `every_expr()`/SYSTEM_PROMPT's prose are
+        // deliberately not updated yet -- see Task 40.
+        Expr::Unary { .. } => "unary",
     }
 }
 
