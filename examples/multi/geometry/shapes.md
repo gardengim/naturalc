@@ -1,3 +1,5 @@
+This file is a helper module: it only defines functions for other files to call. It has no top-level behavior of its own and no `main` function.
+
 # circle_area (function, exported so other modules can call it)
 ## arguments
 - radius (float)
