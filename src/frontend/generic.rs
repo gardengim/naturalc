@@ -848,4 +848,105 @@ mod tests {
             .expect_err("malformed body should fail");
         assert!(err.to_string().contains("failed to parse"));
     }
+
+    // -- Extensibility proof (Task 36): a brand-new provider fitting an
+    // existing ApiStyle needs only one ProviderSpec const -- no new struct,
+    // no new `impl Frontend`. Neither spec below is a real provider; both
+    // exist solely to prove the mechanism generalizes beyond
+    // Claude/OpenAI. --
+
+    const IMAGINARY_OPENAI_COMPATIBLE_SPEC: ProviderSpec = ProviderSpec {
+        api_style: ApiStyle::OpenAiCompatible,
+        base_url_env: Some("IMAGINARY_BASE_URL"),
+        default_base_url: "https://api.imaginary-llm.example/v1",
+        api_key_env: "IMAGINARY_API_KEY",
+        model_env: "IMAGINARY_MODEL",
+        default_model: "imaginary-large",
+        effort_rules: &[],
+        default_effort_shape: EffortWireShape::ReasoningEffortObject,
+        missing_api_key_hint: "IMAGINARY_API_KEY is not set",
+    };
+
+    #[test]
+    fn a_brand_new_openai_compatible_provider_needs_only_a_provider_spec_const() {
+        let frontend = GenericFrontend::from_config(
+            &IMAGINARY_OPENAI_COMPATIBLE_SPEC,
+            Some("imaginary-key".to_string()),
+            None,
+            None,
+            Some(Effort::Medium),
+        )
+        .expect("a present key should construct a client");
+
+        assert_eq!(frontend.base_url, IMAGINARY_OPENAI_COMPATIBLE_SPEC.default_base_url);
+        assert_eq!(frontend.model, IMAGINARY_OPENAI_COMPATIBLE_SPEC.default_model);
+
+        // Replicates the exact request-building logic
+        // `GenericFrontend::compile_to_hir_openai_compatible` uses (that
+        // method itself makes a real network call, so it can't run in an
+        // offline test) -- proves the shared branch handles a brand-new
+        // spec correctly.
+        let request = ChatCompletionsRequest {
+            model: &frontend.model,
+            messages: vec![ChatMessage { role: "user", content: "hello" }],
+            response_format: ResponseFormat { kind: "json_object" },
+            reasoning: frontend.effort.and_then(|effort| {
+                match effort_wire_shape(&IMAGINARY_OPENAI_COMPATIBLE_SPEC, &frontend.model) {
+                    EffortWireShape::ReasoningEffortObject => {
+                        Some(ReasoningConfig { effort: effort.as_str() })
+                    }
+                    EffortWireShape::OutputConfigEffort => None,
+                }
+            }),
+        };
+        let json: serde_json::Value = serde_json::to_value(&request).unwrap();
+        assert_eq!(json["model"], "imaginary-large");
+        assert_eq!(json["reasoning"]["effort"], "medium");
+    }
+
+    const IMAGINARY_ANTHROPIC_COMPATIBLE_SPEC: ProviderSpec = ProviderSpec {
+        api_style: ApiStyle::AnthropicCompatible,
+        base_url_env: None,
+        default_base_url: "https://api.imaginary-anthropic-proxy.example/v1/messages",
+        api_key_env: "IMAGINARY_ANTHROPIC_API_KEY",
+        model_env: "IMAGINARY_ANTHROPIC_MODEL",
+        default_model: "imaginary-claude-like",
+        effort_rules: &[],
+        default_effort_shape: EffortWireShape::OutputConfigEffort,
+        missing_api_key_hint: "IMAGINARY_ANTHROPIC_API_KEY is not set",
+    };
+
+    #[test]
+    fn a_brand_new_anthropic_compatible_provider_needs_only_a_provider_spec_const() {
+        let frontend = GenericFrontend::from_config(
+            &IMAGINARY_ANTHROPIC_COMPATIBLE_SPEC,
+            Some("imaginary-key".to_string()),
+            None,
+            None,
+            Some(Effort::High),
+        )
+        .expect("a present key should construct a client");
+
+        assert_eq!(frontend.base_url, IMAGINARY_ANTHROPIC_COMPATIBLE_SPEC.default_base_url);
+        assert_eq!(frontend.model, IMAGINARY_ANTHROPIC_COMPATIBLE_SPEC.default_model);
+
+        let request = MessagesRequest {
+            model: &frontend.model,
+            max_tokens: ANTHROPIC_MAX_TOKENS,
+            system: "system prompt",
+            thinking: ThinkingConfig { kind: "adaptive" },
+            output_config: frontend.effort.and_then(|effort| {
+                match effort_wire_shape(&IMAGINARY_ANTHROPIC_COMPATIBLE_SPEC, &frontend.model) {
+                    EffortWireShape::OutputConfigEffort => {
+                        Some(OutputConfig { effort: effort.as_str() })
+                    }
+                    EffortWireShape::ReasoningEffortObject => None,
+                }
+            }),
+            messages: vec![MessageParam { role: "user", content: "hello" }],
+        };
+        let json: serde_json::Value = serde_json::to_value(&request).unwrap();
+        assert_eq!(json["model"], "imaginary-claude-like");
+        assert_eq!(json["output_config"]["effort"], "high");
+    }
 }

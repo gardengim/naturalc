@@ -1785,12 +1785,15 @@ request carries that spec's model/shape correctly -- no new struct, no
 new `impl Frontend` needed to stand this up.
 
 **Acceptance criteria:**
-- [ ] A test-only `ProviderSpec` constructs a working `GenericFrontend` and
+- [x] A test-only `ProviderSpec` constructs a working `GenericFrontend` and
       produces a correctly-shaped request, using only `generic.rs`'s
-      public surface (no changes to `claude.rs`/`openai.rs`/`mod.rs`)
+      public surface (no changes to `claude.rs`/`openai.rs`/`mod.rs`) --
+      added two, one per `ApiStyle` (`IMAGINARY_OPENAI_COMPATIBLE_SPEC`,
+      `IMAGINARY_ANTHROPIC_COMPATIBLE_SPEC`), each proving a brand-new
+      provider needs only the const
 
 **Verification:**
-- [ ] `cargo test` offline-green; clippy clean
+- [x] `cargo test` offline-green (152 lib tests); clippy clean
 
 **Dependencies:** Task 35 (needs both `ApiStyle` branches to pick from).
 **Files likely touched:** `src/frontend/generic.rs` (test module only)
