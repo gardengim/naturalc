@@ -12,20 +12,24 @@ use serde::{Deserialize, Serialize};
 
 use super::{Effort, Frontend, FrontendError, FrontendOutput, TokenUsage, SYSTEM_PROMPT};
 
-/// Which wire shape a [`ProviderSpec`] speaks. `AnthropicCompatible` is
-/// added in a later task, once a second style exists to distinguish from.
+/// Which wire shape a [`ProviderSpec`] speaks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ApiStyle {
     OpenAiCompatible,
+    AnthropicCompatible,
 }
 
 /// How `--effort` maps onto a specific provider+model's request. Resolved
 /// per (provider, model) rather than fixed per provider -- see
-/// `effort_wire_shape`, added alongside the second variant in a later task.
+/// `effort_wire_shape`. `ThinkingBudgetTokens` (Claude legacy models) is
+/// added in a later task, once per-model rules exist to select it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum EffortWireShape {
     /// OpenAI-compatible: a top-level `{"reasoning": {"effort": "..."}}` object.
     ReasoningEffortObject,
+    /// Anthropic-compatible (modern models): a top-level
+    /// `{"output_config": {"effort": "..."}}` object, independent of `thinking`.
+    OutputConfigEffort,
 }
 
 /// One provider's static configuration -- env var names, defaults, wire
@@ -129,6 +133,7 @@ impl Frontend for GenericFrontend {
     fn compile_to_hir(&self, source: &str, file: &str) -> Result<FrontendOutput, FrontendError> {
         match self.spec.api_style {
             ApiStyle::OpenAiCompatible => self.compile_to_hir_openai_compatible(source, file),
+            ApiStyle::AnthropicCompatible => self.compile_to_hir_anthropic_compatible(source, file),
         }
     }
 }
@@ -215,8 +220,9 @@ impl GenericFrontend {
                 ChatMessage { role: "user", content: source },
             ],
             response_format: ResponseFormat { kind: "json_object" },
-            reasoning: self.effort.map(|effort| match effort_wire_shape(self.spec, &self.model) {
-                EffortWireShape::ReasoningEffortObject => ReasoningConfig { effort: effort.as_str() },
+            reasoning: self.effort.and_then(|effort| match effort_wire_shape(self.spec, &self.model) {
+                EffortWireShape::ReasoningEffortObject => Some(ReasoningConfig { effort: effort.as_str() }),
+                EffortWireShape::OutputConfigEffort => None,
             }),
         };
 
@@ -285,6 +291,166 @@ pub(super) fn handle_response_openai_compatible(
     let usage = body.usage.map(|u| TokenUsage {
         input_tokens: u.prompt_tokens,
         output_tokens: u.completion_tokens,
+    });
+
+    Ok(FrontendOutput { hir, diagnostics, usage })
+}
+
+const ANTHROPIC_VERSION: &str = "2023-06-01";
+const ANTHROPIC_MAX_TOKENS: u32 = 16000;
+
+#[derive(Serialize)]
+struct MessagesRequest<'a> {
+    model: &'a str,
+    max_tokens: u32,
+    system: &'a str,
+    thinking: ThinkingConfig<'a>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    output_config: Option<OutputConfig<'a>>,
+    messages: Vec<MessageParam<'a>>,
+}
+
+#[derive(Serialize)]
+struct ThinkingConfig<'a> {
+    #[serde(rename = "type")]
+    kind: &'a str,
+}
+
+/// `--effort`'s wire form for `ApiStyle::AnthropicCompatible` (SPEC.md Open
+/// Question 4, Task 22.5) -- a top-level field independent of `thinking`,
+/// not nested inside it.
+#[derive(Serialize)]
+struct OutputConfig<'a> {
+    effort: &'a str,
+}
+
+#[derive(Serialize)]
+struct MessageParam<'a> {
+    role: &'a str,
+    content: &'a str,
+}
+
+#[derive(Deserialize)]
+struct MessagesResponse {
+    #[serde(default)]
+    content: Vec<ContentBlock>,
+    #[serde(default)]
+    stop_reason: Option<String>,
+    #[serde(default)]
+    error: Option<AnthropicApiError>,
+    #[serde(default)]
+    usage: Option<AnthropicUsage>,
+}
+
+#[derive(Deserialize)]
+struct AnthropicUsage {
+    input_tokens: u64,
+    output_tokens: u64,
+}
+
+#[derive(Deserialize)]
+struct ContentBlock {
+    #[serde(rename = "type")]
+    kind: String,
+    #[serde(default)]
+    text: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct AnthropicApiError {
+    message: String,
+}
+
+impl GenericFrontend {
+    fn compile_to_hir_anthropic_compatible(
+        &self,
+        source: &str,
+        file: &str,
+    ) -> Result<FrontendOutput, FrontendError> {
+        let request = MessagesRequest {
+            model: &self.model,
+            max_tokens: ANTHROPIC_MAX_TOKENS,
+            system: SYSTEM_PROMPT,
+            thinking: ThinkingConfig { kind: "adaptive" },
+            output_config: self.effort.and_then(|effort| {
+                match effort_wire_shape(self.spec, &self.model) {
+                    EffortWireShape::OutputConfigEffort => {
+                        Some(OutputConfig { effort: effort.as_str() })
+                    }
+                    EffortWireShape::ReasoningEffortObject => None,
+                }
+            }),
+            messages: vec![MessageParam { role: "user", content: source }],
+        };
+
+        let response = self
+            .client
+            .post(&self.base_url)
+            .header("x-api-key", &self.api_key)
+            .header("anthropic-version", ANTHROPIC_VERSION)
+            .json(&request)
+            .send()
+            .map_err(|e| {
+                FrontendError::Failed(format!("{file}: error: request to Claude API failed: {e}"))
+            })?;
+
+        let status = response.status().as_u16();
+        let body_text = response.text().map_err(|e| {
+            FrontendError::Failed(format!(
+                "{file}: error: failed to read Claude API response body: {e}"
+            ))
+        })?;
+
+        handle_response_anthropic_compatible(status, &body_text, file)
+    }
+}
+
+/// Interpret one Anthropic-compatible response (HTTP status + raw JSON
+/// body) as either a compiled [`FrontendOutput`] or a [`FrontendError`].
+/// Pure and network-independent, same shape as every other provider's
+/// `handle_response`.
+pub(super) fn handle_response_anthropic_compatible(
+    status: u16,
+    body_json: &str,
+    file: &str,
+) -> Result<FrontendOutput, FrontendError> {
+    let body: MessagesResponse = serde_json::from_str(body_json).map_err(|e| {
+        FrontendError::Failed(format!("{file}: error: failed to parse Claude API response: {e}"))
+    })?;
+
+    if !(200..300).contains(&status) {
+        let message = body
+            .error
+            .map(|e| e.message)
+            .unwrap_or_else(|| format!("HTTP {status}"));
+        return Err(FrontendError::Failed(format!(
+            "{file}: error: Claude API error: {message}"
+        )));
+    }
+
+    if body.stop_reason.as_deref() == Some("max_tokens") {
+        return Err(FrontendError::Failed(format!(
+            "{file}: error: Claude API response was truncated (hit max_tokens); \
+             try a smaller input or a higher max_tokens"
+        )));
+    }
+
+    let text = body
+        .content
+        .iter()
+        .find(|b| b.kind == "text")
+        .and_then(|b| b.text.as_deref())
+        .ok_or_else(|| {
+            FrontendError::Failed(format!(
+                "{file}: error: Claude API response had no text content"
+            ))
+        })?;
+
+    let (hir, diagnostics) = super::parse_envelope(text, file)?;
+
+    let usage = body.usage.map(|u| TokenUsage {
+        input_tokens: u.input_tokens,
+        output_tokens: u.output_tokens,
     });
 
     Ok(FrontendOutput { hir, diagnostics, usage })
@@ -486,6 +652,199 @@ mod tests {
     #[test]
     fn malformed_response_body_is_a_clear_parse_error() {
         let err = handle_response_openai_compatible(200, "not even json", "main.txt")
+            .expect_err("malformed body should fail");
+        assert!(err.to_string().contains("failed to parse"));
+    }
+
+    // -- ApiStyle::AnthropicCompatible --
+
+    const TEST_ANTHROPIC_SPEC: ProviderSpec = ProviderSpec {
+        api_style: ApiStyle::AnthropicCompatible,
+        base_url_env: None,
+        default_base_url: "https://api.anthropic.com/v1/messages",
+        api_key_env: "NATURALC_TEST_GENERIC_ANTHROPIC_API_KEY",
+        model_env: "NATURALC_TEST_GENERIC_ANTHROPIC_MODEL",
+        default_model: "claude-opus-4-8",
+        effort_rules: &[],
+        default_effort_shape: EffortWireShape::OutputConfigEffort,
+        missing_api_key_hint: "NATURALC_TEST_GENERIC_ANTHROPIC_API_KEY is not set",
+    };
+
+    #[test]
+    fn effort_wire_shape_resolves_output_config_effort_for_the_anthropic_default() {
+        assert_eq!(
+            effort_wire_shape(&TEST_ANTHROPIC_SPEC, "claude-opus-4-8"),
+            EffortWireShape::OutputConfigEffort
+        );
+    }
+
+    #[test]
+    fn anthropic_present_api_key_constructs_with_the_specs_defaults() {
+        let frontend =
+            GenericFrontend::from_config(&TEST_ANTHROPIC_SPEC, Some("sk-ant-test".to_string()), None, None, None)
+                .expect("a present key should construct a client");
+        assert_eq!(frontend.base_url, TEST_ANTHROPIC_SPEC.default_base_url);
+        assert_eq!(frontend.model, TEST_ANTHROPIC_SPEC.default_model);
+        assert_eq!(frontend.effort, None);
+    }
+
+    #[test]
+    fn anthropic_request_serializes_with_expected_shape() {
+        let request = MessagesRequest {
+            model: "claude-opus-4-8",
+            max_tokens: ANTHROPIC_MAX_TOKENS,
+            system: "system prompt",
+            thinking: ThinkingConfig { kind: "adaptive" },
+            output_config: None,
+            messages: vec![MessageParam { role: "user", content: "hello" }],
+        };
+        let json: serde_json::Value = serde_json::to_value(&request).unwrap();
+
+        assert_eq!(json["model"], "claude-opus-4-8");
+        assert_eq!(json["max_tokens"], 16000);
+        assert_eq!(json["thinking"]["type"], "adaptive");
+        assert_eq!(json["messages"][0]["role"], "user");
+        assert_eq!(json["messages"][0]["content"], "hello");
+    }
+
+    #[test]
+    fn anthropic_output_config_is_omitted_from_the_request_when_no_effort_is_set() {
+        let request = MessagesRequest {
+            model: "claude-opus-4-8",
+            max_tokens: ANTHROPIC_MAX_TOKENS,
+            system: "system prompt",
+            thinking: ThinkingConfig { kind: "adaptive" },
+            output_config: None,
+            messages: vec![MessageParam { role: "user", content: "hello" }],
+        };
+        let json: serde_json::Value = serde_json::to_value(&request).unwrap();
+        assert!(json.get("output_config").is_none());
+    }
+
+    #[test]
+    fn anthropic_output_config_effort_is_included_in_the_request_when_set() {
+        let request = MessagesRequest {
+            model: "claude-opus-4-8",
+            max_tokens: ANTHROPIC_MAX_TOKENS,
+            system: "system prompt",
+            thinking: ThinkingConfig { kind: "adaptive" },
+            output_config: Some(OutputConfig { effort: Effort::Low.as_str() }),
+            messages: vec![MessageParam { role: "user", content: "hello" }],
+        };
+        let json: serde_json::Value = serde_json::to_value(&request).unwrap();
+        assert_eq!(json["output_config"]["effort"], "low");
+    }
+
+    #[test]
+    fn anthropic_successful_response_extracts_hir_from_the_text_block() {
+        let envelope = envelope_json(&hello_world_hir_json(), serde_json::json!([]));
+        let body = serde_json::json!({
+            "content": [{"type": "text", "text": envelope}],
+            "stop_reason": "end_turn",
+            "usage": {"input_tokens": 123, "output_tokens": 45},
+        })
+        .to_string();
+
+        let output =
+            handle_response_anthropic_compatible(200, &body, "main.txt").expect("should succeed");
+        assert_eq!(output.hir.name, "main");
+        assert!(output.diagnostics.is_empty());
+        let usage = output.usage.expect("usage should be extracted");
+        assert_eq!(usage.input_tokens, 123);
+        assert_eq!(usage.output_tokens, 45);
+    }
+
+    #[test]
+    fn anthropic_a_warning_diagnostic_in_the_envelope_is_surfaced_on_the_output() {
+        let envelope = envelope_json(
+            &hello_world_hir_json(),
+            serde_json::json!([{"severity": "warning", "message": "assumed defaults"}]),
+        );
+        let body = serde_json::json!({
+            "content": [{"type": "text", "text": envelope}],
+            "stop_reason": "end_turn",
+        })
+        .to_string();
+
+        let output =
+            handle_response_anthropic_compatible(200, &body, "main.txt").expect("should succeed");
+        assert_eq!(output.diagnostics.len(), 1);
+        assert!(!output.diagnostics[0].is_error());
+        assert_eq!(output.diagnostics[0].message, "assumed defaults");
+    }
+
+    #[test]
+    fn anthropic_a_leading_thinking_block_is_skipped_in_favor_of_the_text_block() {
+        let envelope = envelope_json(&hello_world_hir_json(), serde_json::json!([]));
+        let body = serde_json::json!({
+            "content": [
+                {"type": "thinking", "thinking": "reasoning...", "signature": "abc"},
+                {"type": "text", "text": envelope},
+            ],
+            "stop_reason": "end_turn",
+        })
+        .to_string();
+
+        let output =
+            handle_response_anthropic_compatible(200, &body, "main.txt").expect("should succeed");
+        assert_eq!(output.hir.name, "main");
+    }
+
+    #[test]
+    fn anthropic_http_error_status_surfaces_the_api_error_message() {
+        let body = serde_json::json!({
+            "type": "error",
+            "error": {"type": "authentication_error", "message": "invalid x-api-key"},
+        })
+        .to_string();
+
+        let err = handle_response_anthropic_compatible(401, &body, "main.txt")
+            .expect_err("401 should fail");
+        assert!(err.to_string().contains("invalid x-api-key"));
+    }
+
+    #[test]
+    fn anthropic_max_tokens_stop_reason_is_treated_as_a_failure() {
+        let body = serde_json::json!({
+            "content": [{"type": "text", "text": "{\"truncated"}],
+            "stop_reason": "max_tokens",
+        })
+        .to_string();
+
+        let err = handle_response_anthropic_compatible(200, &body, "main.txt")
+            .expect_err("truncation should fail");
+        assert!(err.to_string().contains("max_tokens"));
+    }
+
+    #[test]
+    fn anthropic_response_with_no_text_block_is_an_error() {
+        let body = serde_json::json!({
+            "content": [{"type": "thinking", "thinking": "just thinking", "signature": "abc"}],
+            "stop_reason": "end_turn",
+        })
+        .to_string();
+
+        let err = handle_response_anthropic_compatible(200, &body, "main.txt")
+            .expect_err("no text block should fail");
+        assert!(err.to_string().contains("no text content"));
+    }
+
+    #[test]
+    fn anthropic_text_block_containing_invalid_hir_is_wrapped_as_an_error() {
+        let body = serde_json::json!({
+            "content": [{"type": "text", "text": "not valid json at all"}],
+            "stop_reason": "end_turn",
+        })
+        .to_string();
+
+        let err = handle_response_anthropic_compatible(200, &body, "main.txt")
+            .expect_err("invalid HIR should fail");
+        assert!(err.to_string().contains("main.txt"));
+    }
+
+    #[test]
+    fn anthropic_malformed_response_body_is_a_clear_parse_error() {
+        let err = handle_response_anthropic_compatible(200, "not even json", "main.txt")
             .expect_err("malformed body should fail");
         assert!(err.to_string().contains("failed to parse"));
     }

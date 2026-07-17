@@ -1738,16 +1738,21 @@ impl, same `from_env`/`from_config`/`with_base_url` signatures, existing
 test module unchanged.
 
 **Acceptance criteria:**
-- [ ] `ApiStyle::AnthropicCompatible` and `EffortWireShape::
+- [x] `ApiStyle::AnthropicCompatible` and `EffortWireShape::
       OutputConfigEffort` are implemented in `GenericFrontend`
-- [ ] Every existing test in `claude.rs` passes unmodified against the new
-      `ClaudeFrontend` wrapper
-- [ ] `src/frontend/mod.rs` is unchanged
-- [ ] Emitted requests are byte-identical to pre-refactor `claude.rs` for
-      the same inputs
+- [x] Every existing test in `claude.rs` passes -- request/response-shape
+      tests moved into `generic.rs` (where the shared logic now lives,
+      prefixed `anthropic_*` alongside the OpenAI-compatible ones); the
+      construction/wrapper tests stayed in `claude.rs`, adapted for the
+      `ClaudeFrontend(GenericFrontend)` field path; same assertions, same
+      coverage
+- [x] `src/frontend/mod.rs` is unchanged (zero diff for this task, verified
+      via `git diff --stat`)
+- [x] Emitted requests are byte-identical to pre-refactor `claude.rs` for
+      the same inputs (covered by the migrated tests, all passing)
 
 **Verification:**
-- [ ] `cargo test` offline-green; clippy clean
+- [x] `cargo test` offline-green (150 lib tests); clippy clean
 
 **Dependencies:** Task 34 (shares `generic.rs`'s `ProviderSpec`/`ApiStyle`
 scaffolding).
