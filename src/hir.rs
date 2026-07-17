@@ -390,6 +390,21 @@ pub fn validate(module: &Module) -> Result<(), HirError> {
                 &format!("function `{}` param `{}`", function.name, param.name),
             )?;
         }
+        // `main`'s params are sourced from the compiled binary's own CLI
+        // `argv` (see `lower.rs`), which only has a defined conversion for
+        // scalar numeric/string types -- there's no established CLI
+        // convention yet for a `bool`/array/struct argument, so reject it
+        // here rather than guess one.
+        if function.name == "main" {
+            for param in &function.params {
+                if !matches!(param.ty, Ty::I64 | Ty::F64 | Ty::Str) {
+                    return Err(HirError::Semantic(format!(
+                        "in function `main`: param `{}` has type {:?}, but `main`'s CLI-sourced params must be i64, f64, or str",
+                        param.name, param.ty
+                    )));
+                }
+            }
+        }
         check_ty_resolves(
             &function.ret_ty,
             &struct_sigs,

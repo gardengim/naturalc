@@ -52,6 +52,6 @@ Details, acceptance criteria, and verification per task: `tasks/plan.md`.
 
 ## Phase 8: CLI arguments to `main` (post-MVP; SPEC "Post-MVP Language Features" §5)
 - [x] Task 24: `exit(code)` intrinsic — callable from any function, terminates the current basic block like `return` (S) — surfaced by `calculator.md`'s divide-by-zero branch, which needs it
-- [ ] Task 25: `main` CLI arguments — happy path — `argv[1..]` positionally threaded into `main`'s declared `i64`/`f64`/`str` params via `strtoll`/`strtod`; `bool`/array/struct params rejected at validation (M)
+- [x] Task 25: `main` CLI arguments — happy path — `argv[1..]` positionally threaded into `main`'s declared `i64`/`f64`/`str` params via `strtoll`/`strtod`; `bool`/array/struct params rejected at validation (M)
 - [ ] Task 26: `main` CLI arguments — validation errors — wrong `argc` or failed numeric parse → `dprintf(2, ...)` + `exit(1)` (Task 24), per resolved SPEC Open Question 5 (M) — depends on Tasks 24 and 25
 - [ ] **Checkpoint J:** `cargo test` offline-green; clippy clean; live run of `examples/calculator.md` against a real provider (user-run, same protocol as Checkpoint C) — `add`/`sub`/`mul` route correctly, divide-by-zero and malformed CLI args both print + exit `1`

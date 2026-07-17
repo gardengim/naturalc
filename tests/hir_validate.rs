@@ -110,6 +110,36 @@ fn exit_with_wrong_arity_is_a_semantic_error() {
 }
 
 #[test]
+fn main_cli_args_fixture_parses_and_validates() {
+    let json = fixture("main_cli_args.json");
+    let module = hir::parse_module(&json).expect("main_cli_args fixture should parse and validate");
+
+    assert_eq!(module.name, "main");
+}
+
+#[test]
+fn main_with_a_bool_param_is_a_semantic_error() {
+    let json = r#"{
+        "name": "main",
+        "exports": [],
+        "imports": [],
+        "functions": [
+            {
+                "name": "main",
+                "params": [ { "name": "flag", "ty": "bool" } ],
+                "ret_ty": "i64",
+                "body": [ { "kind": "return", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } } ]
+            }
+        ]
+    }"#;
+    let err = hir::parse_module(json).expect_err("main with a bool param should be a semantic error");
+    let HirError::Semantic(message) = err else {
+        panic!("expected a semantic error, got {err:?}");
+    };
+    assert!(message.contains("main"), "message should name `main`: {message}");
+}
+
+#[test]
 fn exit_with_non_i64_argument_is_a_semantic_error() {
     let json = fixture("exit_intrinsic.json").replace(
         r#"{ "kind": "int_lit", "value": 2, "ty": "i64" }"#,

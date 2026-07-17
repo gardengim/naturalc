@@ -102,6 +102,9 @@ pub fn lower_module(module: &Module) -> Result<String, LowerError> {
     out.push_str("declare void @abort() noreturn\n");
     // Backs the `exit(code)` intrinsic.
     out.push_str("declare void @exit(i32) noreturn\n");
+    // Backs `main`'s CLI-argument parsing for i64/f64-typed params.
+    out.push_str("declare i64 @strtoll(ptr, ptr, i32)\n");
+    out.push_str("declare double @strtod(ptr, ptr)\n");
     // Backs `str` comparison (`Eq`..`Ge`): content/lexicographic comparison
     // of the two null-terminated buffers, the same semantics as Rust's
     // `str` `PartialEq`/`PartialOrd`.
@@ -165,27 +168,33 @@ fn lower_function(
     ctx: &mut LowerCtx,
 ) -> Result<String, LowerError> {
     let is_entry = function.name == "main";
-    if is_entry && !function.params.is_empty() {
-        return Err(LowerError::Unsupported(
-            "`main` may not take parameters".to_string(),
-        ));
-    }
 
     let mut instructions = Vec::new();
     let mut reg = 0usize;
     let mut locals: Locals = HashMap::new();
 
-    // Materialize each parameter into a stack slot so it behaves exactly
-    // like a `let`-bound local for the rest of lowering (one uniform
-    // alloca/load/store model, no separate "is this a param" branching).
-    for param in &function.params {
-        let llvm_ty = map_ty(&param.ty)?;
-        let arg_name = format!("%arg.{}", param.name);
-        let ptr_reg = next_reg(&mut reg);
-        instructions.push(format!("  {ptr_reg} = alloca {llvm_ty}"));
-        instructions.push(format!("  store {llvm_ty} {arg_name}, ptr {ptr_reg}"));
-        locals.insert(param.name.clone(), (ptr_reg, param.ty.clone()));
-    }
+    let param_list = if is_entry && !function.params.is_empty() {
+        lower_main_cli_args(function, &mut instructions, &mut reg, &mut locals)?;
+        "i32 %argc, ptr %argv".to_string()
+    } else {
+        // Materialize each parameter into a stack slot so it behaves exactly
+        // like a `let`-bound local for the rest of lowering (one uniform
+        // alloca/load/store model, no separate "is this a param" branching).
+        for param in &function.params {
+            let llvm_ty = map_ty(&param.ty)?;
+            let arg_name = format!("%arg.{}", param.name);
+            let ptr_reg = next_reg(&mut reg);
+            instructions.push(format!("  {ptr_reg} = alloca {llvm_ty}"));
+            instructions.push(format!("  store {llvm_ty} {arg_name}, ptr {ptr_reg}"));
+            locals.insert(param.name.clone(), (ptr_reg, param.ty.clone()));
+        }
+        function
+            .params
+            .iter()
+            .map(|p| Ok(format!("{} %arg.{}", map_ty(&p.ty)?, p.name)))
+            .collect::<Result<Vec<_>, LowerError>>()?
+            .join(", ")
+    };
 
     let terminated = lower_stmts(
         &function.body,
@@ -210,13 +219,6 @@ fn lower_function(
         }
     }
 
-    let param_list = function
-        .params
-        .iter()
-        .map(|p| Ok(format!("{} %arg.{}", map_ty(&p.ty)?, p.name)))
-        .collect::<Result<Vec<_>, LowerError>>()?
-        .join(", ");
-
     // `main` is always externally visible (the OS/libc startup code must
     // find it) regardless of whether it's listed in `exports`. Every other
     // function is only externally linked if the module actually exports
@@ -230,6 +232,59 @@ fn lower_function(
         function.name,
         instructions.join("\n")
     ))
+}
+
+/// Populates `main`'s declared params (assumed by `hir::validate` to be
+/// `i64`/`f64`/`str` only) from the real `argv` the linked binary's actual
+/// `main(i32 %argc, ptr %argv)` receives -- `argv[0]` is the program name,
+/// so declared param `i` reads `argv[i + 1]`. Well-formed input only: no
+/// `argc` bounds check, and `strtoll`/`strtod`'s `endptr` is null (a failed
+/// parse silently yields `0`/`0.0`) -- validating the actual argv against
+/// `main`'s declared params is Task 26, not this one.
+fn lower_main_cli_args(
+    function: &Function,
+    instructions: &mut Vec<String>,
+    reg: &mut usize,
+    locals: &mut Locals,
+) -> Result<(), LowerError> {
+    for (i, param) in function.params.iter().enumerate() {
+        let argv_index = i + 1;
+        let elem_ptr = next_reg(reg);
+        instructions.push(format!(
+            "  {elem_ptr} = getelementptr ptr, ptr %argv, i64 {argv_index}"
+        ));
+        let arg_str = next_reg(reg);
+        instructions.push(format!("  {arg_str} = load ptr, ptr {elem_ptr}"));
+
+        let (llvm_ty, converted) = match param.ty {
+            Ty::Str => ("ptr".to_string(), arg_str),
+            Ty::I64 => {
+                let val = next_reg(reg);
+                instructions.push(format!(
+                    "  {val} = call i64 @strtoll(ptr {arg_str}, ptr null, i32 10)"
+                ));
+                ("i64".to_string(), val)
+            }
+            Ty::F64 => {
+                let val = next_reg(reg);
+                instructions.push(format!("  {val} = call double @strtod(ptr {arg_str}, ptr null)"));
+                ("double".to_string(), val)
+            }
+            _ => {
+                return Err(LowerError::Unsupported(format!(
+                    "`main` param `{}` has type {:?}, but only i64/f64/str CLI args are supported \
+                     (hir::validate should have already rejected this)",
+                    param.name, param.ty
+                )))
+            }
+        };
+
+        let ptr_reg = next_reg(reg);
+        instructions.push(format!("  {ptr_reg} = alloca {llvm_ty}"));
+        instructions.push(format!("  store {llvm_ty} {converted}, ptr {ptr_reg}"));
+        locals.insert(param.name.clone(), (ptr_reg, param.ty.clone()));
+    }
+    Ok(())
 }
 
 /// Lower a straight-line sequence of statements into `instructions`.
@@ -472,9 +527,19 @@ fn lower_print_piece(
         Expr::Call { callee, args, .. } if callee == TO_STR_INTRINSIC => {
             lower_to_str_piece(&args[0], ctx, instructions, reg, locals)
         }
-        other => Err(LowerError::Unsupported(format!(
-            "print(str) only supports string literals, concat, and to_str as its argument, not `{other:?}`"
-        ))),
+        // Any other str-typed expression (a variable, a CLI-sourced main
+        // param, a field access, ...) -- str values are ordinary operands
+        // now (see `Ty::Str` comparison support), so print just needs to
+        // load/compute the pointer and hand it to printf like any other
+        // scalar argument; only `Concat`/`to_str` get the special
+        // no-materialization treatment above.
+        other => {
+            let operand = lower_expr(other, ctx, instructions, reg, locals)?;
+            instructions.push(format!(
+                "  call i32 (ptr, ...) @printf(ptr @.fmt.s, ptr {operand})"
+            ));
+            Ok(())
+        }
     }
 }
 

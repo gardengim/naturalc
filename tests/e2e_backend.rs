@@ -34,12 +34,24 @@ fn compile_fixture(fixture_name: &str) -> Option<std::path::PathBuf> {
 /// exit normally (e.g. was killed by a signal) -- use [`compile_fixture`]
 /// directly for tests that expect that (an abort trap, say).
 fn compile_and_run(fixture_name: &str) -> Option<(String, i32)> {
+    let (stdout, _stderr, code) = compile_and_run_with_args(fixture_name, &[])?;
+    Some((stdout, code))
+}
+
+/// Like [`compile_and_run`], but passes `args` as the compiled binary's own
+/// `argv[1..]` and also captures stderr -- for fixtures whose `main` reads
+/// CLI arguments, and for asserting on error messages.
+fn compile_and_run_with_args(fixture_name: &str, args: &[&str]) -> Option<(String, String, i32)> {
     let output_path = compile_fixture(fixture_name)?;
-    let run = Command::new(&output_path).output().expect("compiled binary should run");
+    let run = Command::new(&output_path).args(args).output().expect("compiled binary should run");
     let _ = std::fs::remove_file(&output_path);
 
     let code = run.status.code().expect("process should exit normally");
-    Some((String::from_utf8_lossy(&run.stdout).into_owned(), code))
+    Some((
+        String::from_utf8_lossy(&run.stdout).into_owned(),
+        String::from_utf8_lossy(&run.stderr).into_owned(),
+        code,
+    ))
 }
 
 #[test]
@@ -97,6 +109,17 @@ fn exit_inside_an_untaken_if_branch_does_not_stop_the_containing_block() {
         return;
     };
     assert_eq!(stdout, "reached\n");
+    assert_eq!(code, 0);
+}
+
+#[test]
+fn main_cli_args_fixture_receives_real_argv() {
+    let Some((stdout, _stderr, code)) =
+        compile_and_run_with_args("main_cli_args.json", &["Alice", "42"])
+    else {
+        return;
+    };
+    assert_eq!(stdout, "Alice\n42\n");
     assert_eq!(code, 0);
 }
 

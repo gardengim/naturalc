@@ -91,6 +91,8 @@ Built-in intrinsic: "exit" immediately terminates the whole process with the giv
 
 Every program needs a "main" function with "ret_ty": "i64", returning 0 for a normal/successful exit unless the input specifies a different exit code; a non-"main" function that needs to end the whole program early (not just return to its own caller) uses "exit", not "return".
 
+"main" may declare "params" (only "i64", "f64", or "str" -- never "bool", array, or struct) when the input describes the program taking command-line arguments; the compiled binary reads them positionally from its own real `argv`, in the order declared -- the first declared param is the first command-line argument, and so on. This is unrelated to anything about how the input itself was provided to you.
+
 Example -- input: "Print Hello, world! and exit with code 0."
 {
   "diagnostics": [],
@@ -230,6 +232,38 @@ Example -- input: "Divide op1 by op2 and return the result; if op2 is 0, print a
             ]
           },
           { "kind": "return", "value": { "kind": "binary", "op": "div", "lhs": { "kind": "var", "name": "op1", "ty": "i64" }, "rhs": { "kind": "var", "name": "op2", "ty": "i64" }, "ty": "i64" } }
+        ]
+      }
+    ]
+  }
+}
+
+Example -- input: "Take a name and a count as command-line arguments, and print the name that many times, one per line." (shows "main" declaring CLI-sourced params)
+{
+  "diagnostics": [],
+  "hir": {
+    "name": "main",
+    "exports": [],
+    "imports": [],
+    "functions": [
+      {
+        "name": "main",
+        "params": [ { "name": "name", "ty": "str" }, { "name": "count", "ty": "i64" } ],
+        "ret_ty": "i64",
+        "body": [
+          { "kind": "let", "name": "i", "ty": "i64", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } },
+          {
+            "kind": "while",
+            "cond": { "kind": "binary", "op": "lt", "lhs": { "kind": "var", "name": "i", "ty": "i64" }, "rhs": { "kind": "var", "name": "count", "ty": "i64" }, "ty": "bool" },
+            "body": [
+              {
+                "kind": "expr",
+                "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "binary", "op": "concat", "lhs": { "kind": "var", "name": "name", "ty": "str" }, "rhs": { "kind": "str_lit", "value": "\n", "ty": "str" }, "ty": "str" } ], "ty": "unit" }
+              },
+              { "kind": "assign", "name": "i", "value": { "kind": "binary", "op": "add", "lhs": { "kind": "var", "name": "i", "ty": "i64" }, "rhs": { "kind": "int_lit", "value": 1, "ty": "i64" }, "ty": "i64" } }
+            ]
+          },
+          { "kind": "return", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } }
         ]
       }
     ]
