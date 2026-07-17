@@ -504,6 +504,23 @@ fn check_no_self_reference(
     visit(start, start, struct_sigs, &mut visited)
 }
 
+/// A statement that unconditionally ends control flow within the current
+/// block: `Return`/`Jump`/`CondJump`, or a bare `exit(...)` call. `exit`
+/// is a terminator in exactly the sense `lower.rs` already treats it as
+/// (see [`EXIT_INTRINSIC`]'s doc comment) -- it stops the whole process,
+/// not just the current function, so nothing after it in the same block
+/// can ever run. Termination discipline (see [`validate_function_body`])
+/// applies to it exactly like the other three.
+fn is_terminator_stmt(stmt: &Stmt) -> bool {
+    matches!(
+        stmt,
+        Stmt::Return { .. } | Stmt::Jump { .. } | Stmt::CondJump { .. }
+    ) || matches!(
+        stmt,
+        Stmt::Expr { expr: Expr::Call { callee, .. } } if callee == EXIT_INTRINSIC
+    )
+}
+
 /// Validates a function's flat statement body. Two passes, since a
 /// `Jump`/`CondJump` target may be a `Label` appearing later in the list
 /// (a backward jump, e.g. a loop's back-edge, is exactly as legal as a
@@ -609,8 +626,7 @@ fn validate_function_body<'a>(
             }
         }
 
-        let is_terminator = matches!(stmt, Stmt::Return { .. } | Stmt::Jump { .. } | Stmt::CondJump { .. });
-        if is_terminator {
+        if is_terminator_stmt(stmt) {
             match body.get(i + 1) {
                 None | Some(Stmt::Label { .. }) => {}
                 Some(_) => {
@@ -623,9 +639,9 @@ fn validate_function_body<'a>(
     }
 
     match body.last() {
-        Some(Stmt::Return { .. } | Stmt::Jump { .. } | Stmt::CondJump { .. }) => Ok(()),
+        Some(stmt) if is_terminator_stmt(stmt) => Ok(()),
         _ => Err(HirError::Semantic(format!(
-            "in function `{in_function}`: function body must end in return, jump, or cond_jump"
+            "in function `{in_function}`: function body must end in return, jump, cond_jump, or a call to `{EXIT_INTRINSIC}`"
         ))),
     }
 }

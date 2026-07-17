@@ -5,22 +5,49 @@
   "functions": [
     {
       "name": "fib",
-      "params": [{ "name": "n", "ty": "i64" }],
+      "params": [
+        {
+          "name": "n",
+          "ty": "i64"
+        }
+      ],
       "ret_ty": "i64",
       "body": [
         {
-          "kind": "if",
+          "kind": "cond_jump",
           "cond": {
             "kind": "binary",
             "op": "lt",
-            "lhs": { "kind": "var", "name": "n", "ty": "i64" },
-            "rhs": { "kind": "int_lit", "value": 2, "ty": "i64" },
+            "lhs": {
+              "kind": "var",
+              "name": "n",
+              "ty": "i64"
+            },
+            "rhs": {
+              "kind": "int_lit",
+              "value": 2,
+              "ty": "i64"
+            },
             "ty": "bool"
           },
-          "then": [
-            { "kind": "return", "value": { "kind": "var", "name": "n", "ty": "i64" } }
-          ],
-          "else": []
+          "if_true": "if_0_then",
+          "if_false": "if_0_end"
+        },
+        {
+          "kind": "label",
+          "name": "if_0_then"
+        },
+        {
+          "kind": "return",
+          "value": {
+            "kind": "var",
+            "name": "n",
+            "ty": "i64"
+          }
+        },
+        {
+          "kind": "label",
+          "name": "if_0_end"
         },
         {
           "kind": "return",
@@ -34,8 +61,16 @@
                 {
                   "kind": "binary",
                   "op": "sub",
-                  "lhs": { "kind": "var", "name": "n", "ty": "i64" },
-                  "rhs": { "kind": "int_lit", "value": 1, "ty": "i64" },
+                  "lhs": {
+                    "kind": "var",
+                    "name": "n",
+                    "ty": "i64"
+                  },
+                  "rhs": {
+                    "kind": "int_lit",
+                    "value": 1,
+                    "ty": "i64"
+                  },
                   "ty": "i64"
                 }
               ],
@@ -48,8 +83,16 @@
                 {
                   "kind": "binary",
                   "op": "sub",
-                  "lhs": { "kind": "var", "name": "n", "ty": "i64" },
-                  "rhs": { "kind": "int_lit", "value": 2, "ty": "i64" },
+                  "lhs": {
+                    "kind": "var",
+                    "name": "n",
+                    "ty": "i64"
+                  },
+                  "rhs": {
+                    "kind": "int_lit",
+                    "value": 2,
+                    "ty": "i64"
+                  },
                   "ty": "i64"
                 }
               ],
@@ -74,14 +117,27 @@
               {
                 "kind": "call",
                 "callee": "fib",
-                "args": [{ "kind": "int_lit", "value": 10, "ty": "i64" }],
+                "args": [
+                  {
+                    "kind": "int_lit",
+                    "value": 10,
+                    "ty": "i64"
+                  }
+                ],
                 "ty": "i64"
               }
             ],
             "ty": "unit"
           }
         },
-        { "kind": "return", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } }
+        {
+          "kind": "return",
+          "value": {
+            "kind": "int_lit",
+            "value": 0,
+            "ty": "i64"
+          }
+        }
       ]
     }
   ]

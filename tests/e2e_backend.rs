@@ -279,7 +279,7 @@ fn float_arithmetic_fixture_prints_with_printf_f_formatting() {
 }
 
 #[test]
-fn fizzbuzz_fixture_produces_correct_output_through_nested_if_else_and_while() {
+fn fizzbuzz_fixture_produces_correct_output_through_nested_cond_jumps_and_a_goto_loop() {
     let Some((stdout, code)) = compile_and_run("fizzbuzz.json") else {
         return;
     };
@@ -289,8 +289,8 @@ fn fizzbuzz_fixture_produces_correct_output_through_nested_if_else_and_while() {
 }
 
 #[test]
-fn return_inside_if_inside_while_produces_valid_ir_and_exits_correctly() {
-    let Some((stdout, code)) = compile_and_run("return_in_nested_while.json") else {
+fn return_inside_nested_cond_jumps_produces_valid_ir_and_exits_correctly() {
+    let Some((stdout, code)) = compile_and_run("return_in_nested_goto.json") else {
         return;
     };
     // Prints i = 0, 1, 2 (no separators), then returns 3 from inside the

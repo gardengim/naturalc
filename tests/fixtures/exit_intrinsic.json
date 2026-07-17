@@ -26,6 +26,7 @@
             "ty": "unit"
           }
         },
+        { "kind": "label", "name": "after_exit" },
         {
           "kind": "expr",
           "expr": {

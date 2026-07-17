@@ -151,15 +151,15 @@ Example -- input: "Print the numbers from 1 to 3, one per line." (shows the prin
         "ret_ty": "i64",
         "body": [
           { "kind": "let", "name": "i", "ty": "i64", "value": { "kind": "int_lit", "value": 1, "ty": "i64" } },
-          {
-            "kind": "while",
-            "cond": { "kind": "binary", "op": "le", "lhs": { "kind": "var", "name": "i", "ty": "i64" }, "rhs": { "kind": "int_lit", "value": 3, "ty": "i64" }, "ty": "bool" },
-            "body": [
-              { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "var", "name": "i", "ty": "i64" } ], "ty": "unit" } },
-              { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "str_lit", "value": "\n", "ty": "str" } ], "ty": "unit" } },
-              { "kind": "assign", "name": "i", "value": { "kind": "binary", "op": "add", "lhs": { "kind": "var", "name": "i", "ty": "i64" }, "rhs": { "kind": "int_lit", "value": 1, "ty": "i64" }, "ty": "i64" } }
-            ]
-          },
+          { "kind": "jump", "target": "loop_cond" },
+          { "kind": "label", "name": "loop_cond" },
+          { "kind": "cond_jump", "cond": { "kind": "binary", "op": "le", "lhs": { "kind": "var", "name": "i", "ty": "i64" }, "rhs": { "kind": "int_lit", "value": 3, "ty": "i64" }, "ty": "bool" }, "if_true": "loop_body", "if_false": "loop_end" },
+          { "kind": "label", "name": "loop_body" },
+          { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "var", "name": "i", "ty": "i64" } ], "ty": "unit" } },
+          { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "str_lit", "value": "\n", "ty": "str" } ], "ty": "unit" } },
+          { "kind": "assign", "name": "i", "value": { "kind": "binary", "op": "add", "lhs": { "kind": "var", "name": "i", "ty": "i64" }, "rhs": { "kind": "int_lit", "value": 1, "ty": "i64" }, "ty": "i64" } },
+          { "kind": "jump", "target": "loop_cond" },
+          { "kind": "label", "name": "loop_end" },
           { "kind": "return", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } }
         ]
       }
@@ -224,14 +224,11 @@ Example -- input: "Divide op1 by op2 and return the result; if op2 is 0, print a
         "params": [ { "name": "op1", "ty": "i64" }, { "name": "op2", "ty": "i64" } ],
         "ret_ty": "i64",
         "body": [
-          {
-            "kind": "if",
-            "cond": { "kind": "binary", "op": "eq", "lhs": { "kind": "var", "name": "op2", "ty": "i64" }, "rhs": { "kind": "int_lit", "value": 0, "ty": "i64" }, "ty": "bool" },
-            "then": [
-              { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "str_lit", "value": "op2 can't be 0\n", "ty": "str" } ], "ty": "unit" } },
-              { "kind": "expr", "expr": { "kind": "call", "callee": "exit", "args": [ { "kind": "int_lit", "value": 1, "ty": "i64" } ], "ty": "unit" } }
-            ]
-          },
+          { "kind": "cond_jump", "cond": { "kind": "binary", "op": "eq", "lhs": { "kind": "var", "name": "op2", "ty": "i64" }, "rhs": { "kind": "int_lit", "value": 0, "ty": "i64" }, "ty": "bool" }, "if_true": "div_by_zero", "if_false": "divide_ok" },
+          { "kind": "label", "name": "div_by_zero" },
+          { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "str_lit", "value": "op2 can't be 0\n", "ty": "str" } ], "ty": "unit" } },
+          { "kind": "expr", "expr": { "kind": "call", "callee": "exit", "args": [ { "kind": "int_lit", "value": 1, "ty": "i64" } ], "ty": "unit" } },
+          { "kind": "label", "name": "divide_ok" },
           { "kind": "return", "value": { "kind": "binary", "op": "div", "lhs": { "kind": "var", "name": "op1", "ty": "i64" }, "rhs": { "kind": "var", "name": "op2", "ty": "i64" }, "ty": "i64" } }
         ]
       }
@@ -253,17 +250,17 @@ Example -- input: "Take a name and a count as command-line arguments, and print 
         "ret_ty": "i64",
         "body": [
           { "kind": "let", "name": "i", "ty": "i64", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } },
+          { "kind": "jump", "target": "loop_cond" },
+          { "kind": "label", "name": "loop_cond" },
+          { "kind": "cond_jump", "cond": { "kind": "binary", "op": "lt", "lhs": { "kind": "var", "name": "i", "ty": "i64" }, "rhs": { "kind": "var", "name": "count", "ty": "i64" }, "ty": "bool" }, "if_true": "loop_body", "if_false": "loop_end" },
+          { "kind": "label", "name": "loop_body" },
           {
-            "kind": "while",
-            "cond": { "kind": "binary", "op": "lt", "lhs": { "kind": "var", "name": "i", "ty": "i64" }, "rhs": { "kind": "var", "name": "count", "ty": "i64" }, "ty": "bool" },
-            "body": [
-              {
-                "kind": "expr",
-                "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "binary", "op": "concat", "lhs": { "kind": "var", "name": "name", "ty": "str" }, "rhs": { "kind": "str_lit", "value": "\n", "ty": "str" }, "ty": "str" } ], "ty": "unit" }
-              },
-              { "kind": "assign", "name": "i", "value": { "kind": "binary", "op": "add", "lhs": { "kind": "var", "name": "i", "ty": "i64" }, "rhs": { "kind": "int_lit", "value": 1, "ty": "i64" }, "ty": "i64" } }
-            ]
+            "kind": "expr",
+            "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "binary", "op": "concat", "lhs": { "kind": "var", "name": "name", "ty": "str" }, "rhs": { "kind": "str_lit", "value": "\n", "ty": "str" }, "ty": "str" } ], "ty": "unit" }
           },
+          { "kind": "assign", "name": "i", "value": { "kind": "binary", "op": "add", "lhs": { "kind": "var", "name": "i", "ty": "i64" }, "rhs": { "kind": "int_lit", "value": 1, "ty": "i64" }, "ty": "i64" } },
+          { "kind": "jump", "target": "loop_cond" },
+          { "kind": "label", "name": "loop_end" },
           { "kind": "return", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } }
         ]
       }
@@ -299,30 +296,30 @@ Example -- input: "Store the numbers 10, 20, 30 in a list and print each one, on
             }
           },
           { "kind": "let", "name": "i", "ty": "i64", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } },
+          { "kind": "jump", "target": "loop_cond" },
+          { "kind": "label", "name": "loop_cond" },
+          { "kind": "cond_jump", "cond": { "kind": "binary", "op": "lt", "lhs": { "kind": "var", "name": "i", "ty": "i64" }, "rhs": { "kind": "int_lit", "value": 3, "ty": "i64" }, "ty": "bool" }, "if_true": "loop_body", "if_false": "loop_end" },
+          { "kind": "label", "name": "loop_body" },
           {
-            "kind": "while",
-            "cond": { "kind": "binary", "op": "lt", "lhs": { "kind": "var", "name": "i", "ty": "i64" }, "rhs": { "kind": "int_lit", "value": 3, "ty": "i64" }, "ty": "bool" },
-            "body": [
-              {
-                "kind": "expr",
-                "expr": {
-                  "kind": "call",
-                  "callee": "print",
-                  "args": [
-                    {
-                      "kind": "index",
-                      "array": { "kind": "var", "name": "nums", "ty": { "array": { "elem": "i64", "len": 3 } } },
-                      "index": { "kind": "var", "name": "i", "ty": "i64" },
-                      "ty": "i64"
-                    }
-                  ],
-                  "ty": "unit"
+            "kind": "expr",
+            "expr": {
+              "kind": "call",
+              "callee": "print",
+              "args": [
+                {
+                  "kind": "index",
+                  "array": { "kind": "var", "name": "nums", "ty": { "array": { "elem": "i64", "len": 3 } } },
+                  "index": { "kind": "var", "name": "i", "ty": "i64" },
+                  "ty": "i64"
                 }
-              },
-              { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "str_lit", "value": "\n", "ty": "str" } ], "ty": "unit" } },
-              { "kind": "assign", "name": "i", "value": { "kind": "binary", "op": "add", "lhs": { "kind": "var", "name": "i", "ty": "i64" }, "rhs": { "kind": "int_lit", "value": 1, "ty": "i64" }, "ty": "i64" } }
-            ]
+              ],
+              "ty": "unit"
+            }
           },
+          { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "str_lit", "value": "\n", "ty": "str" } ], "ty": "unit" } },
+          { "kind": "assign", "name": "i", "value": { "kind": "binary", "op": "add", "lhs": { "kind": "var", "name": "i", "ty": "i64" }, "rhs": { "kind": "int_lit", "value": 1, "ty": "i64" }, "ty": "i64" } },
+          { "kind": "jump", "target": "loop_cond" },
+          { "kind": "label", "name": "loop_end" },
           { "kind": "return", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } }
         ]
       }

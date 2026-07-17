@@ -5,7 +5,12 @@
   "functions": [
     {
       "name": "double",
-      "params": [{ "name": "n", "ty": "i64" }],
+      "params": [
+        {
+          "name": "n",
+          "ty": "i64"
+        }
+      ],
       "ret_ty": "i64",
       "body": [
         {
@@ -13,8 +18,16 @@
           "value": {
             "kind": "binary",
             "op": "mul",
-            "lhs": { "kind": "var", "name": "n", "ty": "i64" },
-            "rhs": { "kind": "int_lit", "value": 2, "ty": "i64" },
+            "lhs": {
+              "kind": "var",
+              "name": "n",
+              "ty": "i64"
+            },
+            "rhs": {
+              "kind": "int_lit",
+              "value": 2,
+              "ty": "i64"
+            },
             "ty": "i64"
           }
         }
@@ -25,86 +38,212 @@
       "params": [],
       "ret_ty": "i64",
       "body": [
-        { "kind": "let", "name": "count", "ty": "i64", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } },
-        { "kind": "let", "name": "total", "ty": "i64", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } },
-        { "kind": "let", "name": "flag", "ty": "bool", "value": { "kind": "bool_lit", "value": true, "ty": "bool" } },
-        { "kind": "let", "name": "ratio", "ty": "f64", "value": { "kind": "float_lit", "value": 1.5, "ty": "f64" } },
         {
-          "kind": "while",
+          "kind": "let",
+          "name": "count",
+          "ty": "i64",
+          "value": {
+            "kind": "int_lit",
+            "value": 0,
+            "ty": "i64"
+          }
+        },
+        {
+          "kind": "let",
+          "name": "total",
+          "ty": "i64",
+          "value": {
+            "kind": "int_lit",
+            "value": 0,
+            "ty": "i64"
+          }
+        },
+        {
+          "kind": "let",
+          "name": "flag",
+          "ty": "bool",
+          "value": {
+            "kind": "bool_lit",
+            "value": true,
+            "ty": "bool"
+          }
+        },
+        {
+          "kind": "let",
+          "name": "ratio",
+          "ty": "f64",
+          "value": {
+            "kind": "float_lit",
+            "value": 1.5,
+            "ty": "f64"
+          }
+        },
+        {
+          "kind": "jump",
+          "target": "while_0_cond"
+        },
+        {
+          "kind": "label",
+          "name": "while_0_cond"
+        },
+        {
+          "kind": "cond_jump",
           "cond": {
             "kind": "binary",
             "op": "lt",
-            "lhs": { "kind": "var", "name": "count", "ty": "i64" },
-            "rhs": { "kind": "int_lit", "value": 5, "ty": "i64" },
+            "lhs": {
+              "kind": "var",
+              "name": "count",
+              "ty": "i64"
+            },
+            "rhs": {
+              "kind": "int_lit",
+              "value": 5,
+              "ty": "i64"
+            },
             "ty": "bool"
           },
-          "body": [
-            {
-              "kind": "if",
-              "cond": {
-                "kind": "binary",
-                "op": "and",
-                "lhs": { "kind": "var", "name": "flag", "ty": "bool" },
-                "rhs": {
-                  "kind": "binary",
-                  "op": "lt",
-                  "lhs": { "kind": "var", "name": "count", "ty": "i64" },
-                  "rhs": { "kind": "int_lit", "value": 3, "ty": "i64" },
-                  "ty": "bool"
-                },
-                "ty": "bool"
+          "if_true": "while_0_body",
+          "if_false": "while_0_end"
+        },
+        {
+          "kind": "label",
+          "name": "while_0_body"
+        },
+        {
+          "kind": "cond_jump",
+          "cond": {
+            "kind": "binary",
+            "op": "and",
+            "lhs": {
+              "kind": "var",
+              "name": "flag",
+              "ty": "bool"
+            },
+            "rhs": {
+              "kind": "binary",
+              "op": "lt",
+              "lhs": {
+                "kind": "var",
+                "name": "count",
+                "ty": "i64"
               },
-              "then": [
+              "rhs": {
+                "kind": "int_lit",
+                "value": 3,
+                "ty": "i64"
+              },
+              "ty": "bool"
+            },
+            "ty": "bool"
+          },
+          "if_true": "if_1_then",
+          "if_false": "if_1_else"
+        },
+        {
+          "kind": "label",
+          "name": "if_1_then"
+        },
+        {
+          "kind": "assign",
+          "name": "total",
+          "value": {
+            "kind": "binary",
+            "op": "add",
+            "lhs": {
+              "kind": "var",
+              "name": "total",
+              "ty": "i64"
+            },
+            "rhs": {
+              "kind": "call",
+              "callee": "double",
+              "args": [
                 {
-                  "kind": "assign",
-                  "name": "total",
-                  "value": {
-                    "kind": "binary",
-                    "op": "add",
-                    "lhs": { "kind": "var", "name": "total", "ty": "i64" },
-                    "rhs": {
-                      "kind": "call",
-                      "callee": "double",
-                      "args": [{ "kind": "var", "name": "count", "ty": "i64" }],
-                      "ty": "i64"
-                    },
-                    "ty": "i64"
-                  }
+                  "kind": "var",
+                  "name": "count",
+                  "ty": "i64"
                 }
               ],
-              "else": [
-                {
-                  "kind": "assign",
-                  "name": "total",
-                  "value": {
-                    "kind": "binary",
-                    "op": "add",
-                    "lhs": { "kind": "var", "name": "total", "ty": "i64" },
-                    "rhs": { "kind": "var", "name": "count", "ty": "i64" },
-                    "ty": "i64"
-                  }
-                }
-              ]
+              "ty": "i64"
             },
-            {
-              "kind": "assign",
+            "ty": "i64"
+          }
+        },
+        {
+          "kind": "jump",
+          "target": "if_1_end"
+        },
+        {
+          "kind": "label",
+          "name": "if_1_else"
+        },
+        {
+          "kind": "assign",
+          "name": "total",
+          "value": {
+            "kind": "binary",
+            "op": "add",
+            "lhs": {
+              "kind": "var",
+              "name": "total",
+              "ty": "i64"
+            },
+            "rhs": {
+              "kind": "var",
               "name": "count",
-              "value": {
-                "kind": "binary",
-                "op": "add",
-                "lhs": { "kind": "var", "name": "count", "ty": "i64" },
-                "rhs": { "kind": "int_lit", "value": 1, "ty": "i64" },
+              "ty": "i64"
+            },
+            "ty": "i64"
+          }
+        },
+        {
+          "kind": "jump",
+          "target": "if_1_end"
+        },
+        {
+          "kind": "label",
+          "name": "if_1_end"
+        },
+        {
+          "kind": "assign",
+          "name": "count",
+          "value": {
+            "kind": "binary",
+            "op": "add",
+            "lhs": {
+              "kind": "var",
+              "name": "count",
+              "ty": "i64"
+            },
+            "rhs": {
+              "kind": "int_lit",
+              "value": 1,
+              "ty": "i64"
+            },
+            "ty": "i64"
+          }
+        },
+        {
+          "kind": "jump",
+          "target": "while_0_cond"
+        },
+        {
+          "kind": "label",
+          "name": "while_0_end"
+        },
+        {
+          "kind": "expr",
+          "expr": {
+            "kind": "call",
+            "callee": "print",
+            "args": [
+              {
+                "kind": "var",
+                "name": "total",
                 "ty": "i64"
               }
-            }
-          ]
-        },
-        {
-          "kind": "expr",
-          "expr": {
-            "kind": "call",
-            "callee": "print",
-            "args": [{ "kind": "var", "name": "total", "ty": "i64" }],
+            ],
             "ty": "unit"
           }
         },
@@ -113,7 +252,13 @@
           "expr": {
             "kind": "call",
             "callee": "print",
-            "args": [{ "kind": "str_lit", "value": "\n", "ty": "str" }],
+            "args": [
+              {
+                "kind": "str_lit",
+                "value": "\n",
+                "ty": "str"
+              }
+            ],
             "ty": "unit"
           }
         },
@@ -122,7 +267,13 @@
           "expr": {
             "kind": "call",
             "callee": "print",
-            "args": [{ "kind": "var", "name": "ratio", "ty": "f64" }],
+            "args": [
+              {
+                "kind": "var",
+                "name": "ratio",
+                "ty": "f64"
+              }
+            ],
             "ty": "unit"
           }
         },
@@ -131,11 +282,24 @@
           "expr": {
             "kind": "call",
             "callee": "print",
-            "args": [{ "kind": "str_lit", "value": "\n", "ty": "str" }],
+            "args": [
+              {
+                "kind": "str_lit",
+                "value": "\n",
+                "ty": "str"
+              }
+            ],
             "ty": "unit"
           }
         },
-        { "kind": "return", "value": { "kind": "var", "name": "total", "ty": "i64" } }
+        {
+          "kind": "return",
+          "value": {
+            "kind": "var",
+            "name": "total",
+            "ty": "i64"
+          }
+        }
       ]
     }
   ]

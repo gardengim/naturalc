@@ -1126,16 +1126,16 @@ mod tests {
         let module = fixture_module("fizzbuzz.json");
         let ir = lower_module(&module).expect("should lower");
 
-        // A while loop's three labels and its back-edge.
-        assert!(ir.contains("while.cond."));
-        assert!(ir.contains("while.body."));
-        assert!(ir.contains("while.end."));
-        assert!(ir.contains("br label %while.cond."));
+        // The loop's cond/body/end labels and its back-edge.
+        assert!(ir.contains("while_0_cond:"));
+        assert!(ir.contains("while_0_body:"));
+        assert!(ir.contains("while_0_end:"));
+        assert!(ir.contains("br label %while_0_cond"));
 
-        // Nested if/else emit their own then/else/merge labels.
-        assert!(ir.contains("if.then."));
-        assert!(ir.contains("if.else."));
-        assert!(ir.contains("if.merge."));
+        // Nested cond_jumps emit their own then/else/end labels.
+        assert!(ir.contains("if_1_then:"));
+        assert!(ir.contains("if_1_else:"));
+        assert!(ir.contains("if_1_end:"));
     }
 
     #[test]
@@ -1185,8 +1185,8 @@ mod tests {
     }
 
     #[test]
-    fn return_inside_if_inside_while_has_no_instructions_after_a_terminator() {
-        let module = fixture_module("return_in_nested_while.json");
+    fn return_inside_nested_cond_jumps_has_no_instructions_after_a_terminator() {
+        let module = fixture_module("return_in_nested_goto.json");
         let ir = lower_module(&module).expect("should lower");
 
         // Walk each basic block (a label line up to the next label or the
