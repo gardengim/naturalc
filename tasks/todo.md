@@ -123,5 +123,5 @@ per task: `tasks/plan.md`.
 - [x] **Checkpoint N:** registry mechanism proven behavior-identical; `cargo test` offline-green (150 lib + 2 + 7 + 27 + 59, no test deleted/weakened), clippy clean; `ClaudeFrontend`/`OpenAIFrontend` now thin wrappers around `GenericFrontend`; `GeminiFrontend`/`mod.rs` untouched -- wrapper-type approach held up cleanly through both providers
 - [x] Task 36: Extensibility proof -- test-only third `ProviderSpec` (S)
 - [x] Task 37: `effort_wire_shape` resolution + Claude's `ThinkingBudgetTokens` shape (M)
-- [ ] Task 38: Gemini per-model effort capability resolution (`gemini-3` -> `thinkingLevel`) (S) -- independent of Tasks 34-37, can run any time
+- [x] Task 38: Gemini per-model effort capability resolution (`gemini-3` -> `thinkingLevel`) (S) -- independent of Tasks 34-37, can run any time
 - [ ] **Checkpoint O:** all SPEC.md "Provider Registry" acceptance criteria met; `cargo test` offline-green; clippy clean; live check (user-run) that a legacy-Claude/Gemini-3 `--model`+`--effort` run actually hits the newly-resolved wire shape

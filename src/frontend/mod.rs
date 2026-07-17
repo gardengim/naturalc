@@ -97,6 +97,18 @@ impl Effort {
             Effort::High => 24576,
         }
     }
+
+    /// Gemini 3-generation models take a named `thinkingConfig.thinkingLevel`
+    /// string instead of the 2.5-generation `thinkingBudget` numeric field --
+    /// see `gemini.rs`'s `is_gemini_3_generation`. Gemini 3 also has a
+    /// `"minimal"` level with no naturalc equivalent; unused here.
+    pub fn as_gemini_thinking_level(self) -> &'static str {
+        match self {
+            Effort::Low => "low",
+            Effort::Medium => "medium",
+            Effort::High => "high",
+        }
+    }
 }
 
 /// One model a provider is known to support -- used by `--list-models`.

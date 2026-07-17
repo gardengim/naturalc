@@ -117,15 +117,42 @@ struct GenerationConfig {
     thinking_config: Option<ThinkingConfig>,
 }
 
-/// `--effort`'s wire form for Gemini (SPEC.md Open Question 4, Task 22.5).
-/// `gemini-2.5-pro` (this provider's default model) is 2.5-generation and
-/// has no named effort level -- only a numeric token budget. A
-/// `--model`-overridden Gemini 3-generation model would need `thinkingLevel`
-/// instead; that case is an accepted, documented limitation (see SPEC.md).
+/// `--effort`'s wire form for Gemini (SPEC.md Open Question 4, Task 22.5;
+/// per-model resolution added in Task 38, SPEC.md "Provider Registry").
+/// 2.5-generation models (the default, `gemini-2.5-pro`) take a numeric
+/// `thinkingBudget`; 3-generation models take a named `thinkingLevel`
+/// instead -- mutually exclusive, only one is ever `Some`.
 #[derive(Serialize)]
 struct ThinkingConfig {
-    #[serde(rename = "thinkingBudget")]
-    thinking_budget: u32,
+    #[serde(rename = "thinkingBudget", skip_serializing_if = "Option::is_none")]
+    thinking_budget: Option<u32>,
+    #[serde(rename = "thinkingLevel", skip_serializing_if = "Option::is_none")]
+    thinking_level: Option<&'static str>,
+}
+
+/// Whether `model` belongs to Gemini's 3-generation lineup, which takes
+/// `thinkingConfig.thinkingLevel` (a named string) instead of 2.5-
+/// generation's numeric `thinkingBudget`. A plain prefix match on the
+/// resolved model name -- no live capability-discovery call, so an
+/// unrecognized/future model name falls back to the numeric-budget shape
+/// (today's behavior), never a regression for a model this can't classify.
+fn is_gemini_3_generation(model: &str) -> bool {
+    model.starts_with("gemini-3")
+}
+
+/// Builds the `thinkingConfig` for `effort`, resolved against `model`. Pure
+/// and independent of any particular `GeminiFrontend` instance, so tests can
+/// exercise every `(effort, model)` combination without a network call.
+fn thinking_config_for(effort: Option<Effort>, model: &str) -> Option<ThinkingConfig> {
+    let effort = effort?;
+    Some(if is_gemini_3_generation(model) {
+        ThinkingConfig { thinking_budget: None, thinking_level: Some(effort.as_gemini_thinking_level()) }
+    } else {
+        ThinkingConfig {
+            thinking_budget: Some(effort.as_gemini_thinking_budget()),
+            thinking_level: None,
+        }
+    })
 }
 
 #[derive(Serialize)]
@@ -194,9 +221,7 @@ impl Frontend for GeminiFrontend {
             system_instruction: SystemInstruction { parts: vec![Part { text: SYSTEM_PROMPT }] },
             generation_config: GenerationConfig {
                 response_mime_type: "application/json",
-                thinking_config: self.effort.map(|e| ThinkingConfig {
-                    thinking_budget: e.as_gemini_thinking_budget(),
-                }),
+                thinking_config: thinking_config_for(self.effort, &self.model),
             },
         };
 
@@ -389,12 +414,63 @@ mod tests {
             generation_config: GenerationConfig {
                 response_mime_type: "application/json",
                 thinking_config: Some(ThinkingConfig {
-                    thinking_budget: Effort::Medium.as_gemini_thinking_budget(),
+                    thinking_budget: Some(Effort::Medium.as_gemini_thinking_budget()),
+                    thinking_level: None,
                 }),
             },
         };
         let json: serde_json::Value = serde_json::to_value(&request).unwrap();
         assert_eq!(json["generationConfig"]["thinkingConfig"]["thinkingBudget"], 8192);
+        assert!(json["generationConfig"]["thinkingConfig"].get("thinkingLevel").is_none());
+    }
+
+    #[test]
+    fn is_gemini_3_generation_matches_only_the_gemini_3_prefix() {
+        assert!(is_gemini_3_generation("gemini-3-pro"));
+        assert!(is_gemini_3_generation("gemini-3"));
+        assert!(!is_gemini_3_generation("gemini-2.5-pro"));
+        assert!(!is_gemini_3_generation("gemini-2.5-flash"));
+        assert!(!is_gemini_3_generation("some-future-model"));
+    }
+
+    #[test]
+    fn thinking_config_for_no_effort_is_none_for_either_generation() {
+        assert!(thinking_config_for(None, "gemini-2.5-pro").is_none());
+        assert!(thinking_config_for(None, "gemini-3-pro").is_none());
+    }
+
+    #[test]
+    fn thinking_config_for_a_25_generation_model_uses_thinking_budget() {
+        let config = thinking_config_for(Some(Effort::Low), "gemini-2.5-pro")
+            .expect("effort should produce a thinking config");
+        assert_eq!(config.thinking_budget, Some(Effort::Low.as_gemini_thinking_budget()));
+        assert_eq!(config.thinking_level, None);
+    }
+
+    #[test]
+    fn thinking_config_for_a_gemini_3_model_uses_thinking_level() {
+        let config = thinking_config_for(Some(Effort::Low), "gemini-3-pro")
+            .expect("effort should produce a thinking config");
+        assert_eq!(config.thinking_budget, None);
+        assert_eq!(config.thinking_level, Some(Effort::Low.as_gemini_thinking_level()));
+    }
+
+    #[test]
+    fn a_gemini_3_request_with_effort_sends_thinking_level_not_thinking_budget() {
+        let config = thinking_config_for(Some(Effort::High), "gemini-3-pro-preview")
+            .expect("effort should produce a thinking config");
+        let json = serde_json::to_value(&config).unwrap();
+        assert_eq!(json["thinkingLevel"], "high");
+        assert!(json.get("thinkingBudget").is_none());
+    }
+
+    #[test]
+    fn a_default_model_request_with_effort_is_unchanged_from_task_23() {
+        let config = thinking_config_for(Some(Effort::High), DEFAULT_MODEL)
+            .expect("effort should produce a thinking config");
+        let json = serde_json::to_value(&config).unwrap();
+        assert_eq!(json["thinkingBudget"], 24576);
+        assert!(json.get("thinkingLevel").is_none());
     }
 
     #[test]

@@ -1869,17 +1869,22 @@ implementation time. `compile_to_hir` picks the numeric-budget path
 in which case it sends `thinkingLevel` instead.
 
 **Acceptance criteria:**
-- [ ] A Gemini request with `model` starting `"gemini-3"` and an
+- [x] A Gemini request with `model` starting `"gemini-3"` and an
       `--effort` level sends `generationConfig.thinkingConfig.
       thinkingLevel` (not `thinkingBudget`)
-- [ ] A Gemini request with any other model name (including the unchanged
+- [x] A Gemini request with any other model name (including the unchanged
       default `gemini-2.5-pro`) still sends `thinkingBudget` --
       regression, byte-identical to Task 23's behavior
-- [ ] No `--effort` set still omits `thinkingConfig` entirely, for either
+- [x] No `--effort` set still omits `thinkingConfig` entirely, for either
       model generation
 
+Implementation note: factored request assembly into a pure
+`thinking_config_for(effort, model)` helper (same pattern as Task 37's
+`anthropic_thinking_and_output_config`), directly unit-testable without a
+network call.
+
 **Verification:**
-- [ ] `cargo test` offline-green; clippy clean
+- [x] `cargo test` offline-green (165 lib tests); clippy clean
 
 **Dependencies:** none (independent of Tasks 34-37; can run in parallel).
 **Files likely touched:** `src/frontend/gemini.rs`, `src/frontend/mod.rs`
