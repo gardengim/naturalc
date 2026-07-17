@@ -2040,9 +2040,9 @@ update.
 
 ## Checkpoint Q: Unary operators feature complete
 
-- [ ] All acceptance criteria in SPEC.md's "Unary Operators" section
+- [x] All acceptance criteria in SPEC.md's "Unary Operators" section
       checked off
-- [ ] `cargo test` offline-green; clippy clean
+- [x] `cargo test` offline-green (167 lib + 2 + 7 + 28 + 62); clippy clean
 - [ ] Live check (user-run, same protocol as every prior checkpoint): a
       plain-English input using negative numbers or "not"/"opposite of"
       phrasing produces correct `Unary` HIR from a real provider
