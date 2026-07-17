@@ -113,6 +113,18 @@ pub fn lower_module(module: &Module) -> Result<String, LowerError> {
     // of the two null-terminated buffers, the same semantics as Rust's
     // `str` `PartialEq`/`PartialOrd`.
     out.push_str("declare i32 @strcmp(ptr, ptr)\n");
+    // Backs `box` -- the only heap allocation in the language. No
+    // `free`/GC in this pass (SPEC.md Open Question 6, deliberately
+    // deferred): the process's heap grows monotonically for its whole
+    // lifetime, same "revisit only if it proves insufficient" stance
+    // already taken on `-O` flags and pass-by-value ADTs. Emitted only
+    // when the module actually uses `box` -- several existing tests
+    // assert "no malloc anywhere in the IR" as their proof that arrays/
+    // structs/ADTs-without-`box` never heap-allocate, so an unconditional
+    // declaration would make that assertion meaningless.
+    if module_uses_box(module) {
+        out.push_str("declare ptr @malloc(i64)\n");
+    }
 
     // Other modules' exported functions this module calls -- resolved
     // deterministically at link time against another module's `define`,
@@ -907,16 +919,27 @@ fn lower_expr(
             instructions.push(format!("  {dest} = load {field_llvm_ty}, ptr {field_ptr}, align 1"));
             Ok(dest)
         }
-        // Box/Unbox (heap-backed indirection) lands in Task 31 -- until
-        // then these are explicitly `Unsupported`, not a panic, same stub
-        // posture the original Arrays/Structs schema tasks used before
-        // their own lowering tasks landed.
-        Expr::Box { .. } => Err(LowerError::Unsupported(
-            "lowering box is not yet implemented".to_string(),
-        )),
-        Expr::Unbox { .. } => Err(LowerError::Unsupported(
-            "lowering unbox is not yet implemented".to_string(),
-        )),
+        Expr::Box { value, ty } => {
+            let Ty::Box(inner_ty) = ty else {
+                return Err(LowerError::Unsupported(
+                    "box declared as a non-box type during lowering".to_string(),
+                ));
+            };
+            let inner_llvm_ty = map_ty(inner_ty)?;
+            let size = ty_byte_size(inner_ty, &ctx.adt_defs)?;
+            let value_operand = lower_expr(value, ctx, instructions, reg, locals)?;
+            let ptr = next_reg(reg);
+            instructions.push(format!("  {ptr} = call ptr @malloc(i64 {size})"));
+            instructions.push(format!("  store {inner_llvm_ty} {value_operand}, ptr {ptr}"));
+            Ok(ptr)
+        }
+        Expr::Unbox { value, ty } => {
+            let ptr_operand = lower_expr(value, ctx, instructions, reg, locals)?;
+            let inner_llvm_ty = map_ty(ty)?;
+            let dest = next_reg(reg);
+            instructions.push(format!("  {dest} = load {inner_llvm_ty}, ptr {ptr_operand}"));
+            Ok(dest)
+        }
     }
 }
 
@@ -1018,6 +1041,40 @@ fn next_reg(reg: &mut usize) -> String {
 /// size (tag + its own max variant) -- safe from infinite recursion
 /// because `hir::validate`'s self-reference check already rejects any
 /// unboxed cycle before lowering ever runs.
+/// Whether any function body in `module` contains a `box` expression
+/// anywhere in its expression trees -- used to decide whether `malloc`
+/// needs declaring at all (see `lower_module`).
+fn module_uses_box(module: &Module) -> bool {
+    module.functions.iter().any(|f| f.body.iter().any(stmt_uses_box))
+}
+
+fn stmt_uses_box(stmt: &Stmt) -> bool {
+    match stmt {
+        Stmt::Expr { expr } | Stmt::Let { value: expr, .. } | Stmt::Assign { value: expr, .. } => {
+            expr_uses_box(expr)
+        }
+        Stmt::Return { value: Some(expr) } => expr_uses_box(expr),
+        Stmt::Return { value: None } | Stmt::Label { .. } | Stmt::Jump { .. } => false,
+        Stmt::CondJump { cond, .. } => expr_uses_box(cond),
+    }
+}
+
+fn expr_uses_box(expr: &Expr) -> bool {
+    match expr {
+        Expr::Box { .. } => true,
+        Expr::IntLit { .. } | Expr::FloatLit { .. } | Expr::BoolLit { .. } | Expr::StrLit { .. } | Expr::Var { .. } => {
+            false
+        }
+        Expr::Call { args, .. } | Expr::ArrayLit { elements: args, .. } => args.iter().any(expr_uses_box),
+        Expr::Binary { lhs, rhs, .. } => expr_uses_box(lhs) || expr_uses_box(rhs),
+        Expr::Index { array, index, .. } => expr_uses_box(array) || expr_uses_box(index),
+        Expr::AdtLit { fields, .. } => fields.iter().any(|f| expr_uses_box(&f.value)),
+        Expr::AdtTag { value, .. } | Expr::AdtField { value, .. } | Expr::Unbox { value, .. } => {
+            expr_uses_box(value)
+        }
+    }
+}
+
 fn ty_byte_size(ty: &Ty, adt_defs: &HashMap<String, AdtDef>) -> Result<u32, LowerError> {
     match ty {
         Ty::I64 | Ty::F64 | Ty::Str | Ty::Box(_) => Ok(8),
@@ -1224,6 +1281,30 @@ mod tests {
     #[test]
     fn lowering_the_adt_shapes_fixture_twice_is_byte_identical() {
         let module = fixture_module("adt_shapes.json");
+        let first = lower_module(&module).expect("should lower");
+        let second = lower_module(&module).expect("should lower");
+        assert_eq!(first, second);
+    }
+
+    #[test]
+    fn linked_list_fixture_lowers_box_via_malloc_and_unbox_via_load_no_free() {
+        let module = fixture_module("linked_list.json");
+        let ir = lower_module(&module).expect("should lower");
+
+        assert!(ir.contains("declare ptr @malloc(i64)"));
+        // Three `box` expressions in the fixture (nil -> l3.tail, l3 ->
+        // l2.tail, l2 -> list.tail) -- exactly one `call ptr @malloc`
+        // each, no more.
+        assert_eq!(ir.matches("call ptr @malloc(i64").count(), 3);
+        // `unbox` is a plain load through the box pointer -- no bitcast
+        // needed (opaque pointers), no allocation.
+        assert!(ir.contains("= load %adt.List, ptr"));
+        assert!(!ir.contains("free"));
+    }
+
+    #[test]
+    fn lowering_the_linked_list_fixture_twice_is_byte_identical() {
+        let module = fixture_module("linked_list.json");
         let first = lower_module(&module).expect("should lower");
         let second = lower_module(&module).expect("should lower");
         assert_eq!(first, second);

@@ -250,6 +250,20 @@ fn adt_shapes_fixture_tag_dispatches_and_computes_correct_area_per_variant() {
 }
 
 #[test]
+fn linked_list_fixture_builds_walks_and_sums_a_recursive_adt() {
+    // The concrete Turing-completeness proof: `List = Nil | Cons { head:
+    // i64, tail: Box<List> }` builds a 3-element list via nested
+    // box/adt_lit, walks it with a label/jump loop dispatching on
+    // adt_tag, and sums it via unbox + adt_field -- a genuinely recursive
+    // data structure, not just unbounded recursion depth.
+    let Some((stdout, code)) = compile_and_run("linked_list.json") else {
+        return;
+    };
+    assert_eq!(stdout, "6");
+    assert_eq!(code, 0);
+}
+
+#[test]
 fn a_runtime_out_of_range_index_traps_instead_of_reading_out_of_bounds_memory() {
     let Some(output_path) = compile_fixture("array_index_runtime_out_of_range.json") else {
         return;
