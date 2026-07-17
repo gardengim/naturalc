@@ -85,6 +85,18 @@ impl Effort {
             Effort::High => 24576,
         }
     }
+
+    /// Claude's legacy manual-thinking models (e.g. `claude-opus-4-5`) take
+    /// `thinking.budget_tokens` instead of the newer `output_config.effort`
+    /// field -- see `EffortWireShape::ThinkingBudgetTokens` in
+    /// `frontend/generic.rs`. Same ordered-budget rationale as Gemini's.
+    pub fn as_claude_thinking_budget_tokens(self) -> u32 {
+        match self {
+            Effort::Low => 1024,
+            Effort::Medium => 8192,
+            Effort::High => 24576,
+        }
+    }
 }
 
 /// One model a provider is known to support -- used by `--list-models`.

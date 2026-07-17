@@ -20,7 +20,10 @@ const CLAUDE_SPEC: ProviderSpec = ProviderSpec {
     api_key_env: "ANTHROPIC_API_KEY",
     model_env: "CLAUDE_MODEL",
     default_model: DEFAULT_MODEL,
-    effort_rules: &[],
+    // Claude Opus 4.5 predates `output_config.effort` -- it needs manual
+    // thinking with `budget_tokens` instead. See SPEC.md's "Provider
+    // Registry" section.
+    effort_rules: &[("claude-opus-4-5", EffortWireShape::ThinkingBudgetTokens)],
     default_effort_shape: EffortWireShape::OutputConfigEffort,
     missing_api_key_hint: "ANTHROPIC_API_KEY is not set. Get an API key from \
          https://console.anthropic.com/ and set it, e.g. \

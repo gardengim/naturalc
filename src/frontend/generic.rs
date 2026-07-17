@@ -21,8 +21,7 @@ pub(crate) enum ApiStyle {
 
 /// How `--effort` maps onto a specific provider+model's request. Resolved
 /// per (provider, model) rather than fixed per provider -- see
-/// `effort_wire_shape`. `ThinkingBudgetTokens` (Claude legacy models) is
-/// added in a later task, once per-model rules exist to select it.
+/// `effort_wire_shape`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum EffortWireShape {
     /// OpenAI-compatible: a top-level `{"reasoning": {"effort": "..."}}` object.
@@ -30,6 +29,10 @@ pub(crate) enum EffortWireShape {
     /// Anthropic-compatible (modern models): a top-level
     /// `{"output_config": {"effort": "..."}}` object, independent of `thinking`.
     OutputConfigEffort,
+    /// Anthropic-compatible legacy models (e.g. `claude-opus-4-5`): manual
+    /// thinking with `thinking: {"type": "enabled", "budget_tokens": N}` --
+    /// no `output_config` at all.
+    ThinkingBudgetTokens,
 }
 
 /// One provider's static configuration -- env var names, defaults, wire
@@ -222,7 +225,7 @@ impl GenericFrontend {
             response_format: ResponseFormat { kind: "json_object" },
             reasoning: self.effort.and_then(|effort| match effort_wire_shape(self.spec, &self.model) {
                 EffortWireShape::ReasoningEffortObject => Some(ReasoningConfig { effort: effort.as_str() }),
-                EffortWireShape::OutputConfigEffort => None,
+                EffortWireShape::OutputConfigEffort | EffortWireShape::ThinkingBudgetTokens => None,
             }),
         };
 
@@ -314,6 +317,8 @@ struct MessagesRequest<'a> {
 struct ThinkingConfig<'a> {
     #[serde(rename = "type")]
     kind: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    budget_tokens: Option<u32>,
 }
 
 /// `--effort`'s wire form for `ApiStyle::AnthropicCompatible` (SPEC.md Open
@@ -361,25 +366,51 @@ struct AnthropicApiError {
     message: String,
 }
 
+/// Builds the `thinking` and `output_config` pieces of an Anthropic-
+/// compatible request for `effort`, resolved against `shape`. Pure and
+/// independent of any particular `GenericFrontend` instance, so tests can
+/// exercise every `(effort, shape)` combination without a network call.
+fn anthropic_thinking_and_output_config(
+    effort: Option<Effort>,
+    shape: EffortWireShape,
+) -> (ThinkingConfig<'static>, Option<OutputConfig<'static>>) {
+    match effort {
+        None => (ThinkingConfig { kind: "adaptive", budget_tokens: None }, None),
+        Some(effort) => match shape {
+            EffortWireShape::OutputConfigEffort => (
+                ThinkingConfig { kind: "adaptive", budget_tokens: None },
+                Some(OutputConfig { effort: effort.as_str() }),
+            ),
+            EffortWireShape::ThinkingBudgetTokens => (
+                ThinkingConfig {
+                    kind: "enabled",
+                    budget_tokens: Some(effort.as_claude_thinking_budget_tokens()),
+                },
+                None,
+            ),
+            EffortWireShape::ReasoningEffortObject => {
+                (ThinkingConfig { kind: "adaptive", budget_tokens: None }, None)
+            }
+        },
+    }
+}
+
 impl GenericFrontend {
     fn compile_to_hir_anthropic_compatible(
         &self,
         source: &str,
         file: &str,
     ) -> Result<FrontendOutput, FrontendError> {
+        let (thinking, output_config) = anthropic_thinking_and_output_config(
+            self.effort,
+            effort_wire_shape(self.spec, &self.model),
+        );
         let request = MessagesRequest {
             model: &self.model,
             max_tokens: ANTHROPIC_MAX_TOKENS,
             system: SYSTEM_PROMPT,
-            thinking: ThinkingConfig { kind: "adaptive" },
-            output_config: self.effort.and_then(|effort| {
-                match effort_wire_shape(self.spec, &self.model) {
-                    EffortWireShape::OutputConfigEffort => {
-                        Some(OutputConfig { effort: effort.as_str() })
-                    }
-                    EffortWireShape::ReasoningEffortObject => None,
-                }
-            }),
+            thinking,
+            output_config,
             messages: vec![MessageParam { role: "user", content: source }],
         };
 
@@ -665,7 +696,7 @@ mod tests {
         api_key_env: "NATURALC_TEST_GENERIC_ANTHROPIC_API_KEY",
         model_env: "NATURALC_TEST_GENERIC_ANTHROPIC_MODEL",
         default_model: "claude-opus-4-8",
-        effort_rules: &[],
+        effort_rules: &[("claude-opus-4-5", EffortWireShape::ThinkingBudgetTokens)],
         default_effort_shape: EffortWireShape::OutputConfigEffort,
         missing_api_key_hint: "NATURALC_TEST_GENERIC_ANTHROPIC_API_KEY is not set",
     };
@@ -676,6 +707,94 @@ mod tests {
             effort_wire_shape(&TEST_ANTHROPIC_SPEC, "claude-opus-4-8"),
             EffortWireShape::OutputConfigEffort
         );
+    }
+
+    #[test]
+    fn effort_wire_shape_resolves_thinking_budget_tokens_for_a_legacy_claude_model() {
+        assert_eq!(
+            effort_wire_shape(&TEST_ANTHROPIC_SPEC, "claude-opus-4-5"),
+            EffortWireShape::ThinkingBudgetTokens
+        );
+    }
+
+    #[test]
+    fn effort_wire_shape_resolves_reasoning_effort_object_for_any_openai_model() {
+        assert_eq!(effort_wire_shape(&TEST_SPEC, "any-openai-model"), EffortWireShape::ReasoningEffortObject);
+    }
+
+    #[test]
+    fn no_effort_omits_both_output_config_and_thinking_budget_tokens_for_either_shape() {
+        let (thinking, output_config) =
+            anthropic_thinking_and_output_config(None, EffortWireShape::OutputConfigEffort);
+        assert_eq!(thinking.kind, "adaptive");
+        assert_eq!(thinking.budget_tokens, None);
+        assert!(output_config.is_none());
+
+        let (thinking, output_config) =
+            anthropic_thinking_and_output_config(None, EffortWireShape::ThinkingBudgetTokens);
+        assert_eq!(thinking.kind, "adaptive");
+        assert_eq!(thinking.budget_tokens, None);
+        assert!(output_config.is_none());
+    }
+
+    #[test]
+    fn output_config_effort_shape_sends_adaptive_thinking_plus_output_config() {
+        let (thinking, output_config) =
+            anthropic_thinking_and_output_config(Some(Effort::Low), EffortWireShape::OutputConfigEffort);
+        assert_eq!(thinking.kind, "adaptive");
+        assert_eq!(thinking.budget_tokens, None);
+        assert_eq!(output_config.expect("output_config should be set").effort, "low");
+    }
+
+    #[test]
+    fn thinking_budget_tokens_shape_omits_output_config_and_sends_enabled_thinking() {
+        let (thinking, output_config) = anthropic_thinking_and_output_config(
+            Some(Effort::Medium),
+            EffortWireShape::ThinkingBudgetTokens,
+        );
+        assert_eq!(thinking.kind, "enabled");
+        assert_eq!(thinking.budget_tokens, Some(Effort::Medium.as_claude_thinking_budget_tokens()));
+        assert!(output_config.is_none());
+    }
+
+    #[test]
+    fn a_claude_opus_4_5_request_with_effort_omits_output_config_and_uses_budget_tokens() {
+        let (thinking, output_config) = anthropic_thinking_and_output_config(
+            Some(Effort::High),
+            effort_wire_shape(&TEST_ANTHROPIC_SPEC, "claude-opus-4-5"),
+        );
+        let request = MessagesRequest {
+            model: "claude-opus-4-5",
+            max_tokens: ANTHROPIC_MAX_TOKENS,
+            system: "system prompt",
+            thinking,
+            output_config,
+            messages: vec![MessageParam { role: "user", content: "hello" }],
+        };
+        let json: serde_json::Value = serde_json::to_value(&request).unwrap();
+        assert!(json.get("output_config").is_none());
+        assert_eq!(json["thinking"]["type"], "enabled");
+        assert_eq!(json["thinking"]["budget_tokens"], Effort::High.as_claude_thinking_budget_tokens());
+    }
+
+    #[test]
+    fn a_claude_default_model_request_with_effort_is_unchanged_from_before_this_task() {
+        let (thinking, output_config) = anthropic_thinking_and_output_config(
+            Some(Effort::High),
+            effort_wire_shape(&TEST_ANTHROPIC_SPEC, "claude-opus-4-8"),
+        );
+        let request = MessagesRequest {
+            model: "claude-opus-4-8",
+            max_tokens: ANTHROPIC_MAX_TOKENS,
+            system: "system prompt",
+            thinking,
+            output_config,
+            messages: vec![MessageParam { role: "user", content: "hello" }],
+        };
+        let json: serde_json::Value = serde_json::to_value(&request).unwrap();
+        assert_eq!(json["thinking"]["type"], "adaptive");
+        assert!(json["thinking"].get("budget_tokens").is_none());
+        assert_eq!(json["output_config"]["effort"], "high");
     }
 
     #[test]
@@ -694,7 +813,7 @@ mod tests {
             model: "claude-opus-4-8",
             max_tokens: ANTHROPIC_MAX_TOKENS,
             system: "system prompt",
-            thinking: ThinkingConfig { kind: "adaptive" },
+            thinking: ThinkingConfig { kind: "adaptive", budget_tokens: None },
             output_config: None,
             messages: vec![MessageParam { role: "user", content: "hello" }],
         };
@@ -713,7 +832,7 @@ mod tests {
             model: "claude-opus-4-8",
             max_tokens: ANTHROPIC_MAX_TOKENS,
             system: "system prompt",
-            thinking: ThinkingConfig { kind: "adaptive" },
+            thinking: ThinkingConfig { kind: "adaptive", budget_tokens: None },
             output_config: None,
             messages: vec![MessageParam { role: "user", content: "hello" }],
         };
@@ -727,7 +846,7 @@ mod tests {
             model: "claude-opus-4-8",
             max_tokens: ANTHROPIC_MAX_TOKENS,
             system: "system prompt",
-            thinking: ThinkingConfig { kind: "adaptive" },
+            thinking: ThinkingConfig { kind: "adaptive", budget_tokens: None },
             output_config: Some(OutputConfig { effort: Effort::Low.as_str() }),
             messages: vec![MessageParam { role: "user", content: "hello" }],
         };
@@ -895,7 +1014,7 @@ mod tests {
                     EffortWireShape::ReasoningEffortObject => {
                         Some(ReasoningConfig { effort: effort.as_str() })
                     }
-                    EffortWireShape::OutputConfigEffort => None,
+                    EffortWireShape::OutputConfigEffort | EffortWireShape::ThinkingBudgetTokens => None,
                 }
             }),
         };
@@ -930,19 +1049,16 @@ mod tests {
         assert_eq!(frontend.base_url, IMAGINARY_ANTHROPIC_COMPATIBLE_SPEC.default_base_url);
         assert_eq!(frontend.model, IMAGINARY_ANTHROPIC_COMPATIBLE_SPEC.default_model);
 
+        let (thinking, output_config) = anthropic_thinking_and_output_config(
+            frontend.effort,
+            effort_wire_shape(&IMAGINARY_ANTHROPIC_COMPATIBLE_SPEC, &frontend.model),
+        );
         let request = MessagesRequest {
             model: &frontend.model,
             max_tokens: ANTHROPIC_MAX_TOKENS,
             system: "system prompt",
-            thinking: ThinkingConfig { kind: "adaptive" },
-            output_config: frontend.effort.and_then(|effort| {
-                match effort_wire_shape(&IMAGINARY_ANTHROPIC_COMPATIBLE_SPEC, &frontend.model) {
-                    EffortWireShape::OutputConfigEffort => {
-                        Some(OutputConfig { effort: effort.as_str() })
-                    }
-                    EffortWireShape::ReasoningEffortObject => None,
-                }
-            }),
+            thinking,
+            output_config,
             messages: vec![MessageParam { role: "user", content: "hello" }],
         };
         let json: serde_json::Value = serde_json::to_value(&request).unwrap();

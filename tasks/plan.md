@@ -1821,20 +1821,26 @@ mirroring the ordering already used for Gemini's `thinkingBudget` in Task
 stays `&[]` (no legacy quirk in scope for OpenAI).
 
 **Acceptance criteria:**
-- [ ] `effort_wire_shape` resolves `OutputConfigEffort` for Claude's
+- [x] `effort_wire_shape` resolves `OutputConfigEffort` for Claude's
       default model, `ThinkingBudgetTokens` for `claude-opus-4-5`, and
       `ReasoningEffortObject` for any OpenAI model (three unit tests)
-- [ ] A Claude request built with `model = "claude-opus-4-5"` and an
+- [x] A Claude request built with `model = "claude-opus-4-5"` and an
       `--effort` level omits `output_config` and includes
       `thinking.budget_tokens` with `type: "enabled"` instead of
       `"adaptive"`
-- [ ] A Claude request built with the default model and an `--effort`
+- [x] A Claude request built with the default model and an `--effort`
       level is unchanged from Task 35's behavior (regression)
-- [ ] No `--effort` set still omits both `output_config` and any
+- [x] No `--effort` set still omits both `output_config` and any
       `budget_tokens` override, for either model (byte-identical to today)
 
+Implementation note: factored request assembly into a pure
+`anthropic_thinking_and_output_config(effort, shape)` helper (mirroring
+the project's existing pattern of separating pure logic from the
+network-calling `compile_to_hir`), so every `(effort, shape)` combination
+is directly unit-testable without a network call.
+
 **Verification:**
-- [ ] `cargo test` offline-green; clippy clean
+- [x] `cargo test` offline-green (159 lib tests); clippy clean
 
 **Dependencies:** Task 35.
 **Files likely touched:** `src/frontend/generic.rs`, `src/frontend/claude.rs`
