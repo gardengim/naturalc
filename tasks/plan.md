@@ -147,6 +147,36 @@ wire-format open question resolved first — see SPEC Open Question 4).
 - [ ] Live check (user-run): `--model` override actually changes which model
       a live call hits (visible in the request or in provider-side logs)
 
+### Phase 8: CLI arguments to `main` (post-MVP; SPEC "Post-MVP Language Features" §5, confirmed 2026-07-16)
+
+- [x] Task 24: `exit(code)` intrinsic
+- [x] Task 25: CLI arguments to `main` -- happy path
+- [x] Task 26: `main` CLI arguments -- validation errors
+
+### Checkpoint J: `calculator.md` works end-to-end
+- [x] `cargo test` offline-green; clippy clean (Tasks 24-26 combined)
+- [ ] Live check (user-run): `examples/calculator.md` runs correctly
+      against a real provider
+
+### Phase 9: Turing-Complete Core -- primitive control flow (SPEC "Turing-Complete Core" §1, confirmed 2026-07-17)
+
+- [ ] Task 27: `Stmt::Label`/`Jump`/`CondJump` -- schema, validation, lowering (new mechanism only)
+- [ ] Task 28: Migrate every fixture/example to label/jump/cond_jump; finish the control-flow prompt section
+
+### Checkpoint K: Control-flow migration complete
+- [ ] No `Stmt::If`/`Stmt::While` anywhere in the repo; `cargo test` offline-green; clippy clean
+- [ ] Live check (user-run): one example compiles and runs correctly against a real provider
+
+### Phase 10: Turing-Complete Core -- Algebraic Data Types (SPEC "Turing-Complete Core" §2, confirmed 2026-07-17)
+
+- [ ] Task 29: `Ty::Adt`/`AdtDef`/`VariantDef`/`Ty::Box` -- schema, validation, prompt docs, struct migration
+- [ ] Task 30: ADT lowering -- tagged unions (non-recursive)
+- [ ] Task 31: `Box`/`Unbox` lowering (heap) + recursive ADT e2e -- the Turing-completeness proof
+
+### Checkpoint L: Turing-Complete Core complete
+- [ ] No `StructDef`/`Ty::Struct` anywhere in the repo; all SPEC.md acceptance criteria met
+- [ ] Live check (user-run): plain-English recursive-data-structure input compiles and runs correctly
+
 ## Task Details
 
 ---
@@ -1068,6 +1098,283 @@ attach the checks to).
       and exits `1`, wrong/malformed CLI args print and exit `1`
 - [ ] SPEC.md's Open Question 5 marked resolved; the Post-MVP Language
       Features section reflects the shipped design (not just the proposal)
+
+---
+
+## Task 27: `Stmt::Label`/`Jump`/`CondJump` — schema, validation, lowering
+
+**Description:** Per SPEC.md "Turing-Complete Core" §1, the new mechanism
+only — not yet migrating existing fixtures. In `src/hir.rs`, remove
+`Stmt::If`/`Stmt::While`; add `Stmt::Label { name: String }`, `Stmt::Jump {
+target: String }`, `Stmt::CondJump { cond: Expr, if_true: String, if_false:
+String }`. `validate_stmt` (currently recursive per-branch,
+`hir.rs:548-583`) becomes a straight-line pass over the flat `Vec<Stmt>` —
+no more scope-cloning per branch, since there's no nesting left. Two-pass
+per function body: (1) collect every `Label` name into a `HashSet`,
+erroring on duplicates; (2) walk the body in order, resolving
+`Jump`/`CondJump` targets against that set (targets may be forward *or*
+backward, hence the separate first pass), checking `CondJump.cond` is
+`Ty::Bool`, and enforcing termination discipline — a
+`Return`/`Jump`/`CondJump` must be immediately followed by a `Label` or
+end-of-body; the body must end in one of those three.
+
+In `src/lower.rs`, replace the `Stmt::If`/`While` match arms in
+`lower_stmts` (`lower.rs:442-461`) and delete `lower_if`/`lower_while`
+(`lower.rs:462-546`). Each `Label` starts a new LLVM basic block
+(name sanitized for LLVM identifier rules); `Jump` → `br label
+%<target>`; `CondJump` → `br i1 <cond>, label %<if_true>, label
+%<if_false>`. If a function body's first statement isn't a `Label`,
+synthesize an implicit entry block for the leading straight-line
+statements. Net simplification: `lower.rs` stops synthesizing block
+structure from a nested AST — the HIR already names its own blocks.
+
+In `src/frontend/prompt.rs`, `stmt_kind_name` (`prompt.rs:523-532`) must be
+updated in this same task — it's a `#[cfg(test)]` no-wildcard match over
+`Stmt`, so removing `If`/`While` from `hir.rs` fails compilation under
+`cargo test` until it's fixed. Add just enough `SYSTEM_PROMPT` text
+(`"kind": "label"` / `"jump"` / `"cond_jump"` schema lines) to satisfy
+`prompt_mentions_every_hir_node_kind` — full worked examples land in
+Task 28.
+
+**Explicitly expected fallout, fixed in Task 28, not this one:** the ~13
+fixtures using `"kind": "if"`/`"while"` (`calculator.json`,
+`exit_inside_if.json`, `arrays.json`, `fizzbuzz.json`, `fibonacci.json`,
+`kitchen_sink.json`, `malformed_if_condition_not_bool.json`,
+`return_in_nested_while.json`, and `examples/calculator.md`) will fail to
+*deserialize* (unknown `"kind"`, `deny_unknown_fields`) until migrated —
+this is a serde-level test failure, not a compile failure, and is called
+out by name in this task's own commit message rather than left implicit.
+
+**Acceptance criteria:**
+- [ ] `Stmt::If`/`Stmt::While` no longer exist anywhere in `src/hir.rs`
+- [ ] `Label`/`Jump`/`CondJump` parse and validate; unresolved jump
+      target, duplicate label name in one function, and non-bool
+      `CondJump` condition each produce a distinct semantic error
+- [ ] A function body not ending in `Return`/`Jump`/`CondJump` is a
+      semantic error; a statement immediately following a terminator
+      without an intervening `Label` is a semantic error
+- [ ] New `tests/fixtures/goto_loop.json` (label/cond_jump/jump equivalent
+      of a simple counted `while` loop) compiles, links, and runs,
+      producing correct stdout
+- [ ] `stmt_kind_name` updated; `prompt_mentions_every_hir_node_kind`
+      passes with minimal label/jump/cond_jump schema text present
+
+**Verification:**
+- [ ] `cargo test hir lower goto` (scoped) passes; note in the commit
+      message that the ~13 fixtures listed above are expected-red until
+      Task 28 — do not treat full `cargo test` as this task's gate
+- [ ] `cargo clippy -- -D warnings` clean
+
+**Dependencies:** None.
+**Files likely touched:** `src/hir.rs`, `src/lower.rs`,
+`src/frontend/prompt.rs`, `tests/fixtures/goto_loop.json` (new),
+`tests/hir_validate.rs`, `tests/e2e_backend.rs`.
+**Estimated scope:** L
+
+---
+
+## Task 28: Migrate every fixture/example to label/jump/cond_jump; finish the control-flow prompt section
+
+**Description:** Mechanical migration closing out the intentionally-red
+window Task 27 opened. Rewrite each of the fixtures named in Task 27 (and
+`examples/calculator.md`, plus any other example using `if`/`while`) from
+nested `if`/`while` to flat `label`/`jump`/`cond_jump`. Two malformed
+fixtures get renamed to match the new failure mode:
+`malformed_if_condition_not_bool.json` →
+`malformed_condjump_condition_not_bool.json`;
+`return_in_nested_while.json` → `return_in_nested_goto.json` (proving
+`return` still works correctly inside a label-delimited loop body).
+`SYSTEM_PROMPT`: full control-flow section rewrite — remove `if`/`while`
+schema+examples, add complete `label`/`jump`/`cond_jump` schema
+documentation and at least one few-shot example showing a loop.
+
+**Acceptance criteria:**
+- [ ] Every fixture/example listed in Task 27's "expected fallout" note
+      now parses and runs correctly under the new schema
+- [ ] `malformed_condjump_condition_not_bool.json` and
+      `return_in_nested_goto.json` exist and pass their respective tests
+- [ ] `SYSTEM_PROMPT`'s control-flow section fully documents
+      `label`/`jump`/`cond_jump` with a worked loop example; no `if`/
+      `while` text remains
+
+**Verification:**
+- [ ] `cargo test` fully green again (every fixture, every example-backed
+      test) — this is the checkpoint that closes Task 27's red window
+- [ ] `cargo clippy -- -D warnings` clean
+
+**Dependencies:** Task 27.
+**Files likely touched:** `tests/fixtures/*.json` (the ~13 listed in
+Task 27), `examples/calculator.md`, `src/frontend/prompt.rs`.
+**Estimated scope:** M
+
+---
+
+## Checkpoint K: Control-flow migration complete
+
+- [ ] No `Stmt::If`/`Stmt::While` anywhere in the repo (schema, fixtures,
+      examples, prompt)
+- [ ] `cargo test` offline-green; clippy clean
+- [ ] Live check (user-run, same protocol as Checkpoint C/F/H/J): one
+      example compiles and runs correctly against a real provider,
+      proving the model itself can emit label/jump/cond_jump from plain
+      English
+
+---
+
+## Task 29: `Ty::Adt`/`AdtDef`/`VariantDef`/`Ty::Box` — schema, validation, prompt docs, struct migration
+
+**Description:** Per SPEC.md "Turing-Complete Core" §2. In `src/hir.rs`,
+remove `StructDef`, `Ty::Struct`, `Expr::StructLit`, `Expr::FieldAccess`,
+`Module.structs`. Add `AdtDef { name, variants: Vec<VariantDef> }`,
+`VariantDef { name, fields: Vec<Param> }`, `Ty::Adt(String)`,
+`Ty::Box(Box<Ty>)`, `Module.adts: Vec<AdtDef>`, `Expr::AdtLit { adt,
+variant, fields: Vec<FieldInit>, ty }`, `Expr::AdtTag { value: Box<Expr>,
+ty }`, `Expr::AdtField { value: Box<Expr>, variant, field, ty }`,
+`Expr::Box { value: Box<Expr>, ty }`, `Expr::Unbox { value: Box<Expr>, ty
+}`.
+
+Validation: variant-name and field-name uniqueness within an `AdtDef`;
+`Ty::Adt`/`Ty::Box` resolution (`check_ty_resolves`, `hir.rs:430-442`,
+extended to recurse into `Box`'s inner type for *resolution* purposes);
+self-reference cycle check (`check_no_self_reference`, `hir.rs:461-491`,
+and `referenced_struct`/`hir.rs:447-453` renamed and extended) walks
+`Array` elem and `Adt` target exactly as today, but a field typed
+`Ty::Box(_)` is **not** walked further — this is what legalizes `Cons(i64,
+Box<List>)` while still rejecting an unboxed `Cons(i64, List)`.
+`AdtLit`/`AdtTag`/`AdtField`/`Box`/`Unbox` validated per SPEC.md's rules
+(missing/extra/mistyped field errors mirror today's `StructLit` check
+exactly).
+
+Lowering: `AdtLit`/`AdtTag`/`AdtField`/`Box`/`Unbox` return
+`LowerError::Unsupported` (same stub pattern original Task 17 used for
+arrays) — real lowering is Tasks 30-31.
+
+`src/frontend/prompt.rs`: `ty_kind_name`/`expr_kind_name` updates forced by
+compilation (no-wildcard `#[cfg(test)]` matches, same forcing-function
+mechanism as Task 27's `stmt_kind_name`); **full** ADT + Box/Unbox schema
+documentation and both few-shot examples (non-recursive tagged union,
+recursive list via `box`) land here — unlike control flow, nothing about
+writing this prompt text depends on lowering existing yet (matches the
+original Structs task's precedent: prompt docs at schema-landing time, not
+deferred to the lowering task).
+
+Migrate the small existing struct surface (only ~6 files, unlike control
+flow's ~13): `structs.json`, the four `malformed_struct_*.json` fixtures
+(renamed to `malformed_adt_*.json`), `structs.md`, `rectangle.md` — each
+becomes a single-variant `AdtDef`.
+
+**Acceptance criteria:**
+- [ ] `Module.adts` parses; `AdtDef`/`VariantDef` round-trip through serde
+- [ ] Duplicate variant name within an `AdtDef`, or duplicate field name
+      within a variant, is a semantic error
+- [ ] `Ty::Adt` resolves to a same-module `AdtDef`; unresolved name is a
+      semantic error; `Ty::Box(inner)` resolves whenever `inner` resolves
+- [ ] A directly self-referential (unboxed) ADT variant is a semantic
+      error at validation; the same cycle through a `Box` field is legal
+- [ ] `AdtLit`/`AdtTag`/`AdtField`/`Box`/`Unbox` each validate per the
+      rules above, each with a malformed-fixture test naming the distinct
+      error
+- [ ] `structs.json`, `malformed_adt_*.json` (renamed), `structs.md`,
+      `rectangle.md` migrated to single-variant `AdtDef` and pass
+- [ ] `SYSTEM_PROMPT` fully documents the ADT + Box/Unbox schema with both
+      few-shot examples; `ty_kind_name`/`expr_kind_name` updated;
+      `prompt_mentions_every_hir_node_kind` passes
+
+**Verification:**
+- [ ] `cargo test` green (Unsupported-stubbed nodes have no fixture
+      exercising them yet, so nothing regresses)
+- [ ] `cargo clippy -- -D warnings` clean
+
+**Dependencies:** Task 28 (examples/fixtures should already be in the new
+control-flow shape before this task touches them again).
+**Files likely touched:** `src/hir.rs`, `src/lower.rs` (stubs),
+`src/frontend/prompt.rs`, `tests/fixtures/structs.json`,
+`tests/fixtures/malformed_struct_*.json` (renamed), `examples/structs.md`,
+`examples/rectangle.md`, `tests/hir_validate.rs`.
+**Estimated scope:** L
+
+---
+
+## Task 30: ADT lowering — tagged unions (non-recursive)
+
+**Description:** Per SPEC.md "Turing-Complete Core" §2's lowering note.
+One LLVM struct type per `AdtDef` — `%adt.<Name> = type { i32,
+[<max_variant_size> x i8] }` (tag + byte buffer sized to the largest
+variant). `AdtLit` stores the tag then writes fields into the buffer via a
+bitcast pointer (mirrors today's `StructLit` lowering at
+`lower.rs:871-904`, extended for the tag + variant-sized-buffer layout);
+`AdtField` bitcasts and reads (mirrors `FieldAccess`, `lower.rs:905-946`);
+`AdtTag` loads the `i32`.
+
+New fixture + example proving tag-dispatch actually works (nothing today
+exercises a multi-variant sum type): `Shape = Circle { r: f64 } |
+Rectangle { w: f64, h: f64 }`, construct both variants, dispatch via
+`AdtTag` + `CondJump`, read fields, print derived area.
+
+**Acceptance criteria:**
+- [ ] `tests/fixtures/adt_shapes.json` (Circle/Rectangle) constructs both
+      variants, tag-dispatches, reads fields, compiles, links, runs, and
+      prints correct derived output for each variant (offline e2e)
+- [ ] `examples/shapes.md` added, mirroring the fixture in plain English
+- [ ] Emitted `.ll` contains the named ADT struct type; every new lowering
+      path (`AdtLit`/`AdtTag`/`AdtField`) has ≥1 unit test
+
+**Verification:**
+- [ ] `cargo test` green; clippy clean
+
+**Dependencies:** Task 29.
+**Files likely touched:** `src/lower.rs`, `tests/fixtures/adt_shapes.json`
+(new), `examples/shapes.md` (new), `tests/e2e_backend.rs`.
+**Estimated scope:** M
+
+---
+
+## Task 31: `Box`/`Unbox` lowering (heap) + recursive ADT e2e — the Turing-completeness proof
+
+**Description:** Per SPEC.md "Turing-Complete Core" §2's heap-indirection
+note. `declare ptr @malloc(i64)` alongside the existing libc declarations
+(`printf`, `abort`, `exit`, `dprintf`, `strtoll`, `strtod`). `Ty::Box(_)`
+lowers to `ptr` (same representation `Ty::Str` already uses). `Expr::Box`
+→ `call ptr @malloc(i64 <sizeof inner>)` + store; `Expr::Unbox` → `load`.
+No `free` anywhere in this pass (SPEC.md Open Question 6, deferred).
+
+New fixture + example proving genuine recursion: `List = Nil | Cons {
+head: i64, tail: Box<List> }`, build a several-element list via nested
+`AdtLit`+`Box`, walk it with a `label`/`jump` loop (Task 27), sum and
+print — the concrete proof that the language can now express unbounded
+recursive data, not just unbounded recursion depth.
+
+**Acceptance criteria:**
+- [ ] `tests/fixtures/linked_list.json` builds a several-element list,
+      walks and sums it via a label/jump loop, compiles, links, runs, and
+      prints the correct sum (offline e2e)
+- [ ] `examples/linked_list.md` added, mirroring the fixture in plain
+      English
+- [ ] Emitted `.ll` contains exactly one `malloc` call per `Box`
+      expression evaluated in the fixture, and zero `free` calls
+- [ ] `Box`/`Unbox` each have ≥1 lowering unit test
+
+**Verification:**
+- [ ] `cargo test` green; clippy clean
+
+**Dependencies:** Task 30 (reuses the ADT lowering machinery), Task 28
+(reuses label/jump for the walk loop).
+**Files likely touched:** `src/lower.rs`, `tests/fixtures/linked_list.json`
+(new), `examples/linked_list.md` (new), `tests/e2e_backend.rs`.
+**Estimated scope:** M
+
+---
+
+## Checkpoint L: Turing-Complete Core complete
+
+- [ ] No `StructDef`/`Ty::Struct` anywhere in the repo; every SPEC.md
+      acceptance criterion under "Turing-Complete Core" checked off
+- [ ] `cargo test` offline-green; clippy clean; every new node kind
+      (`Label`/`Jump`/`CondJump`/`AdtLit`/`AdtTag`/`AdtField`/`Box`/`Unbox`)
+      has ≥1 lowering test (Checkpoint B invariant, re-verified)
+- [ ] Live check (user-run): a plain-English input describing a recursive
+      data structure (e.g. "build a list of the first 5 squares and sum
+      them") compiles and runs correctly against a real provider
 
 ---
 

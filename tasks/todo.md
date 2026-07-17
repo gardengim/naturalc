@@ -56,3 +56,27 @@ Details, acceptance criteria, and verification per task: `tasks/plan.md`.
 - [x] Task 26: `main` CLI arguments — validation errors — wrong `argc` or failed numeric parse → `dprintf(2, ...)` + `exit(1)` (Task 24), per resolved SPEC Open Question 5 (M) — depends on Tasks 24 and 25
 - [~] **Checkpoint J:** `cargo test` offline-green; clippy clean — done (206 tests). Offline stand-in for the live check: a hand-built HIR mirroring `examples/calculator.md`'s exact shape (`calculator.json` fixture) compiles, links, and runs correctly for `add`/`sub`/`mul`, proving Tasks 24-26 work together on the program that motivated them. The live check itself (the model producing this from `examples/calculator.md`'s plain English, not a hand-written fixture) is still **pending user**, same protocol as Checkpoint C
   - **Live-run finding (user, 2026-07-16), not yet acted on:** `examples/calculator.md`'s own routing table has real bugs -- `"sub" -> subtract` listed twice, and (after a manual edit) `"div"` mapped to `subtract` (a typo for `divide`). The frontend (Gemini) noticed both, silently reinterpreted the input to what it inferred was intended, and reported this only as a `Severity::Warning` (`src/diag.rs`) -- which never aborts compilation (see `src/diag.rs`'s doc comment: only `Error` does). User expectation: an input this self-contradictory should be an `Error` that aborts, not a warning the model quietly papers over. Severity choice is entirely the LLM's own judgment call today (`SYSTEM_PROMPT` doesn't distinguish "ambiguous, needs a guessed fix" from "contradictory, should fail") -- this is a `SYSTEM_PROMPT`/prompt-engineering gap, not a deterministic-backend one. Needs its own task before Checkpoint C-style live-run acceptance can be considered met.
+
+## Phase 9: Turing-Complete Core -- primitive control flow (post-MVP; SPEC "Turing-Complete Core" §1, confirmed 2026-07-17)
+
+Breaking replacement of `Stmt::If`/`While` with flat `Label`/`Jump`/`CondJump`,
+on the theory that an explicit, assembly-like control-flow schema is more
+reliable for an LLM front end to emit than nested structured control flow.
+Details, acceptance criteria, and verification per task: `tasks/plan.md`.
+
+- [ ] Task 27: `Stmt::Label`/`Jump`/`CondJump` -- schema, validation, lowering (new mechanism only; migration deferred to Task 28) (L)
+- [ ] Task 28: Migrate every fixture/example to label/jump/cond_jump; finish the control-flow `SYSTEM_PROMPT` section (M)
+- [ ] **Checkpoint K:** no `Stmt::If`/`Stmt::While` anywhere in the repo; `cargo test` offline-green; clippy clean; live check (user-run) pending
+
+## Phase 10: Turing-Complete Core -- Algebraic Data Types (post-MVP; SPEC "Turing-Complete Core" §2, confirmed 2026-07-17)
+
+Breaking replacement of `Ty::Struct`/`StructDef` with `Ty::Adt`/`AdtDef`/
+`VariantDef` (sum-of-products) plus a new `Ty::Box` for heap indirection --
+the mechanism that closes the practical gap in Turing-completeness
+(recursive data structures like linked lists), backed by `malloc` with no
+`free`/GC in this pass (SPEC.md Open Question 6, deferred).
+
+- [ ] Task 29: `Ty::Adt`/`AdtDef`/`VariantDef`/`Ty::Box` -- schema, validation, prompt docs, struct-fixture migration (lowering stubbed) (L)
+- [ ] Task 30: ADT lowering -- tagged unions, non-recursive (`Shape` fixture/example) (M)
+- [ ] Task 31: `Box`/`Unbox` lowering (heap) + recursive ADT e2e (`List` fixture/example) -- the Turing-completeness proof (M)
+- [ ] **Checkpoint L:** no `StructDef`/`Ty::Struct` anywhere in the repo; all SPEC.md "Turing-Complete Core" acceptance criteria met; `cargo test` offline-green; clippy clean; live check (user-run) pending

@@ -10,7 +10,7 @@ operation argument -> functions route:
 - "add" -> add
 - "sub" -> subtract
 - "mul" -> multiply
-- "sub" -> subtract
+- "div" -> divide
 
 print out the result from operation and return 0 (exits program)
 

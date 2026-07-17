@@ -386,6 +386,12 @@ Structs can optionally depend on this one). **Files likely touched:**
 
 ### 4. Structs
 
+> **Superseded 2026-07-17** by "Turing-Complete Core: Primitive Control
+> Flow + Algebraic Data Types" below — `Ty::Struct`/`StructDef` are removed
+> and replaced by `Ty::Adt`/`AdtDef` (a struct is now a single-variant
+> ADT). Kept below only as a historical design record; do not implement it
+> as written.
+
 **Objective:** user-defined named product types — the biggest step toward
 a fuller type system, previously called out explicitly in "Out of Scope
 (MVP)" below (which this section now supersedes for structs specifically;
@@ -679,6 +685,219 @@ all three providers' requests.
 **Dependencies:** none. **Files likely touched:** `src/cli.rs`,
 `src/main.rs`, `src/frontend/mod.rs`, `src/frontend/{claude,openai,gemini}.rs`.
 
+## Turing-Complete Core: Primitive Control Flow + Algebraic Data Types (Post-MVP, confirmed 2026-07-17)
+
+**Objective:** two coupled changes, decided together because they share one
+motivation — make the HIR schema *specific and detailed* rather than
+abstractive, on the theory that an LLM front end emits a flat, explicit,
+assembly-like schema more reliably than a nested, structured one. This is a
+**breaking replacement**, not an addition: `Stmt::If`/`Stmt::While` and
+`Ty::Struct`/`StructDef` are removed from the schema entirely, not kept
+alongside the new nodes. It also closes the practical gap in
+Turing-completeness that recursion + conditionals alone don't close: without
+some form of unbounded, self-referential storage, the language cannot express
+a list or tree of arbitrary size — see "Algebraic Data Types" below.
+
+This section **supersedes "Post-MVP Language Features" §4 (Structs)**
+above, which is kept only for its historical design record — do not
+implement it as written; `Ty::Struct`/`StructDef` are replaced by
+`Ty::Adt`/`AdtDef` here (a plain struct is now expressed as a single-variant
+ADT). It also **resolves Open Question 1** below (if-based vs switch-based
+control flow — neither; the answer is flat label/jump).
+
+### 1. Primitive control flow: labels and jumps
+
+- **Removed:** `Stmt::If { cond, then, else }`, `Stmt::While { cond, body }`.
+- **New `Stmt` variants**, replacing them:
+  - `Label { name: String }` — marks a jump target. Names are unique within
+    a function.
+  - `Jump { target: String }` — unconditional jump to a `Label` in the same
+    function (forward or backward).
+  - `CondJump { cond: Expr, if_true: String, if_false: String }` — `cond`
+    must be `Ty::Bool`; both targets are `Label`s in the same function.
+- **A function body is a flat `Vec<Stmt>`** (unchanged type — `Stmt` just has
+  different variants now). There is no other nesting; `Let`/`Assign`/
+  `Return`/`Expr` statements are unchanged and appear directly in this flat
+  sequence, interleaved with `Label`/`Jump`/`CondJump`.
+- **Termination discipline, enforced at HIR validation (not left to
+  `clang`):** a `Return`, `Jump`, or `CondJump` statement must be
+  immediately followed by either a `Label` or the end of the function body —
+  no statement may fall between a terminator and the next label. A function
+  body that does not end in a terminating statement is a semantic error (no
+  implicit fallthrough return). This makes "dead code after a terminator" —
+  today silently ignored for code after `return` — an explicit compile
+  error instead.
+- **Variable scoping is intentionally *not* fully solved here.** `Let`
+  introduces a name into scope for every subsequent statement in program
+  order (by position in the flat list) through the end of the function — no
+  block scoping, since there are no nested blocks anymore. `validate` does
+  **not** perform reachability/dominance analysis: a backward `Jump` to a
+  point before a `Let` that a later statement depends on is not caught by
+  the compiler. This is a deliberate, documented gap (same class of pitfall
+  as C's `goto`-into-scope), not an oversight — see Open Questions below.
+- **Lowering simplifies, it doesn't just change.** Each `Label` maps 1:1 to
+  an LLVM basic block; `Jump` → `br label %<target>`; `CondJump` → `br i1
+  <cond>, label %<if_true>, label %<if_false>`. `lower.rs` no longer
+  synthesizes block structure from nested `if`/`while` ASTs — the HIR
+  already names its own basic blocks.
+
+**Acceptance criteria:**
+- [ ] `Stmt::If`/`Stmt::While` no longer exist anywhere in `src/hir.rs`
+- [ ] `Label`/`Jump`/`CondJump` parse and validate; unresolved jump target,
+      duplicate label name in one function, and non-bool `CondJump`
+      condition each produce a distinct semantic error
+- [ ] A function body not ending in `Return`/`Jump`/`CondJump` is a
+      semantic error; a statement immediately following a terminator
+      without an intervening `Label` is a semantic error
+- [ ] A goto-style rewrite of the existing FizzBuzz/while-loop fixture
+      (label/condjump/jump equivalent) compiles, links, and runs, producing
+      output byte-identical to the old `while`-based version
+- [ ] Every new `Stmt` variant has ≥1 lowering test (Checkpoint B invariant
+      carried forward)
+
+**Boundaries specific to this feature:**
+- **Always:** validate every jump target and the terminator-discipline rule
+  at HIR-validation time — never let malformed control flow reach `clang`'s
+  IR verifier as the first line of defense.
+- **Ask first:** any move toward real dominance/liveness analysis for
+  variable scoping — the current stance (documented gap, not solved) is a
+  deliberate scope decision, not a placeholder to silently improve later.
+- **Never:** silently drop a statement after a terminator instead of
+  flagging it as a compile error (the old if/while behavior); leave a
+  function without a terminating statement to fail only at `clang`.
+
+### 2. Algebraic Data Types (sum types, with heap indirection for recursion)
+
+- **New top-level schema**, replacing `Module.structs`/`StructDef`:
+  `Module.adts: Vec<AdtDef>`, where `AdtDef { name: String, variants:
+  Vec<VariantDef> }` and `VariantDef { name: String, fields: Vec<Param> }`
+  (reusing the existing `Param { name, ty }` shape, same as `StructDef`
+  fields did). Variant names are unique within an `AdtDef`; field names are
+  unique within a variant. A plain product type (what used to be a
+  `StructDef`) is simply an `AdtDef` with exactly one variant.
+- **New `Ty::Adt(String)`**, replacing `Ty::Struct(String)` — names an
+  `AdtDef` in the *same* module (same same-module-only stance structs took;
+  cross-module ADT export/import remains out of scope).
+- **New `Ty::Box(Box<Ty>)`** — a heap pointer to a value of the inner type.
+  This is the *only* mechanism for indirection in the language; it exists
+  specifically to let an ADT variant reference its own (or another) ADT
+  type without creating an infinite-size type — the same role `Box<T>`
+  plays in Rust's recursive enums.
+- **Self-reference rule, generalized from structs':** walking a variant's
+  field types (recursing into `Ty::Array`'s `elem` and `Ty::Adt`'s target,
+  exactly as `StructDef`'s self-reference check already does) — a field
+  typed `Ty::Adt(X)` where `X` is reachable back to the ADT being checked is
+  still a semantic error (infinite size). A field typed `Ty::Box(Ty::Adt(X))`
+  is **not** walked further — a `Box` field is always pointer-sized
+  regardless of what it points to, so it legally closes a cycle. This is
+  what makes `List = Nil | Cons(i64, Box<List>)` valid where a hypothetical
+  unboxed `Cons(i64, List)` is (still, correctly) rejected.
+- **New `Expr` variants**, replacing `StructLit`/`FieldAccess`:
+  - `AdtLit { adt: String, variant: String, fields: Vec<FieldInit>, ty: Ty }`
+    — constructs one variant's value. `variant` must be declared on `adt`;
+    `fields` must supply every field of that variant exactly once, with
+    matching types (missing/extra/mistyped — same distinct-error shape as
+    today's `StructLit` check); `ty` must equal `Ty::Adt(adt)`.
+  - `AdtTag { value: Box<Expr>, ty: Ty }` — extracts the runtime variant
+    discriminant as `Ty::I64` (0-based, declaration order). This is how a
+    program implements "pattern matching": compare the tag with an
+    `IntLit`, then `CondJump` on the comparison.
+  - `AdtField { value: Box<Expr>, variant: String, field: String, ty: Ty }`
+    — reads a field assuming `value`'s runtime tag equals `variant`. `variant`
+    must be declared on `value`'s `Ty::Adt`; `field` must exist on that
+    variant; `ty` must equal the field's declared type. **Statically
+    unchecked, runtime-trapping**, same posture as array indexing: `validate`
+    checks everything checkable at compile time (names, types) but not
+    "does this specific value actually hold that variant" — a real mismatch
+    at runtime traps via `abort()`, the same mechanism as the array
+    out-of-bounds trap, not undefined behavior.
+  - `Box { value: Box<Expr>, ty: Ty }` — heap-allocates space for `value`'s
+    type, stores it, produces a `Ty::Box(value.ty())` pointer. `ty` must
+    equal that.
+  - `Unbox { value: Box<Expr>, ty: Ty }` — dereferences a `Ty::Box(inner)`
+    pointer, loading the pointee. `ty` must equal `inner`.
+- **Removed:** `StructLit`, `FieldAccess`, `Ty::Struct`, `StructDef`,
+  `Module.structs`.
+- **Lowering:** one LLVM struct type per `AdtDef` — `%adt.<Name> = type {
+  i32, [<max_variant_size> x i8] }` (discriminant tag + a byte buffer sized
+  to the largest variant; `AdtLit` stores the tag then writes that variant's
+  fields into the buffer via a bitcast pointer, `AdtField` bitcasts and
+  reads, `AdtTag` just loads the `i32`). `Ty::Box(_)` lowers to `ptr` (the
+  same representation `Ty::Str` already uses); `Expr::Box` lowers to `call
+  ptr @malloc(i64 <sizeof inner>)` + store; `Expr::Unbox` to a `load`.
+  `declare ptr @malloc(i64)` joins the existing libc declarations
+  (`printf`, `abort`, `exit`, `dprintf`, `strtoll`, `strtod`). The exact
+  byte-buffer/GEP scheme is an implementation detail to work out at Task
+  time (like the array bounds-check codegen was) — this spec fixes the JSON
+  schema and the observable behavior, not the precise `.ll` shape.
+- **No `free`/GC in this pass.** Heap allocations are never freed — the
+  process's heap grows monotonically for its whole lifetime. Same
+  "revisit only if it proves insufficient" stance the project already takes
+  on `-O` flags and pass-by-value structs; flagged explicitly as an open
+  question below, not silently decided.
+
+**Acceptance criteria:**
+- [ ] `Module.adts` parses; `AdtDef`/`VariantDef` round-trip through serde
+- [ ] Duplicate variant name within an `AdtDef`, or duplicate field name
+      within a variant, is a semantic error
+- [ ] `Ty::Adt` resolves to a same-module `AdtDef`; unresolved name is a
+      semantic error
+- [ ] `Ty::Box(inner)` resolves whenever `inner` resolves
+- [ ] A directly self-referential (unboxed) ADT variant is a semantic error
+      at validation, not infinite recursion in the validator; the same
+      cycle through a `Box` field is legal
+- [ ] `AdtLit`/`AdtTag`/`AdtField`/`Box`/`Unbox` each validate per the rules
+      above, each with a malformed-fixture test naming the distinct error
+- [ ] A non-recursive ADT fixture (tagged union, e.g. `Shape = Circle{r:
+      f64} | Rectangle{w: f64, h: f64}`) constructs, tag-dispatches via
+      `AdtTag` + `CondJump`, reads fields via `AdtField`, and prints correct
+      derived output (offline e2e)
+- [ ] A recursive ADT fixture (`List = Nil | Cons{head: i64, tail:
+      Box<List>}`) builds a several-element list, walks it via a label/jump
+      loop, and prints the correct sum of its elements (offline e2e) — the
+      concrete proof of the Turing-completeness objective
+- [ ] Emitted `.ll` contains exactly one `malloc` call per `Box` expression
+      evaluated, no `free`
+- [ ] No `StructDef`/`Ty::Struct` remain anywhere in `src/hir.rs` after
+      migration
+- [ ] Every existing fixture/example using `if`/`while`/`struct`
+      (`examples/structs.md`, `examples/rectangle.md`,
+      `examples/calculator.md`, `examples/fibonacci.txt`, `examples/main.txt`,
+      and all `tests/fixtures/*.json` using those nodes) is rewritten to the
+      new primitives — not deleted, not left broken
+- [ ] `SYSTEM_PROMPT` fully rewritten for the new schema, with few-shot
+      examples covering: a loop via `label`/`cond_jump`/`jump`, a
+      non-recursive ADT, and a recursive ADT built with `box`/`unbox`;
+      prompt/schema sync tests updated for every new node kind (no-wildcard
+      matches over `Ty`/`Stmt`/`Expr` variants force this, per the existing
+      `prompt.rs` pattern)
+- [ ] `cargo test` offline-green; `cargo clippy -- -D warnings` clean
+
+**Boundaries specific to this feature:**
+- **Always:** validate every `AdtLit`/`AdtField`/`AdtTag` against the
+  module's own `AdtDef`s at HIR-validation time — never LLM-trusted, same
+  stance structs took. Keep the array-style "static checks at validate
+  time, runtime trap for the rest" posture for `AdtField`'s unchecked
+  variant read.
+- **Ask first:** heap reclamation strategy (GC, arena-with-scope-exit-free,
+  a manual `free`-style intrinsic) — deliberately deferred, not decided by
+  this pass; cross-module ADT export/import (same conservative stance
+  structs took); any relaxation of the "no dominance analysis" variable-
+  scoping limitation into something more rigorous.
+- **Never:** allow a directly-recursive (unboxed) ADT variant to pass
+  validation; let a `Box`/`Unbox` type mismatch reach lowering instead of
+  being caught at validation.
+
+**Dependencies:** none outstanding, but this is a breaking replacement — it
+touches `src/hir.rs` (major rewrite: remove `Stmt::If`/`While`,
+`Ty::Struct`/`StructDef`; add `Stmt::Label`/`Jump`/`CondJump`,
+`Ty::Adt`/`Ty::Box`, `AdtDef`/`VariantDef`, `Expr::AdtLit`/`AdtTag`/
+`AdtField`/`Box`/`Unbox`), `src/lower.rs` (major rewrite, net simpler for
+control flow, new for ADTs/heap), `src/frontend/prompt.rs` (full
+`SYSTEM_PROMPT` rewrite), every `tests/fixtures/*.json` and
+`examples/*` using `if`/`while`/`struct` today, `tests/hir_validate.rs`,
+`tests/e2e_backend.rs`.
+
 ## Project Structure
 
 ```
@@ -771,8 +990,9 @@ all remain post-MVP — none are part of the MVP Success Criteria below.
 
 ## Open Questions
 
-1. **Control-flow primitive:** if-based vs switch-based HIR — decide when
-   designing `hir.rs`.
+1. ~~**Control-flow primitive:** if-based vs switch-based HIR — decide when
+   designing `hir.rs`.~~ — **resolved 2026-07-17:** neither; flat
+   label/jump/cond_jump, see "Turing-Complete Core" above.
 2. **LLVM path:** `inkwell` (typed, in-process) vs emit `.ll` text + invoke
    `clang` (simpler toolchain, easier to debug by reading the IR). Leaning
    `.ll` + `clang` for MVP simplicity; revisit if it constrains optimization.
@@ -791,3 +1011,9 @@ all remain post-MVP — none are part of the MVP Success Criteria below.
    **resolved 2026-07-16:** stderr message (via `dprintf(2, ...)`) +
    `exit(1)`, not `abort()` — see "Post-MVP Language Features" §5 and §6
    below.
+6. **Heap reclamation strategy for `Box`-allocated ADTs:** GC, an
+   arena freed at process exit (today's decision: heap grows monotonically,
+   never freed), a scope-exit-free discipline, or a manual `free`-style
+   intrinsic — deliberately deferred in "Turing-Complete Core" above;
+   revisit once real recursive-ADT programs show whether monotonic growth
+   is actually a problem in practice, not before.
