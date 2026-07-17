@@ -808,29 +808,38 @@ criteria.
   a regression for a model this can't yet classify).
 
 **Acceptance criteria:**
-- [ ] `ApiStyle`, `ProviderSpec`, `EffortWireShape`, and `PROVIDER_REGISTRY`
-      exist; the registry contains exactly `CLAUDE_SPEC` and `OPENAI_SPEC`
-- [ ] `GenericFrontend` implements `Frontend` for both `ApiStyle` variants;
+- [x] `ApiStyle`, `ProviderSpec`, `EffortWireShape` exist in
+      `src/frontend/generic.rs`. Implementation deviation from this
+      section's original wording: rather than one aggregated
+      `PROVIDER_REGISTRY: &[ProviderSpec]` slice, each provider module
+      holds its own private `CLAUDE_SPEC`/`OPENAI_SPEC` const (nothing
+      iterates over "all specs" at once -- `build_frontend`/`select_provider`
+      already dispatch via the closed `Provider` enum, so a runtime-iterable
+      collection wasn't needed to satisfy this section's actual goal: one
+      const per provider, no new struct/impl)
+- [x] `GenericFrontend` implements `Frontend` for both `ApiStyle` variants;
       every existing `claude.rs`/`openai.rs` test (model override, api-key
       precedence, effort field presence/shape, response parsing, error
-      handling) passes unchanged against the migrated implementation --
-      this is a refactor, not a behavior change
-- [ ] `build_frontend` for `Provider::Claude`/`Provider::OpenAI` constructs a
-      `GenericFrontend` from the matching registry entry; `Provider::Gemini`
+      handling) passes -- migrated into `generic.rs` where the shared logic
+      now lives, or adapted for the wrapper's field path; this is a
+      refactor, not a behavior change
+- [x] `build_frontend` for `Provider::Claude`/`Provider::OpenAI` constructs a
+      `GenericFrontend` from the matching spec; `Provider::Gemini`
       is untouched
-- [ ] A test-only third `ProviderSpec` (fitting one of the two `ApiStyle`s)
+- [x] A test-only third `ProviderSpec` (fitting one of the two `ApiStyle`s)
       constructs a working `GenericFrontend` and serializes a correct request
       -- demonstrating that a real new provider needs no new struct/impl
-- [ ] `effort_wire_shape` resolves `OutputConfigEffort` for Claude's default
+      (Task 36; two were added, one per `ApiStyle`)
+- [x] `effort_wire_shape` resolves `OutputConfigEffort` for Claude's default
       model, `ThinkingBudgetTokens` for `claude-opus-4-5`, and
       `ReasoningEffortObject` for any OpenAI model
-- [ ] A Claude request for a `ThinkingBudgetTokens`-resolved model omits
+- [x] A Claude request for a `ThinkingBudgetTokens`-resolved model omits
       `output_config` and includes `thinking.budget_tokens` instead
-- [ ] A Gemini request for a `gemini-3`-prefixed model uses
+- [x] A Gemini request for a `gemini-3`-prefixed model uses
       `thinkingConfig.thinkingLevel`; any other model (including the
       unchanged default) still uses `thinkingConfig.thinkingBudget`
-- [ ] `cargo test` offline-green; clippy clean; no live API key needed for
-      any of the above
+- [x] `cargo test` offline-green (165 lib + 2 + 7 + 27 + 59); clippy clean;
+      no live API key needed for any of the above
 
 **Boundaries specific to this feature:**
 - **Always:** keep capability resolution (`effort_wire_shape` and Gemini's

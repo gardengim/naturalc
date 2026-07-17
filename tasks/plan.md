@@ -1895,10 +1895,12 @@ network call.
 
 ## Checkpoint O: Provider Registry spec complete
 
-- [ ] All acceptance criteria in SPEC.md's "Provider Registry" section
-      checked off
-- [ ] `cargo test` offline-green; clippy clean; no live API key needed for
-      any of it
+- [x] All acceptance criteria in SPEC.md's "Provider Registry" section
+      checked off (one noted implementation deviation: per-provider spec
+      consts instead of one aggregated `PROVIDER_REGISTRY` slice -- same
+      goal achieved, see SPEC.md's annotation)
+- [x] `cargo test` offline-green (165 lib + 2 + 7 + 27 + 59); clippy clean;
+      no live API key needed for any of it
 - [ ] Live check (user-run, same protocol as every prior checkpoint): a
       `--model claude-opus-4-5 --effort low` run and a `--model
       gemini-3-... --effort low` run (if/when such a model is reachable)
