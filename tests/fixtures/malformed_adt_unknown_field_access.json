@@ -2,8 +2,8 @@
   "name": "main",
   "exports": [],
   "imports": [],
-  "structs": [
-    { "name": "Point", "fields": [ { "name": "x", "ty": "i64" }, { "name": "y", "ty": "i64" } ] }
+  "adts": [
+    { "name": "Point", "variants": [ { "name": "Point", "fields": [ { "name": "x", "ty": "i64" }, { "name": "y", "ty": "i64" } ] } ] }
   ],
   "functions": [
     {
@@ -14,15 +14,16 @@
         {
           "kind": "let",
           "name": "p",
-          "ty": { "struct": "Point" },
+          "ty": { "adt": "Point" },
           "value": {
-            "kind": "struct_lit",
-            "name": "Point",
+            "kind": "adt_lit",
+            "adt": "Point",
+            "variant": "Point",
             "fields": [
               { "name": "x", "value": { "kind": "int_lit", "value": 1, "ty": "i64" } },
               { "name": "y", "value": { "kind": "int_lit", "value": 2, "ty": "i64" } }
             ],
-            "ty": { "struct": "Point" }
+            "ty": { "adt": "Point" }
           }
         },
         {
@@ -30,7 +31,7 @@
           "expr": {
             "kind": "call",
             "callee": "print",
-            "args": [ { "kind": "field_access", "base": { "kind": "var", "name": "p", "ty": { "struct": "Point" } }, "field": "z", "ty": "i64" } ],
+            "args": [ { "kind": "adt_field", "value": { "kind": "var", "name": "p", "ty": { "adt": "Point" } }, "variant": "Point", "field": "z", "ty": "i64" } ],
             "ty": "unit"
           }
         },

@@ -2,9 +2,8 @@
   "name": "main",
   "exports": [],
   "imports": [],
-  "structs": [
-    { "name": "A", "fields": [ { "name": "b", "ty": { "struct": "B" } } ] },
-    { "name": "B", "fields": [ { "name": "a", "ty": { "struct": "A" } } ] }
+  "adts": [
+    { "name": "Node", "variants": [ { "name": "Node", "fields": [ { "name": "value", "ty": "i64" }, { "name": "next", "ty": { "adt": "Node" } } ] } ] }
   ],
   "functions": [
     {

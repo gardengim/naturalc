@@ -19,7 +19,7 @@ use std::collections::HashMap;
 use thiserror::Error;
 
 use crate::hir::{
-    BinOp, EXIT_INTRINSIC, Expr, Function, Module, Param, Stmt, Ty, PRINT_INTRINSIC, TO_STR_INTRINSIC,
+    BinOp, EXIT_INTRINSIC, Expr, Function, Module, Stmt, Ty, PRINT_INTRINSIC, TO_STR_INTRINSIC,
 };
 
 /// Errors produced while lowering HIR to LLVM IR text.
@@ -43,16 +43,9 @@ pub fn lower_module(module: &Module) -> Result<String, LowerError> {
         function_sigs.insert(import.name.clone(), (import.params.clone(), import.ret_ty.clone()));
     }
 
-    let struct_defs: HashMap<String, Vec<Param>> = module
-        .structs
-        .iter()
-        .map(|d| (d.name.clone(), d.fields.clone()))
-        .collect();
-
     let mut ctx = LowerCtx {
         string_constants: Vec::new(),
         function_sigs,
-        struct_defs,
     };
     let mut function_bodies = String::new();
 
@@ -65,21 +58,10 @@ pub fn lower_module(module: &Module) -> Result<String, LowerError> {
     let mut out = String::new();
     out.push_str(&format!("; ModuleID = '{}'\n", module.name));
 
-    // One named LLVM struct type per `StructDef`, emitted up front so every
-    // later use (params, locals, other struct fields) can reference it by
-    // name -- LLVM's textual IR resolves identified struct types regardless
-    // of definition order, but emitting them first keeps the file readable
-    // top-to-bottom the way a human would expect type declarations to come
-    // before their uses.
-    for def in &module.structs {
-        let field_tys = def
-            .fields
-            .iter()
-            .map(|f| map_ty(&f.ty))
-            .collect::<Result<Vec<_>, LowerError>>()?
-            .join(", ");
-        out.push_str(&format!("%struct.{} = type {{ {field_tys} }}\n", def.name));
-    }
+    // ADT struct-type emission (one named LLVM type per `AdtDef`, tag +
+    // largest-variant byte buffer) lands in Task 30 alongside real
+    // AdtLit/AdtTag/AdtField lowering -- until then, ADT-using HIR fails
+    // at `lower_expr`'s `Unsupported` stub, not here.
 
     // Format strings backing the `print` intrinsic: printf("%s"/"%lld"/"%f", v)
     // rather than printf(v) directly, so a literal containing '%' can never
@@ -150,11 +132,6 @@ struct LowerCtx {
     /// to itself) can resolve any callee without a separate forward-decl
     /// pass.
     function_sigs: HashMap<String, (Vec<Ty>, Ty)>,
-    /// Struct name -> its fields in declaration order, the same order used
-    /// for `%struct.Name`'s LLVM field indices -- `StructLit`/`FieldAccess`
-    /// look a field's GEP index up here by name (input field order need not
-    /// match this one; see `hir::validate`).
-    struct_defs: HashMap<String, Vec<Param>>,
 }
 
 impl LowerCtx {
@@ -807,73 +784,26 @@ fn lower_expr(
             instructions.push(format!("  {dest} = load {elem_llvm_ty}, ptr {elem_ptr}"));
             Ok(dest)
         }
-        Expr::StructLit { name, fields, ty } => {
-            // Like `Index`, a struct field needs an address for `getelementptr`
-            // -- alloca a temp slot, store each field into it, then load the
-            // whole aggregate back out as the SSA value this expression
-            // produces (the same "spill for addressing, then reload" shape
-            // `Index` uses for reading, just building instead of reading).
-            let struct_llvm_ty = map_ty(ty)?;
-            let field_defs = ctx.struct_defs.get(name).cloned().ok_or_else(|| {
-                LowerError::Unsupported(format!("struct `{name}` not found during lowering"))
-            })?;
-
-            let temp_ptr = next_reg(reg);
-            instructions.push(format!("  {temp_ptr} = alloca {struct_llvm_ty}"));
-
-            for field_init in fields {
-                let idx = field_defs.iter().position(|f| f.name == field_init.name).ok_or_else(|| {
-                    LowerError::Unsupported(format!(
-                        "struct `{name}` has no field `{}` during lowering",
-                        field_init.name
-                    ))
-                })?;
-                let field_llvm_ty = map_ty(&field_defs[idx].ty)?;
-                let value_operand = lower_expr(&field_init.value, ctx, instructions, reg, locals)?;
-                let field_ptr = next_reg(reg);
-                instructions.push(format!(
-                    "  {field_ptr} = getelementptr {struct_llvm_ty}, ptr {temp_ptr}, i32 0, i32 {idx}"
-                ));
-                instructions.push(format!("  store {field_llvm_ty} {value_operand}, ptr {field_ptr}"));
-            }
-
-            let dest = next_reg(reg);
-            instructions.push(format!("  {dest} = load {struct_llvm_ty}, ptr {temp_ptr}"));
-            Ok(dest)
-        }
-        Expr::FieldAccess { base, field, ty } => {
-            let Ty::Struct(struct_name) = base.ty() else {
-                return Err(LowerError::Unsupported(
-                    "field access base declared as a non-struct type during lowering".to_string(),
-                ));
-            };
-            let field_defs = ctx.struct_defs.get(&struct_name).cloned().ok_or_else(|| {
-                LowerError::Unsupported(format!("struct `{struct_name}` not found during lowering"))
-            })?;
-            let idx = field_defs.iter().position(|f| &f.name == field).ok_or_else(|| {
-                LowerError::Unsupported(format!(
-                    "struct `{struct_name}` has no field `{field}` during lowering"
-                ))
-            })?;
-
-            let struct_llvm_ty = map_ty(&base.ty())?;
-            let field_llvm_ty = map_ty(ty)?;
-            let base_operand = lower_expr(base, ctx, instructions, reg, locals)?;
-
-            // Same "spill an SSA aggregate to a temp slot so GEP has an
-            // address" move `Index` uses for arrays.
-            let temp_ptr = next_reg(reg);
-            instructions.push(format!("  {temp_ptr} = alloca {struct_llvm_ty}"));
-            instructions.push(format!("  store {struct_llvm_ty} {base_operand}, ptr {temp_ptr}"));
-
-            let field_ptr = next_reg(reg);
-            instructions.push(format!(
-                "  {field_ptr} = getelementptr {struct_llvm_ty}, ptr {temp_ptr}, i32 0, i32 {idx}"
-            ));
-            let dest = next_reg(reg);
-            instructions.push(format!("  {dest} = load {field_llvm_ty}, ptr {field_ptr}"));
-            Ok(dest)
-        }
+        // ADT/Box lowering lands in Task 30 (tagged unions) and Task 31
+        // (heap-backed Box/Unbox) -- until then these are explicitly
+        // `Unsupported`, not a panic, same stub posture the original
+        // Arrays/Structs schema tasks used before their own lowering
+        // tasks landed.
+        Expr::AdtLit { adt, variant, .. } => Err(LowerError::Unsupported(format!(
+            "lowering ADT literal `{adt}`::`{variant}` is not yet implemented"
+        ))),
+        Expr::AdtTag { .. } => Err(LowerError::Unsupported(
+            "lowering adt_tag is not yet implemented".to_string(),
+        )),
+        Expr::AdtField { field, .. } => Err(LowerError::Unsupported(format!(
+            "lowering adt_field `.{field}` is not yet implemented"
+        ))),
+        Expr::Box { .. } => Err(LowerError::Unsupported(
+            "lowering box is not yet implemented".to_string(),
+        )),
+        Expr::Unbox { .. } => Err(LowerError::Unsupported(
+            "lowering unbox is not yet implemented".to_string(),
+        )),
     }
 }
 
@@ -978,7 +908,11 @@ fn map_ty(ty: &Ty) -> Result<String, LowerError> {
         Ty::Str => Ok("ptr".to_string()),
         Ty::Unit => Ok("void".to_string()),
         Ty::Array { elem, len } => Ok(format!("[{len} x {}]", map_ty(elem)?)),
-        Ty::Struct(name) => Ok(format!("%struct.{name}")),
+        // The named type itself isn't emitted until Task 30 lands real ADT
+        // lowering; this is a forward reference to what that task will
+        // declare (`%adt.<Name> = type { i32, [N x i8] }`).
+        Ty::Adt(name) => Ok(format!("%adt.{name}")),
+        Ty::Box(_) => Ok("ptr".to_string()),
     }
 }
 
@@ -1050,7 +984,7 @@ mod tests {
             name: "bad".to_string(),
             exports: vec![],
             imports: vec![],
-            structs: vec![],
+            adts: vec![],
             functions: vec![Function {
                 name: "main".to_string(),
                 params: vec![],
@@ -1068,25 +1002,13 @@ mod tests {
         assert!(matches!(err, LowerError::Unsupported(_)));
     }
 
-    #[test]
-    fn structs_fixture_lowers_via_named_type_alloca_gep_and_no_malloc() {
-        let module = fixture_module("structs.json");
-        let ir = lower_module(&module).expect("should lower");
-
-        assert!(ir.contains("%struct.Point = type { i64, i64 }"));
-        assert!(ir.contains("%struct.Line = type { %struct.Point, %struct.Point, [2 x i64] }"));
-        assert!(ir.contains("alloca %struct.Point"));
-        assert!(ir.contains("getelementptr %struct.Point, ptr"));
-        assert!(!ir.contains("malloc"));
-    }
-
-    #[test]
-    fn lowering_a_struct_fixture_twice_is_byte_identical() {
-        let module = fixture_module("structs.json");
-        let first = lower_module(&module).expect("should lower");
-        let second = lower_module(&module).expect("should lower");
-        assert_eq!(first, second);
-    }
+    // The struct-lowering tests that used to live here (`%struct.Point =
+    // type { i64, i64 }` etc.) are gone, not just disabled: `structs.json`
+    // now contains AdtLit/AdtField nodes (Task 29), and real ADT lowering
+    // -- a different `%adt.Name` tag+buffer layout, not a plain field
+    // struct -- is Task 30's job. Their assertions couldn't survive
+    // unchanged either way, so Task 30 adds fresh ones rather than
+    // resurrecting these.
 
     #[test]
     fn goto_loop_fixture_lowers_label_jump_cond_jump_to_llvm_basic_blocks() {

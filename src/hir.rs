@@ -66,10 +66,20 @@ pub enum Ty {
     /// time (like Rust's `[T; N]`, not a growable `Vec`). This is the
     /// design choice that keeps lowering simple -- see `lower.rs`.
     Array { elem: Box<Ty>, len: u32 },
-    /// Names a [`StructDef`] declared in [`Module::structs`] -- always
-    /// resolved within the *same* module (no cross-module struct sharing;
-    /// see `validate`'s struct-name resolution).
-    Struct(String),
+    /// Names an [`AdtDef`] declared in [`Module::adts`] -- always resolved
+    /// within the *same* module (no cross-module ADT sharing; see
+    /// `validate`'s ADT-name resolution). A plain product type (what used
+    /// to be a struct) is just an `AdtDef` with exactly one variant.
+    Adt(String),
+    /// A heap pointer to a value of the inner type. The only indirection
+    /// mechanism in the language -- it exists specifically to let an ADT
+    /// variant reference its own (or another) ADT type without creating an
+    /// infinite-size type, the same role `Box<T>` plays in Rust's
+    /// recursive enums. See `validate`'s self-reference check: a field
+    /// typed `Ty::Box(_)` is never walked further when checking for
+    /// infinite size, since a pointer is always the same size regardless
+    /// of what it points to.
+    Box(Box<Ty>),
 }
 
 /// A binary operator. Arithmetic operators (`Add`..`Rem`) require operands
@@ -100,8 +110,8 @@ pub enum BinOp {
     Concat,
 }
 
-/// A single function parameter, and also a struct field declaration (see
-/// [`StructDef`]) -- both are just "a name with a type".
+/// A single function parameter, and also an ADT variant field declaration
+/// (see [`VariantDef`]) -- both are just "a name with a type".
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Param {
@@ -109,16 +119,27 @@ pub struct Param {
     pub ty: Ty,
 }
 
-/// A user-defined named product type, declared at [`Module::structs`] and
-/// referenced elsewhere via [`Ty::Struct`] (by name, same-module only).
+/// A user-defined algebraic data type (sum of products), declared at
+/// [`Module::adts`] and referenced elsewhere via [`Ty::Adt`] (by name,
+/// same-module only). A plain product type (what used to be a struct) is
+/// just an `AdtDef` with exactly one variant; variant names and field
+/// names (within one variant) must each be unique.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct StructDef {
+pub struct AdtDef {
+    pub name: String,
+    pub variants: Vec<VariantDef>,
+}
+
+/// One variant of an [`AdtDef`]: a name plus its ordered, typed fields.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct VariantDef {
     pub name: String,
     pub fields: Vec<Param>,
 }
 
-/// One `name: value` pair in a [`Expr::StructLit`]. A `Vec` (not a JSON
+/// One `name: value` pair in an [`Expr::AdtLit`]. A `Vec` (not a JSON
 /// object keyed by field name) so field order in the input is preserved
 /// deterministically -- lowering order shouldn't depend on a `HashMap`'s
 /// iteration order.
@@ -147,15 +168,34 @@ pub enum Expr {
     /// type. A runtime out-of-range index traps rather than reading
     /// out-of-bounds memory -- see `lower.rs` (Task 18).
     Index { array: Box<Expr>, index: Box<Expr>, ty: Ty },
-    /// Constructs a struct value. `name` must resolve to a same-module
-    /// [`StructDef`]; `fields` must supply every declared field exactly
-    /// once, each with a matching type.
-    StructLit { name: String, fields: Vec<FieldInit>, ty: Ty },
-    /// `base.field`. `base` must be struct-typed; `field` must exist on
-    /// that struct; `ty` must equal the field's declared type. There is no
-    /// syntax for writing through a field (`base.field = x`) -- structs
-    /// are read-only after construction, same stance as arrays.
-    FieldAccess { base: Box<Expr>, field: String, ty: Ty },
+    /// Constructs one variant's value of an ADT. `variant` must be
+    /// declared on the `adt` named [`AdtDef`]; `fields` must supply every
+    /// field of that variant exactly once, each with a matching type;
+    /// `ty` must equal `Ty::Adt(adt)`.
+    AdtLit { adt: String, variant: String, fields: Vec<FieldInit>, ty: Ty },
+    /// Extracts `value`'s runtime variant discriminant as `Ty::I64`
+    /// (0-based, declaration order). This is how a program implements
+    /// "pattern matching": compare the tag with an int literal, then
+    /// `CondJump` on the comparison. `value` must be ADT-typed; `ty` must
+    /// be [`Ty::I64`].
+    AdtTag { value: Box<Expr>, ty: Ty },
+    /// Reads a field out of `value`, assuming its runtime tag equals
+    /// `variant`. `value` must be `Ty::Adt`-typed; `variant` must be
+    /// declared on that ADT; `field` must exist on that variant; `ty` must
+    /// equal the field's declared type. **Statically unchecked, runtime-
+    /// trapping**: whether `value`'s actual tag equals `variant` is not
+    /// verifiable at compile time (that's what `AdtTag` is for) -- a real
+    /// mismatch traps via `abort()` at lowering, same posture as array
+    /// out-of-bounds indexing. There is no syntax for writing through a
+    /// field -- ADT values are read-only after construction, same stance
+    /// as arrays and (formerly) structs.
+    AdtField { value: Box<Expr>, variant: String, field: String, ty: Ty },
+    /// Heap-allocates space for `value`'s type, stores it, and produces a
+    /// `Ty::Box(value.ty())` pointer. `ty` must equal that.
+    Box { value: Box<Expr>, ty: Ty },
+    /// Dereferences a `Ty::Box(inner)` pointer, loading the pointee. `ty`
+    /// must equal `inner`.
+    Unbox { value: Box<Expr>, ty: Ty },
 }
 
 impl Expr {
@@ -171,8 +211,11 @@ impl Expr {
             | Expr::Binary { ty, .. }
             | Expr::ArrayLit { ty, .. }
             | Expr::Index { ty, .. }
-            | Expr::StructLit { ty, .. }
-            | Expr::FieldAccess { ty, .. } => ty.clone(),
+            | Expr::AdtLit { ty, .. }
+            | Expr::AdtTag { ty, .. }
+            | Expr::AdtField { ty, .. }
+            | Expr::Box { ty, .. }
+            | Expr::Unbox { ty, .. } => ty.clone(),
         }
     }
 }
@@ -261,7 +304,7 @@ pub struct Module {
     #[serde(default)]
     pub imports: Vec<Import>,
     #[serde(default)]
-    pub structs: Vec<StructDef>,
+    pub adts: Vec<AdtDef>,
     pub functions: Vec<Function>,
 }
 
@@ -357,27 +400,48 @@ pub fn validate_linkage(modules: &[Module]) -> Result<(), HirError> {
 /// type matches what the operator actually produces; and every literal's
 /// declared type matches its own kind.
 pub fn validate(module: &Module) -> Result<(), HirError> {
-    let mut struct_sigs: HashMap<&str, &StructDef> = HashMap::new();
-    for def in &module.structs {
-        if struct_sigs.insert(def.name.as_str(), def).is_some() {
+    let mut adt_sigs: HashMap<&str, &AdtDef> = HashMap::new();
+    for def in &module.adts {
+        if adt_sigs.insert(def.name.as_str(), def).is_some() {
             return Err(HirError::Semantic(format!(
-                "duplicate struct definition `{}`",
+                "duplicate ADT definition `{}`",
                 def.name
             )));
         }
-    }
 
-    for def in &module.structs {
-        for field in &def.fields {
-            check_ty_resolves(
-                &field.ty,
-                &struct_sigs,
-                &format!("struct `{}` field `{}`", def.name, field.name),
-            )?;
+        let mut variant_names: HashSet<&str> = HashSet::new();
+        for variant in &def.variants {
+            if !variant_names.insert(variant.name.as_str()) {
+                return Err(HirError::Semantic(format!(
+                    "ADT `{}`: duplicate variant `{}`",
+                    def.name, variant.name
+                )));
+            }
+            let mut field_names: HashSet<&str> = HashSet::new();
+            for field in &variant.fields {
+                if !field_names.insert(field.name.as_str()) {
+                    return Err(HirError::Semantic(format!(
+                        "ADT `{}` variant `{}`: duplicate field `{}`",
+                        def.name, variant.name, field.name
+                    )));
+                }
+            }
         }
     }
-    for def in &module.structs {
-        check_no_self_reference(&def.name, &struct_sigs)?;
+
+    for def in &module.adts {
+        for variant in &def.variants {
+            for field in &variant.fields {
+                check_ty_resolves(
+                    &field.ty,
+                    &adt_sigs,
+                    &format!("ADT `{}` variant `{}` field `{}`", def.name, variant.name, field.name),
+                )?;
+            }
+        }
+    }
+    for def in &module.adts {
+        check_no_self_reference(&def.name, &adt_sigs)?;
     }
 
     let local_sigs: HashMap<&str, (Vec<Ty>, Ty)> = module
@@ -395,14 +459,14 @@ pub fn validate(module: &Module) -> Result<(), HirError> {
         for param in &function.params {
             check_ty_resolves(
                 &param.ty,
-                &struct_sigs,
+                &adt_sigs,
                 &format!("function `{}` param `{}`", function.name, param.name),
             )?;
         }
         // `main`'s params are sourced from the compiled binary's own CLI
         // `argv` (see `lower.rs`), which only has a defined conversion for
         // scalar numeric/string types -- there's no established CLI
-        // convention yet for a `bool`/array/struct argument, so reject it
+        // convention yet for a `bool`/array/ADT argument, so reject it
         // here rather than guess one.
         if function.name == "main" {
             for param in &function.params {
@@ -416,7 +480,7 @@ pub fn validate(module: &Module) -> Result<(), HirError> {
         }
         check_ty_resolves(
             &function.ret_ty,
-            &struct_sigs,
+            &adt_sigs,
             &format!("function `{}` return type", function.name),
         )?;
 
@@ -430,7 +494,7 @@ pub fn validate(module: &Module) -> Result<(), HirError> {
             &mut scope,
             &local_sigs,
             &import_sigs,
-            &struct_sigs,
+            &adt_sigs,
             &function.name,
         )?;
     }
@@ -438,70 +502,84 @@ pub fn validate(module: &Module) -> Result<(), HirError> {
 }
 
 /// If `ty` (or, for an array, its element type, recursively) names a
-/// [`Ty::Struct`], checks that name resolves to a `struct_sigs` entry.
-/// `context` is a human-readable description of where `ty` came from
-/// (e.g. `"function \`f\` param \`p\`"`), prefixed onto the error message.
+/// [`Ty::Adt`], checks that name resolves to an `adt_sigs` entry. Also
+/// recurses into `Ty::Box`'s inner type -- a `Box` still needs its pointee
+/// type to actually exist, even though (see [`referenced_adt`]) it's never
+/// walked for the self-reference/infinite-size check below. `context` is a
+/// human-readable description of where `ty` came from (e.g. `"function
+/// \`f\` param \`p\`"`), prefixed onto the error message.
 fn check_ty_resolves(
     ty: &Ty,
-    struct_sigs: &HashMap<&str, &StructDef>,
+    adt_sigs: &HashMap<&str, &AdtDef>,
     context: &str,
 ) -> Result<(), HirError> {
     match ty {
-        Ty::Struct(name) if !struct_sigs.contains_key(name.as_str()) => Err(HirError::Semantic(
-            format!("{context}: unresolved struct type `{name}`"),
+        Ty::Adt(name) if !adt_sigs.contains_key(name.as_str()) => Err(HirError::Semantic(
+            format!("{context}: unresolved ADT type `{name}`"),
         )),
-        Ty::Array { elem, .. } => check_ty_resolves(elem, struct_sigs, context),
+        Ty::Array { elem, .. } => check_ty_resolves(elem, adt_sigs, context),
+        Ty::Box(inner) => check_ty_resolves(inner, adt_sigs, context),
         _ => Ok(()),
     }
 }
 
-/// The struct named by `ty`, if any -- for an array, the struct named by its
-/// element type (recursively), so an array-of-structs field still counts as
-/// "referencing" that struct for self-reference purposes.
-fn referenced_struct(ty: &Ty) -> Option<&str> {
+/// The ADT named by `ty`, if any -- for an array, the ADT named by its
+/// element type (recursively), so an array-of-ADT field still counts as
+/// "referencing" that ADT for self-reference purposes. Deliberately does
+/// **not** recurse into `Ty::Box`'s inner type: a `Box` field is always
+/// pointer-sized regardless of what it points to, so it legally closes a
+/// cycle that would otherwise be an infinite-size type -- this is what
+/// makes `Cons(i64, Box<List>)` valid where an unboxed `Cons(i64, List)`
+/// is (still, correctly) rejected below.
+fn referenced_adt(ty: &Ty) -> Option<&str> {
     match ty {
-        Ty::Struct(name) => Some(name.as_str()),
-        Ty::Array { elem, .. } => referenced_struct(elem),
+        Ty::Adt(name) => Some(name.as_str()),
+        Ty::Array { elem, .. } => referenced_adt(elem),
         _ => None,
     }
 }
 
 /// Walks the field-type graph reachable from `start` (assumed already
-/// resolved -- see `check_ty_resolves`), rejecting a struct that contains
-/// itself, directly or transitively (A -> A, or A -> B -> A). `visited`
-/// guards against revisiting a struct reachable by more than one path,
-/// which is legal (e.g. two fields of the same struct type) and must not
-/// be mistaken for a cycle.
+/// resolved -- see `check_ty_resolves`), rejecting an ADT that contains
+/// itself, directly or transitively (A -> A, or A -> B -> A), through an
+/// unboxed field of any variant. `visited` guards against revisiting an
+/// ADT reachable by more than one path, which is legal (e.g. two fields of
+/// the same ADT type) and must not be mistaken for a cycle. A `Ty::Box`
+/// field never contributes an edge here (see `referenced_adt`) -- that's
+/// the mechanism that legalizes a recursive type like `Cons(i64,
+/// Box<List>)`.
 fn check_no_self_reference(
     start: &str,
-    struct_sigs: &HashMap<&str, &StructDef>,
+    adt_sigs: &HashMap<&str, &AdtDef>,
 ) -> Result<(), HirError> {
     fn visit<'a>(
         name: &'a str,
         start: &str,
-        struct_sigs: &HashMap<&'a str, &'a StructDef>,
+        adt_sigs: &HashMap<&'a str, &'a AdtDef>,
         visited: &mut HashSet<&'a str>,
     ) -> Result<(), HirError> {
         if !visited.insert(name) {
             return Ok(());
         }
-        let def = struct_sigs[name];
-        for field in &def.fields {
-            if let Some(referenced) = referenced_struct(&field.ty) {
-                if referenced == start {
-                    return Err(HirError::Semantic(format!(
-                        "struct `{start}` is self-referential (directly or transitively) via `{}`.`{}`",
-                        def.name, field.name
-                    )));
+        let def = adt_sigs[name];
+        for variant in &def.variants {
+            for field in &variant.fields {
+                if let Some(referenced) = referenced_adt(&field.ty) {
+                    if referenced == start {
+                        return Err(HirError::Semantic(format!(
+                            "ADT `{start}` is self-referential (directly or transitively) via `{}`.`{}`.`{}` -- wrap it in `box` to make it recursive",
+                            def.name, variant.name, field.name
+                        )));
+                    }
+                    visit(referenced, start, adt_sigs, visited)?;
                 }
-                visit(referenced, start, struct_sigs, visited)?;
             }
         }
         Ok(())
     }
 
     let mut visited = HashSet::new();
-    visit(start, start, struct_sigs, &mut visited)
+    visit(start, start, adt_sigs, &mut visited)
 }
 
 /// A statement that unconditionally ends control flow within the current
@@ -545,7 +623,7 @@ fn validate_function_body<'a>(
     scope: &mut HashMap<&'a str, Ty>,
     local_sigs: &HashMap<&str, (Vec<Ty>, Ty)>,
     import_sigs: &HashMap<&str, (Vec<Ty>, Ty)>,
-    struct_sigs: &HashMap<&str, &StructDef>,
+    adt_sigs: &HashMap<&str, &AdtDef>,
     in_function: &str,
 ) -> Result<(), HirError> {
     let mut labels: HashSet<&str> = HashSet::new();
@@ -570,7 +648,7 @@ fn validate_function_body<'a>(
                 }
             }
             Stmt::CondJump { cond, if_true, if_false } => {
-                validate_expr(cond, scope, local_sigs, import_sigs, struct_sigs, in_function, false)?;
+                validate_expr(cond, scope, local_sigs, import_sigs, adt_sigs, in_function, false)?;
                 if cond.ty() != Ty::Bool {
                     return Err(HirError::Semantic(format!(
                         "in function `{in_function}`: cond_jump condition must be bool, got {:?}",
@@ -586,15 +664,15 @@ fn validate_function_body<'a>(
                 }
             }
             Stmt::Expr { expr } => {
-                validate_expr(expr, scope, local_sigs, import_sigs, struct_sigs, in_function, false)?;
+                validate_expr(expr, scope, local_sigs, import_sigs, adt_sigs, in_function, false)?;
             }
             Stmt::Return { value: Some(expr) } => {
-                validate_expr(expr, scope, local_sigs, import_sigs, struct_sigs, in_function, false)?;
+                validate_expr(expr, scope, local_sigs, import_sigs, adt_sigs, in_function, false)?;
             }
             Stmt::Return { value: None } => {}
             Stmt::Let { name, ty, value } => {
-                check_ty_resolves(ty, struct_sigs, &format!("in function `{in_function}`: let `{name}`"))?;
-                validate_expr(value, scope, local_sigs, import_sigs, struct_sigs, in_function, false)?;
+                check_ty_resolves(ty, adt_sigs, &format!("in function `{in_function}`: let `{name}`"))?;
+                validate_expr(value, scope, local_sigs, import_sigs, adt_sigs, in_function, false)?;
                 if *ty == Ty::Unit {
                     return Err(HirError::Semantic(format!(
                         "in function `{in_function}`: let `{name}` cannot have type unit"
@@ -610,7 +688,7 @@ fn validate_function_body<'a>(
                 scope.insert(name.as_str(), ty.clone());
             }
             Stmt::Assign { name, value } => {
-                validate_expr(value, scope, local_sigs, import_sigs, struct_sigs, in_function, false)?;
+                validate_expr(value, scope, local_sigs, import_sigs, adt_sigs, in_function, false)?;
                 let declared_ty = scope.get(name.as_str()).cloned().ok_or_else(|| {
                     HirError::Semantic(format!(
                         "in function `{in_function}`: assignment to undeclared variable `{name}`"
@@ -660,7 +738,7 @@ fn validate_expr(
     scope: &HashMap<&str, Ty>,
     local_sigs: &HashMap<&str, (Vec<Ty>, Ty)>,
     import_sigs: &HashMap<&str, (Vec<Ty>, Ty)>,
-    struct_sigs: &HashMap<&str, &StructDef>,
+    adt_sigs: &HashMap<&str, &AdtDef>,
     in_function: &str,
     in_print_arg: bool,
 ) -> Result<(), HirError> {
@@ -700,7 +778,7 @@ fn validate_expr(
                 }
                 // `true`: this is exactly the one position `Concat`/`to_str`
                 // are allowed to appear in.
-                validate_expr(&args[0], scope, local_sigs, import_sigs, struct_sigs, in_function, true)?;
+                validate_expr(&args[0], scope, local_sigs, import_sigs, adt_sigs, in_function, true)?;
                 if !matches!(args[0].ty(), Ty::Str | Ty::I64 | Ty::F64) {
                     return Err(HirError::Semantic(format!(
                         "in function `{in_function}`: print does not support arguments of type {:?}",
@@ -725,7 +803,7 @@ fn validate_expr(
                 // `false`: to_str's own argument is a plain value (a
                 // variable, a literal, an arithmetic expression) -- not
                 // itself part of the concat tree being built for `print`.
-                validate_expr(&args[0], scope, local_sigs, import_sigs, struct_sigs, in_function, false)?;
+                validate_expr(&args[0], scope, local_sigs, import_sigs, adt_sigs, in_function, false)?;
                 if !matches!(args[0].ty(), Ty::I64 | Ty::F64 | Ty::Bool) {
                     return Err(HirError::Semantic(format!(
                         "in function `{in_function}`: `{TO_STR_INTRINSIC}` does not support arguments of type {:?}",
@@ -747,7 +825,7 @@ fn validate_expr(
                         args.len()
                     )));
                 }
-                validate_expr(&args[0], scope, local_sigs, import_sigs, struct_sigs, in_function, false)?;
+                validate_expr(&args[0], scope, local_sigs, import_sigs, adt_sigs, in_function, false)?;
                 if args[0].ty() != Ty::I64 {
                     return Err(HirError::Semantic(format!(
                         "in function `{in_function}`: `{EXIT_INTRINSIC}` does not support arguments of type {:?}",
@@ -763,7 +841,7 @@ fn validate_expr(
             }
 
             for arg in args {
-                validate_expr(arg, scope, local_sigs, import_sigs, struct_sigs, in_function, false)?;
+                validate_expr(arg, scope, local_sigs, import_sigs, adt_sigs, in_function, false)?;
             }
 
             let (param_tys, ret_ty) = local_sigs
@@ -810,8 +888,8 @@ fn validate_expr(
             // nested concat chain is all one expression being flattened for
             // one `print` call); every other operator's operands are not.
             let child_in_print_arg = *op == BinOp::Concat;
-            validate_expr(lhs, scope, local_sigs, import_sigs, struct_sigs, in_function, child_in_print_arg)?;
-            validate_expr(rhs, scope, local_sigs, import_sigs, struct_sigs, in_function, child_in_print_arg)?;
+            validate_expr(lhs, scope, local_sigs, import_sigs, adt_sigs, in_function, child_in_print_arg)?;
+            validate_expr(rhs, scope, local_sigs, import_sigs, adt_sigs, in_function, child_in_print_arg)?;
 
             let (lhs_ty, rhs_ty) = (lhs.ty(), rhs.ty());
             if lhs_ty != rhs_ty {
@@ -875,7 +953,7 @@ fn validate_expr(
                 )));
             }
             for (i, element) in elements.iter().enumerate() {
-                validate_expr(element, scope, local_sigs, import_sigs, struct_sigs, in_function, false)?;
+                validate_expr(element, scope, local_sigs, import_sigs, adt_sigs, in_function, false)?;
                 if element.ty() != **elem {
                     return Err(HirError::Semantic(format!(
                         "in function `{in_function}`: array element {} has type {:?}, expected {elem:?}",
@@ -887,8 +965,8 @@ fn validate_expr(
             Ok(())
         }
         Expr::Index { array, index, ty } => {
-            validate_expr(array, scope, local_sigs, import_sigs, struct_sigs, in_function, false)?;
-            validate_expr(index, scope, local_sigs, import_sigs, struct_sigs, in_function, false)?;
+            validate_expr(array, scope, local_sigs, import_sigs, adt_sigs, in_function, false)?;
+            validate_expr(index, scope, local_sigs, import_sigs, adt_sigs, in_function, false)?;
 
             let Ty::Array { elem, len } = array.ty() else {
                 return Err(HirError::Semantic(format!(
@@ -916,16 +994,21 @@ fn validate_expr(
             }
             Ok(())
         }
-        Expr::StructLit { name, fields, ty } => {
-            let def = struct_sigs.get(name.as_str()).ok_or_else(|| {
+        Expr::AdtLit { adt, variant, fields, ty } => {
+            let def = adt_sigs.get(adt.as_str()).ok_or_else(|| {
                 HirError::Semantic(format!(
-                    "in function `{in_function}`: struct literal references unresolved struct `{name}`"
+                    "in function `{in_function}`: ADT literal references unresolved ADT `{adt}`"
                 ))
             })?;
-            if *ty != Ty::Struct(name.clone()) {
+            let variant_def = def.variants.iter().find(|v| &v.name == variant).ok_or_else(|| {
+                HirError::Semantic(format!(
+                    "in function `{in_function}`: ADT `{adt}` has no variant `{variant}`"
+                ))
+            })?;
+            if *ty != Ty::Adt(adt.clone()) {
                 return Err(HirError::Semantic(format!(
-                    "in function `{in_function}`: struct literal for `{name}` declared as {ty:?}, expected {:?}",
-                    Ty::Struct(name.clone())
+                    "in function `{in_function}`: ADT literal for `{adt}`::`{variant}` declared as {ty:?}, expected {:?}",
+                    Ty::Adt(adt.clone())
                 )));
             }
 
@@ -936,68 +1019,115 @@ fn validate_expr(
                     scope,
                     local_sigs,
                     import_sigs,
-                    struct_sigs,
+                    adt_sigs,
                     in_function,
                     false,
                 )?;
-                let field_def = def.fields.iter().find(|f| f.name == field_init.name).ok_or_else(|| {
-                    HirError::Semantic(format!(
-                        "in function `{in_function}`: struct `{name}` has no field `{}` (extra field in literal)",
-                        field_init.name
-                    ))
-                })?;
+                let field_def =
+                    variant_def.fields.iter().find(|f| f.name == field_init.name).ok_or_else(|| {
+                        HirError::Semantic(format!(
+                            "in function `{in_function}`: ADT `{adt}` variant `{variant}` has no field `{}` (extra field in literal)",
+                            field_init.name
+                        ))
+                    })?;
                 if !seen.insert(field_init.name.as_str()) {
                     return Err(HirError::Semantic(format!(
-                        "in function `{in_function}`: struct literal for `{name}` initializes field `{}` more than once",
+                        "in function `{in_function}`: ADT literal for `{adt}`::`{variant}` initializes field `{}` more than once",
                         field_init.name
                     )));
                 }
                 if field_init.value.ty() != field_def.ty {
                     return Err(HirError::Semantic(format!(
-                        "in function `{in_function}`: struct `{name}` field `{}` has type {:?}, expected {:?}",
+                        "in function `{in_function}`: ADT `{adt}` variant `{variant}` field `{}` has type {:?}, expected {:?}",
                         field_init.name,
                         field_init.value.ty(),
                         field_def.ty
                     )));
                 }
             }
-            if seen.len() != def.fields.len() {
-                let missing: Vec<&str> = def
+            if seen.len() != variant_def.fields.len() {
+                let missing: Vec<&str> = variant_def
                     .fields
                     .iter()
                     .map(|f| f.name.as_str())
                     .filter(|n| !seen.contains(n))
                     .collect();
                 return Err(HirError::Semantic(format!(
-                    "in function `{in_function}`: struct literal for `{name}` is missing field(s): {}",
+                    "in function `{in_function}`: ADT literal for `{adt}`::`{variant}` is missing field(s): {}",
                     missing.join(", ")
                 )));
             }
             Ok(())
         }
-        Expr::FieldAccess { base, field, ty } => {
-            validate_expr(base, scope, local_sigs, import_sigs, struct_sigs, in_function, false)?;
-
-            let Ty::Struct(struct_name) = base.ty() else {
+        Expr::AdtTag { value, ty } => {
+            validate_expr(value, scope, local_sigs, import_sigs, adt_sigs, in_function, false)?;
+            if !matches!(value.ty(), Ty::Adt(_)) {
                 return Err(HirError::Semantic(format!(
-                    "in function `{in_function}`: cannot access field `{field}` on non-struct type {:?}",
-                    base.ty()
+                    "in function `{in_function}`: cannot read the variant tag of non-ADT type {:?}",
+                    value.ty()
+                )));
+            }
+            if *ty != Ty::I64 {
+                return Err(HirError::Semantic(format!(
+                    "in function `{in_function}`: adt_tag declared as {ty:?}, expected i64"
+                )));
+            }
+            Ok(())
+        }
+        Expr::AdtField { value, variant, field, ty } => {
+            validate_expr(value, scope, local_sigs, import_sigs, adt_sigs, in_function, false)?;
+
+            let Ty::Adt(adt_name) = value.ty() else {
+                return Err(HirError::Semantic(format!(
+                    "in function `{in_function}`: cannot access field `{field}` on non-ADT type {:?}",
+                    value.ty()
                 )));
             };
-            let def = struct_sigs.get(struct_name.as_str()).ok_or_else(|| {
+            let def = adt_sigs.get(adt_name.as_str()).ok_or_else(|| {
                 HirError::Semantic(format!(
-                    "in function `{in_function}`: field access base has unresolved struct type `{struct_name}`"
+                    "in function `{in_function}`: adt_field base has unresolved ADT type `{adt_name}`"
                 ))
             })?;
-            let field_def = def.fields.iter().find(|f| f.name == *field).ok_or_else(|| {
+            let variant_def = def.variants.iter().find(|v| &v.name == variant).ok_or_else(|| {
                 HirError::Semantic(format!(
-                    "in function `{in_function}`: struct `{struct_name}` has no field `{field}` (unknown field access)"
+                    "in function `{in_function}`: ADT `{adt_name}` has no variant `{variant}` (unknown variant in adt_field)"
+                ))
+            })?;
+            let field_def = variant_def.fields.iter().find(|f| &f.name == field).ok_or_else(|| {
+                HirError::Semantic(format!(
+                    "in function `{in_function}`: ADT `{adt_name}` variant `{variant}` has no field `{field}` (unknown field access)"
                 ))
             })?;
             if *ty != field_def.ty {
                 return Err(HirError::Semantic(format!(
-                    "in function `{in_function}`: field access `.{field}` declared as {ty:?}, expected {:?}",
+                    "in function `{in_function}`: adt_field `.{field}` declared as {ty:?}, expected {:?}",
                     field_def.ty
+                )));
+            }
+            Ok(())
+        }
+        Expr::Box { value, ty } => {
+            validate_expr(value, scope, local_sigs, import_sigs, adt_sigs, in_function, false)?;
+            if *ty != Ty::Box(std::boxed::Box::new(value.ty())) {
+                return Err(HirError::Semantic(format!(
+                    "in function `{in_function}`: box declared as {ty:?}, expected {:?}",
+                    Ty::Box(std::boxed::Box::new(value.ty()))
+                )));
+            }
+            Ok(())
+        }
+        Expr::Unbox { value, ty } => {
+            validate_expr(value, scope, local_sigs, import_sigs, adt_sigs, in_function, false)?;
+            let Ty::Box(inner) = value.ty() else {
+                return Err(HirError::Semantic(format!(
+                    "in function `{in_function}`: cannot unbox non-box type {:?}",
+                    value.ty()
+                )));
+            };
+            if *ty != *inner {
+                return Err(HirError::Semantic(format!(
+                    "in function `{in_function}`: unbox declared as {ty:?}, expected {:?}",
+                    *inner
                 )));
             }
             Ok(())

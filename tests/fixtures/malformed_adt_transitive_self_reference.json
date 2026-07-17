@@ -2,14 +2,16 @@
   "name": "main",
   "exports": [],
   "imports": [],
-  "structs": [],
+  "adts": [
+    { "name": "A", "variants": [ { "name": "A", "fields": [ { "name": "b", "ty": { "adt": "B" } } ] } ] },
+    { "name": "B", "variants": [ { "name": "B", "fields": [ { "name": "a", "ty": { "adt": "A" } } ] } ] }
+  ],
   "functions": [
     {
       "name": "main",
       "params": [],
       "ret_ty": "i64",
       "body": [
-        { "kind": "let", "name": "p", "ty": { "struct": "Ghost" }, "value": { "kind": "int_lit", "value": 0, "ty": "i64" } },
         { "kind": "return", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } }
       ]
     }

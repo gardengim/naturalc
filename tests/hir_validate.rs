@@ -315,27 +315,27 @@ fn structs_fixture_parses_and_validates() {
 }
 
 #[test]
-fn modules_without_structs_field_still_parse() {
-    // "structs" is `#[serde(default)]` -- every pre-Task-19 fixture (which
-    // has no "structs" key at all) must still parse unchanged.
+fn modules_without_adts_field_still_parse() {
+    // "adts" is `#[serde(default)]` -- every pre-Task-29 fixture (which has
+    // no "adts" key at all) must still parse unchanged.
     let json = fixture("hello_world.json");
-    hir::parse_module(&json).expect("a fixture with no \"structs\" key should still parse");
+    hir::parse_module(&json).expect("a fixture with no \"adts\" key should still parse");
 }
 
 #[test]
-fn struct_field_with_unresolved_type_name_is_a_semantic_error() {
-    let json = fixture("malformed_struct_unresolved_ty.json");
-    let err = hir::parse_module(&json).expect_err("an unknown struct name should fail validation");
+fn adt_field_with_unresolved_type_name_is_a_semantic_error() {
+    let json = fixture("malformed_adt_unresolved_ty.json");
+    let err = hir::parse_module(&json).expect_err("an unknown ADT name should fail validation");
 
     assert!(matches!(err, HirError::Semantic(_)));
-    assert!(err.to_string().contains("unresolved struct type"));
+    assert!(err.to_string().contains("unresolved ADT type"));
     assert!(err.to_string().contains("Ghost"));
 }
 
 #[test]
-fn struct_literal_missing_a_field_is_a_semantic_error() {
-    let json = fixture("malformed_struct_missing_field.json");
-    let err = hir::parse_module(&json).expect_err("a struct literal missing a field should fail validation");
+fn adt_literal_missing_a_field_is_a_semantic_error() {
+    let json = fixture("malformed_adt_missing_field.json");
+    let err = hir::parse_module(&json).expect_err("an ADT literal missing a field should fail validation");
 
     assert!(matches!(err, HirError::Semantic(_)));
     assert!(err.to_string().contains("missing field"));
@@ -343,9 +343,9 @@ fn struct_literal_missing_a_field_is_a_semantic_error() {
 }
 
 #[test]
-fn struct_literal_with_an_extra_field_is_a_semantic_error() {
-    let json = fixture("malformed_struct_extra_field.json");
-    let err = hir::parse_module(&json).expect_err("a struct literal with an unknown field should fail validation");
+fn adt_literal_with_an_extra_field_is_a_semantic_error() {
+    let json = fixture("malformed_adt_extra_field.json");
+    let err = hir::parse_module(&json).expect_err("an ADT literal with an unknown field should fail validation");
 
     assert!(matches!(err, HirError::Semantic(_)));
     assert!(err.to_string().contains("extra field"));
@@ -353,8 +353,8 @@ fn struct_literal_with_an_extra_field_is_a_semantic_error() {
 }
 
 #[test]
-fn struct_literal_with_a_mistyped_field_is_a_semantic_error() {
-    let json = fixture("malformed_struct_mistyped_field.json");
+fn adt_literal_with_a_mistyped_field_is_a_semantic_error() {
+    let json = fixture("malformed_adt_mistyped_field.json");
     let err = hir::parse_module(&json).expect_err("an f64 value for an i64 field should fail validation");
 
     assert!(matches!(err, HirError::Semantic(_)));
@@ -363,7 +363,7 @@ fn struct_literal_with_a_mistyped_field_is_a_semantic_error() {
 
 #[test]
 fn accessing_an_unknown_field_is_a_semantic_error() {
-    let json = fixture("malformed_struct_unknown_field_access.json");
+    let json = fixture("malformed_adt_unknown_field_access.json");
     let err = hir::parse_module(&json).expect_err("accessing a nonexistent field should fail validation");
 
     assert!(matches!(err, HirError::Semantic(_)));
@@ -372,9 +372,9 @@ fn accessing_an_unknown_field_is_a_semantic_error() {
 }
 
 #[test]
-fn a_directly_self_referential_struct_is_a_semantic_error() {
-    let json = fixture("malformed_struct_direct_self_reference.json");
-    let err = hir::parse_module(&json).expect_err("Node { next: Node } should fail validation");
+fn a_directly_self_referential_adt_is_a_semantic_error() {
+    let json = fixture("malformed_adt_direct_self_reference.json");
+    let err = hir::parse_module(&json).expect_err("Node { next: Node } (unboxed) should fail validation");
 
     assert!(matches!(err, HirError::Semantic(_)));
     assert!(err.to_string().contains("self-referential"));
@@ -382,12 +382,20 @@ fn a_directly_self_referential_struct_is_a_semantic_error() {
 }
 
 #[test]
-fn a_transitively_self_referential_struct_is_a_semantic_error() {
-    let json = fixture("malformed_struct_transitive_self_reference.json");
+fn a_transitively_self_referential_adt_is_a_semantic_error() {
+    let json = fixture("malformed_adt_transitive_self_reference.json");
     let err = hir::parse_module(&json).expect_err("A -> B -> A should fail validation");
 
     assert!(matches!(err, HirError::Semantic(_)));
     assert!(err.to_string().contains("self-referential"));
+}
+
+#[test]
+fn a_self_reference_through_box_is_legal() {
+    // The whole point of `Ty::Box`: `Cons(i64, Box<List>)` must validate
+    // where an unboxed `Cons(i64, List)` (the two tests above) is rejected.
+    let json = fixture("adt_recursive_via_box.json");
+    hir::parse_module(&json).expect("a recursive ADT via box should parse and validate");
 }
 
 #[test]

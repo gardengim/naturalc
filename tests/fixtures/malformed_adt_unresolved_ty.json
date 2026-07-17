@@ -2,15 +2,14 @@
   "name": "main",
   "exports": [],
   "imports": [],
-  "structs": [
-    { "name": "Node", "fields": [ { "name": "value", "ty": "i64" }, { "name": "next", "ty": { "struct": "Node" } } ] }
-  ],
+  "adts": [],
   "functions": [
     {
       "name": "main",
       "params": [],
       "ret_ty": "i64",
       "body": [
+        { "kind": "let", "name": "p", "ty": { "adt": "Ghost" }, "value": { "kind": "int_lit", "value": 0, "ty": "i64" } },
         { "kind": "return", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } }
       ]
     }

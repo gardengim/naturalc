@@ -36,10 +36,10 @@ Reply with exactly one JSON object and nothing else -- no markdown fences, no pr
 
 "hir" is always a complete, valid Module, matching this schema exactly. Every object below is a JSON object; extra fields are rejected, so do not add anything not listed here.
 
-Module: { "name": string, "exports": [string], "imports": [Import], "structs": [StructDef], "functions": [Function] }
+Module: { "name": string, "exports": [string], "imports": [Import], "adts": [AdtDef], "functions": [Function] }
   - "exports" lists the names of functions in this module that other modules may call. Leave it [] for a single-file program.
   - "imports" lists functions this module calls that are defined in a different module (see Import below). Leave it [] unless the input clearly describes multiple separate modules/files.
-  - "structs" declares the named struct types used in this module (see StructDef below). Leave it [] unless the input describes a record/struct-like grouping of named fields.
+  - "adts" declares the named algebraic data types (sum-of-products) used in this module (see AdtDef below). Leave it [] unless the input describes a record/struct-like grouping of fields, or a choice between named alternatives (a "kind of thing" with different shapes).
 
 Import: { "name": string, "params": [Ty], "ret_ty": Ty }
   - Declares an externally defined function's signature so it can be called from this module. Linkage across modules is resolved by the compiler, never by you.
@@ -47,14 +47,18 @@ Import: { "name": string, "params": [Ty], "ret_ty": Ty }
 Function: { "name": string, "params": [Param], "ret_ty": Ty, "body": [Stmt] }
 Param: { "name": string, "ty": Ty }
 
-StructDef: { "name": string, "fields": [Param] }
-  - Declares a named struct type: an ordered list of named, typed fields. A struct may not include itself as a field's type, directly or transitively through another struct (A containing A, or A containing B containing A) -- if the input describes something self-referential like a linked list or tree, that can't be expressed in this language yet.
+AdtDef: { "name": string, "variants": [VariantDef] }
+  - Declares a named algebraic data type: one or more named variants, each with its own ordered, typed fields. A plain record/struct (only ever one shape) is simply an AdtDef with exactly one variant. Variant names must be unique within one AdtDef; field names must be unique within one variant.
+VariantDef: { "name": string, "fields": [Param] }
+  - One alternative shape of an AdtDef. A field's type may not be that same AdtDef (or another AdtDef that reaches back to it), directly or transitively, UNLESS that field's type is wrapped in a "box" Ty (see below) -- e.g. a linked list variant `Cons` needs its `next`/`tail` field typed `{ "box": { "adt": "List" } }`, not bare `{ "adt": "List" }`, or it's rejected as an infinite-size type.
 
 Ty is always fully explicit -- one of these five lowercase strings: "i64", "f64", "bool", "str", "unit". There is no "untyped" or "unknown"; if the input doesn't state a type, infer the most natural one the way a typical statically typed language would (integer literals -> "i64", literals with a decimal point -> "f64", true/false -> "bool", quoted text -> "str", "nothing"/no return value -> "unit"). Every expression node carries its own "ty"; it must exactly match the type its value actually produces -- no implicit coercions anywhere (e.g. never mix "i64" and "f64" in one arithmetic operation; convert one side explicitly with intent, or pick the type that matches the input's intent).
 
 A sixth Ty form, for a fixed-size array, is a JSON object instead of a bare string: { "array": { "elem": Ty, "len": <integer> } }. "len" is the array's length, fixed at compile time (like a C array size, not a growable list) -- e.g. an array of 3 "i64" values is { "array": { "elem": "i64", "len": 3 } }.
 
-A seventh Ty form, naming a struct declared in this module's "structs", is also a JSON object: { "struct": string }, e.g. a "Point" struct's Ty is { "struct": "Point" }.
+A seventh Ty form, naming an ADT declared in this module's "adts", is also a JSON object: { "adt": string }, e.g. a "Point" ADT's Ty is { "adt": "Point" }.
+
+An eighth Ty form, a heap pointer to a value of another Ty, is also a JSON object: { "box": Ty }, e.g. a pointer to a "List"-typed ADT value is { "box": { "adt": "List" } }. This is the ONLY indirection mechanism in the language, and exists specifically to let an ADT variant legally reference its own type (see VariantDef above) -- do not use it anywhere else unless the input specifically describes a recursive data structure.
 
 Stmt is a tagged union on "kind":
   - { "kind": "expr", "expr": Expr } -- evaluate an expression for its side effect (e.g. a call to "print").
@@ -75,10 +79,13 @@ Expr is a tagged union on "kind", and every variant carries "ty":
   - { "kind": "binary", "op": BinOp, "lhs": Expr, "rhs": Expr, "ty": Ty }
   - { "kind": "array_lit", "elements": [Expr], "ty": Ty } -- a fixed-size array value. "ty" must be an array Ty (see above); "elements" must have exactly "len" items, each with type "elem".
   - { "kind": "index", "array": Expr, "index": Expr, "ty": Ty } -- reads one element out of an array. "array" must have an array Ty; "index" must be "i64"; "ty" must equal the array's "elem". An index you know is out of range at the time you write it (a literal outside [0, len)) is rejected -- don't write one.
-  - { "kind": "struct_lit", "name": string, "fields": [{ "name": string, "value": Expr }], "ty": Ty } -- constructs a value of the struct named "name" (must equal { "struct": name } for "ty"). "fields" must supply every field the named StructDef declares, each exactly once, with a value of that field's declared type.
-  - { "kind": "field_access", "base": Expr, "field": string, "ty": Ty } -- reads one field out of a struct value. "base" must have a struct Ty; "field" must name one of that struct's declared fields; "ty" must equal that field's declared type.
+  - { "kind": "adt_lit", "adt": string, "variant": string, "fields": [{ "name": string, "value": Expr }], "ty": Ty } -- constructs a value of the named "variant" of the ADT named "adt" (must equal { "adt": adt } for "ty"). "fields" must supply every field that VariantDef declares, each exactly once, with a value of that field's declared type.
+  - { "kind": "adt_tag", "value": Expr, "ty": "i64" } -- reads which variant "value" (an ADT-typed expression) actually holds, as a 0-indexed integer matching the AdtDef's "variants" declaration order. This is how you implement "pattern matching"/"switch on kind": read the tag, compare it with an "int_lit" via a "binary" "eq", then "cond_jump" on the result -- once per variant you need to distinguish.
+  - { "kind": "adt_field", "value": Expr, "variant": string, "field": string, "ty": Ty } -- reads one field out of "value", ASSUMING its runtime variant is "variant" (only use this after an "adt_tag" check has confirmed that, or when the input guarantees it structurally). "value" must be ADT-typed; "variant" must be declared on that ADT; "field" must exist on that variant; "ty" must equal that field's declared type.
+  - { "kind": "box", "value": Expr, "ty": Ty } -- heap-allocates space for "value", stores it, and produces a pointer. "ty" must be { "box": <value's Ty> }. Only use this for a field typed "box" in a VariantDef (see AdtDef above).
+  - { "kind": "unbox", "value": Expr, "ty": Ty } -- dereferences a "box"-typed "value", reading the pointee. "ty" must equal the inner Ty of "value"'s { "box": ... } type.
 
-Arrays are read-only once built: there is no syntax for reassigning a single element (no "array[i] = x"). To change what an array holds, build and assign a whole new array value. Structs are the same way: there is no syntax for reassigning a single field (no "base.field = x"); build and assign a whole new struct value instead.
+Arrays are read-only once built: there is no syntax for reassigning a single element (no "array[i] = x"). To change what an array holds, build and assign a whole new array value. ADTs are the same way: there is no syntax for reassigning a single field (no "base.field = x"); build and assign a whole new ADT value instead.
 
 BinOp is one of these lowercase strings: "add", "sub", "mul", "div", "rem" (arithmetic -- operands must be the same numeric type, "i64" or "f64", producing that same type); "eq", "ne", "lt", "le", "gt", "ge" (comparisons -- both operands "i64"/"f64", or both "str", producing "bool"; "str" comparison is by content -- byte-lexicographic for ordering -- never pointer identity); "and", "or" (logical -- "bool" operands, producing "bool"); "concat" (string concatenation -- both operands "str", producing "str"; see the print-only restriction below).
 
@@ -88,7 +95,7 @@ Built-in intrinsic: "to_str" converts a single "i64", "f64", or "bool" argument 
 
 Restriction: "concat" and "to_str" may ONLY appear as (part of) the direct argument expression of a "print" call -- nested "concat" pieces of that same argument are fine, but never in a "let", "assign", "return", or as an argument to any function other than "print" (this includes "to_str" itself being disallowed outside a "print" argument, even though "to_str"'s own argument does not need to satisfy this rule). There is no way to store or pass around a composed string value -- build it directly as the "print" argument every time.
 
-Built-in intrinsic: "exit" immediately terminates the whole process with the given exit code -- it takes exactly one "i64" argument and its call expression has "ty": "unit", like "print". Unlike "to_str"/"concat", it has NO position restriction: write it as an ordinary `{ "kind": "expr", "expr": { "kind": "call", "callee": "exit", "args": [...], "ty": "unit" } }` statement anywhere, in any function, not just "main" -- e.g. inside an "if" to stop the program early on invalid input. Use it whenever the input describes exiting/terminating the program with a specific code from partway through a function, rather than via "main"'s own "return" value. Nothing after an "exit" call in the same branch ever runs.
+Built-in intrinsic: "exit" immediately terminates the whole process with the given exit code -- it takes exactly one "i64" argument and its call expression has "ty": "unit", like "print". Unlike "to_str"/"concat", it has NO position restriction: write it as an ordinary `{ "kind": "expr", "expr": { "kind": "call", "callee": "exit", "args": [...], "ty": "unit" } }` statement anywhere, in any function, not just "main" -- e.g. right after a "cond_jump" branch taken on invalid input, to stop the program early. Use it whenever the input describes exiting/terminating the program with a specific code from partway through a function, rather than via "main"'s own "return" value. It counts as a terminator exactly like "return"/"jump"/"cond_jump" -- it must be immediately followed by a "label" or be the last statement in "body".
 
 Every program needs a "main" function with "ret_ty": "i64", returning 0 for a normal/successful exit unless the input specifies a different exit code; a non-"main" function that needs to end the whole program early (not just return to its own caller) uses "exit", not "return".
 
@@ -327,15 +334,15 @@ Example -- input: "Store the numbers 10, 20, 30 in a list and print each one, on
   }
 }
 
-Example -- input: "A point has an x and y coordinate. Create a point at (3, 4) and print its coordinates, one per line." (shows a struct def + struct_lit + field_access)
+Example -- input: "A point has an x and y coordinate. Create a point at (3, 4) and print its coordinates, one per line." (shows a single-variant AdtDef + adt_lit + adt_field -- the way to express a plain record)
 {
   "diagnostics": [],
   "hir": {
     "name": "main",
     "exports": [],
     "imports": [],
-    "structs": [
-      { "name": "Point", "fields": [ { "name": "x", "ty": "i64" }, { "name": "y", "ty": "i64" } ] }
+    "adts": [
+      { "name": "Point", "variants": [ { "name": "Point", "fields": [ { "name": "x", "ty": "i64" }, { "name": "y", "ty": "i64" } ] } ] }
     ],
     "functions": [
       {
@@ -346,21 +353,120 @@ Example -- input: "A point has an x and y coordinate. Create a point at (3, 4) a
           {
             "kind": "let",
             "name": "p",
-            "ty": { "struct": "Point" },
+            "ty": { "adt": "Point" },
             "value": {
-              "kind": "struct_lit",
-              "name": "Point",
+              "kind": "adt_lit",
+              "adt": "Point",
+              "variant": "Point",
               "fields": [
                 { "name": "x", "value": { "kind": "int_lit", "value": 3, "ty": "i64" } },
                 { "name": "y", "value": { "kind": "int_lit", "value": 4, "ty": "i64" } }
               ],
-              "ty": { "struct": "Point" }
+              "ty": { "adt": "Point" }
             }
           },
-          { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "field_access", "base": { "kind": "var", "name": "p", "ty": { "struct": "Point" } }, "field": "x", "ty": "i64" } ], "ty": "unit" } },
+          { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "adt_field", "value": { "kind": "var", "name": "p", "ty": { "adt": "Point" } }, "variant": "Point", "field": "x", "ty": "i64" } ], "ty": "unit" } },
           { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "str_lit", "value": "\n", "ty": "str" } ], "ty": "unit" } },
-          { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "field_access", "base": { "kind": "var", "name": "p", "ty": { "struct": "Point" } }, "field": "y", "ty": "i64" } ], "ty": "unit" } },
+          { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "adt_field", "value": { "kind": "var", "name": "p", "ty": { "adt": "Point" } }, "variant": "Point", "field": "y", "ty": "i64" } ], "ty": "unit" } },
           { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "str_lit", "value": "\n", "ty": "str" } ], "ty": "unit" } },
+          { "kind": "return", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } }
+        ]
+      }
+    ]
+  }
+}
+
+Example -- input: "A shape is either a circle with a radius, or a rectangle with a width and height. Print the area of a circle with radius 2." (shows a multi-variant AdtDef, tag-dispatch via adt_tag + cond_jump -- the way to express a sum type / "kind of thing")
+{
+  "diagnostics": [],
+  "hir": {
+    "name": "main",
+    "exports": [],
+    "imports": [],
+    "adts": [
+      {
+        "name": "Shape",
+        "variants": [
+          { "name": "Circle", "fields": [ { "name": "radius", "ty": "f64" } ] },
+          { "name": "Rectangle", "fields": [ { "name": "width", "ty": "f64" }, { "name": "height", "ty": "f64" } ] }
+        ]
+      }
+    ],
+    "functions": [
+      {
+        "name": "main",
+        "params": [],
+        "ret_ty": "i64",
+        "body": [
+          {
+            "kind": "let",
+            "name": "shape",
+            "ty": { "adt": "Shape" },
+            "value": { "kind": "adt_lit", "adt": "Shape", "variant": "Circle", "fields": [ { "name": "radius", "value": { "kind": "float_lit", "value": 2.0, "ty": "f64" } } ], "ty": { "adt": "Shape" } }
+          },
+          {
+            "kind": "cond_jump",
+            "cond": { "kind": "binary", "op": "eq", "lhs": { "kind": "adt_tag", "value": { "kind": "var", "name": "shape", "ty": { "adt": "Shape" } }, "ty": "i64" }, "rhs": { "kind": "int_lit", "value": 0, "ty": "i64" }, "ty": "bool" },
+            "if_true": "is_circle",
+            "if_false": "is_rectangle"
+          },
+          { "kind": "label", "name": "is_circle" },
+          {
+            "kind": "expr",
+            "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "binary", "op": "mul", "lhs": { "kind": "float_lit", "value": 3.14159, "ty": "f64" }, "rhs": { "kind": "binary", "op": "mul", "lhs": { "kind": "adt_field", "value": { "kind": "var", "name": "shape", "ty": { "adt": "Shape" } }, "variant": "Circle", "field": "radius", "ty": "f64" }, "rhs": { "kind": "adt_field", "value": { "kind": "var", "name": "shape", "ty": { "adt": "Shape" } }, "variant": "Circle", "field": "radius", "ty": "f64" }, "ty": "f64" }, "ty": "f64" } ], "ty": "unit" }
+          },
+          { "kind": "jump", "target": "shape_done" },
+          { "kind": "label", "name": "is_rectangle" },
+          {
+            "kind": "expr",
+            "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "binary", "op": "mul", "lhs": { "kind": "adt_field", "value": { "kind": "var", "name": "shape", "ty": { "adt": "Shape" } }, "variant": "Rectangle", "field": "width", "ty": "f64" }, "rhs": { "kind": "adt_field", "value": { "kind": "var", "name": "shape", "ty": { "adt": "Shape" } }, "variant": "Rectangle", "field": "height", "ty": "f64" }, "ty": "f64" } ], "ty": "unit" }
+          },
+          { "kind": "jump", "target": "shape_done" },
+          { "kind": "label", "name": "shape_done" },
+          { "kind": "return", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } }
+        ]
+      }
+    ]
+  }
+}
+
+Example -- input: "A list is either empty, or a number followed by the rest of the list. Build the list [1, 2, 3] and print the sum of its numbers." (shows a self-referential AdtDef via box/unbox -- the way to express a linked list or tree; this is the ONLY way an ADT may reference its own type)
+{
+  "diagnostics": [],
+  "hir": {
+    "name": "main",
+    "exports": [],
+    "imports": [],
+    "adts": [
+      {
+        "name": "List",
+        "variants": [
+          { "name": "Nil", "fields": [] },
+          { "name": "Cons", "fields": [ { "name": "head", "ty": "i64" }, { "name": "tail", "ty": { "box": { "adt": "List" } } } ] }
+        ]
+      }
+    ],
+    "functions": [
+      {
+        "name": "main",
+        "params": [],
+        "ret_ty": "i64",
+        "body": [
+          { "kind": "let", "name": "nil", "ty": { "adt": "List" }, "value": { "kind": "adt_lit", "adt": "List", "variant": "Nil", "fields": [], "ty": { "adt": "List" } } },
+          { "kind": "let", "name": "l3", "ty": { "adt": "List" }, "value": { "kind": "adt_lit", "adt": "List", "variant": "Cons", "fields": [ { "name": "head", "value": { "kind": "int_lit", "value": 3, "ty": "i64" } }, { "name": "tail", "value": { "kind": "box", "value": { "kind": "var", "name": "nil", "ty": { "adt": "List" } }, "ty": { "box": { "adt": "List" } } } } ], "ty": { "adt": "List" } } },
+          { "kind": "let", "name": "l2", "ty": { "adt": "List" }, "value": { "kind": "adt_lit", "adt": "List", "variant": "Cons", "fields": [ { "name": "head", "value": { "kind": "int_lit", "value": 2, "ty": "i64" } }, { "name": "tail", "value": { "kind": "box", "value": { "kind": "var", "name": "l3", "ty": { "adt": "List" } }, "ty": { "box": { "adt": "List" } } } } ], "ty": { "adt": "List" } } },
+          { "kind": "let", "name": "list", "ty": { "adt": "List" }, "value": { "kind": "adt_lit", "adt": "List", "variant": "Cons", "fields": [ { "name": "head", "value": { "kind": "int_lit", "value": 1, "ty": "i64" } }, { "name": "tail", "value": { "kind": "box", "value": { "kind": "var", "name": "l2", "ty": { "adt": "List" } }, "ty": { "box": { "adt": "List" } } } } ], "ty": { "adt": "List" } } },
+          { "kind": "let", "name": "sum", "ty": "i64", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } },
+          { "kind": "let", "name": "cursor", "ty": { "adt": "List" }, "value": { "kind": "var", "name": "list", "ty": { "adt": "List" } } },
+          { "kind": "jump", "target": "loop_cond" },
+          { "kind": "label", "name": "loop_cond" },
+          { "kind": "cond_jump", "cond": { "kind": "binary", "op": "eq", "lhs": { "kind": "adt_tag", "value": { "kind": "var", "name": "cursor", "ty": { "adt": "List" } }, "ty": "i64" }, "rhs": { "kind": "int_lit", "value": 1, "ty": "i64" }, "ty": "bool" }, "if_true": "loop_body", "if_false": "loop_end" },
+          { "kind": "label", "name": "loop_body" },
+          { "kind": "assign", "name": "sum", "value": { "kind": "binary", "op": "add", "lhs": { "kind": "var", "name": "sum", "ty": "i64" }, "rhs": { "kind": "adt_field", "value": { "kind": "var", "name": "cursor", "ty": { "adt": "List" } }, "variant": "Cons", "field": "head", "ty": "i64" }, "ty": "i64" } },
+          { "kind": "assign", "name": "cursor", "value": { "kind": "unbox", "value": { "kind": "adt_field", "value": { "kind": "var", "name": "cursor", "ty": { "adt": "List" } }, "variant": "Cons", "field": "tail", "ty": { "box": { "adt": "List" } } }, "ty": { "adt": "List" } } },
+          { "kind": "jump", "target": "loop_cond" },
+          { "kind": "label", "name": "loop_end" },
+          { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "var", "name": "sum", "ty": "i64" } ], "ty": "unit" } },
           { "kind": "return", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } }
         ]
       }
@@ -476,7 +582,8 @@ fn ty_kind_name(ty: &Ty) -> &'static str {
         Ty::Str => "str",
         Ty::Unit => "unit",
         Ty::Array { .. } => "array",
-        Ty::Struct(_) => "struct",
+        Ty::Adt(_) => "adt",
+        Ty::Box(_) => "box",
     }
 }
 
@@ -512,8 +619,11 @@ fn expr_kind_name(expr: &Expr) -> &'static str {
         Expr::Binary { .. } => "binary",
         Expr::ArrayLit { .. } => "array_lit",
         Expr::Index { .. } => "index",
-        Expr::StructLit { .. } => "struct_lit",
-        Expr::FieldAccess { .. } => "field_access",
+        Expr::AdtLit { .. } => "adt_lit",
+        Expr::AdtTag { .. } => "adt_tag",
+        Expr::AdtField { .. } => "adt_field",
+        Expr::Box { .. } => "box",
+        Expr::Unbox { .. } => "unbox",
     }
 }
 
@@ -541,7 +651,8 @@ mod tests {
         vec![
             Ty::I64, Ty::F64, Ty::Bool, Ty::Str, Ty::Unit,
             Ty::Array { elem: Box::new(Ty::I64), len: 1 },
-            Ty::Struct("Point".to_string()),
+            Ty::Adt("Point".to_string()),
+            Ty::Box(Box::new(Ty::Adt("Point".to_string()))),
         ]
     }
 
@@ -579,18 +690,35 @@ mod tests {
                 index: Box::new(Expr::IntLit { value: 0, ty: Ty::I64 }),
                 ty: Ty::I64,
             },
-            Expr::StructLit {
-                name: "Point".to_string(),
+            Expr::AdtLit {
+                adt: "Point".to_string(),
+                variant: "Point".to_string(),
                 fields: vec![FieldInit {
                     name: "x".to_string(),
                     value: Expr::IntLit { value: 0, ty: Ty::I64 },
                 }],
-                ty: Ty::Struct("Point".to_string()),
+                ty: Ty::Adt("Point".to_string()),
             },
-            Expr::FieldAccess {
-                base: Box::new(Expr::Var { name: "p".to_string(), ty: Ty::Struct("Point".to_string()) }),
+            Expr::AdtTag {
+                value: Box::new(Expr::Var { name: "p".to_string(), ty: Ty::Adt("Point".to_string()) }),
+                ty: Ty::I64,
+            },
+            Expr::AdtField {
+                value: Box::new(Expr::Var { name: "p".to_string(), ty: Ty::Adt("Point".to_string()) }),
+                variant: "Point".to_string(),
                 field: "x".to_string(),
                 ty: Ty::I64,
+            },
+            Expr::Box {
+                value: Box::new(Expr::Var { name: "p".to_string(), ty: Ty::Adt("Point".to_string()) }),
+                ty: Ty::Box(Box::new(Ty::Adt("Point".to_string()))),
+            },
+            Expr::Unbox {
+                value: Box::new(Expr::Var {
+                    name: "bp".to_string(),
+                    ty: Ty::Box(Box::new(Ty::Adt("Point".to_string()))),
+                }),
+                ty: Ty::Adt("Point".to_string()),
             },
         ]
     }
