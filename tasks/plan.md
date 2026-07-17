@@ -892,6 +892,47 @@ silently ignores it rather than erroring.
 
 ---
 
+## Task 24: CLI arguments to `main`
+
+**Description:** Per SPEC §"Post-MVP Language Features" §5 — surfaced
+2026-07-16 by `examples/calculator.md` (`main(operation: string, operand1:
+integer, operand2: integer)`), which fails today at lowering with `` `main`
+may not take parameters ``. **Blocked on SPEC Open Question 5** (what the
+compiled binary does on a wrong `argc` or a failed `integer`/`float`
+`argv` parse: stderr + `exit(1)`, matching `calculator.md`'s own
+divide-by-zero pattern, vs. `abort()`, matching the existing array
+out-of-bounds trap) being resolved first. Once resolved: `src/lower.rs`
+stops rejecting a non-empty `main.params`, and instead generates a real
+`int main(int argc, char** argv)` that positionally parses `argv[1..]`
+into `main`'s declared params (`string` as-is; `integer`/`float` via
+`strtoll`/`strtod`) before running the HIR body — `naturalc`'s own CLI
+surface (`src/cli.rs`) is untouched and unrelated.
+
+**Acceptance criteria:**
+- [ ] `main` with one or more `i64`/`f64`/`bool`/`str` params lowers
+      successfully instead of erroring
+- [ ] Linked binary's real `main(argc, argv)` populates the HIR `main`'s
+      params from `argv[1..]` in declaration order
+- [ ] Wrong `argc` / failed numeric parse handled per Open Question 5's
+      resolution (not implemented until that's decided)
+- [ ] `SYSTEM_PROMPT` documents that `main` may declare CLI-sourced params,
+      with a few-shot example
+- [ ] `examples/calculator.md` compiles and runs correctly end-to-end
+
+**Verification:**
+- [ ] `cargo test` offline-green; clippy clean; live run of
+      `examples/calculator.md` against a real provider (user-run, same
+      protocol as Checkpoint C)
+
+**Dependencies:** SPEC Open Question 5 resolved. (String-comparison
+prerequisite — `str` as a general, comparable value outside `print` — is
+already shipped, ahead of this task, specifically to unblock
+`calculator.md`'s string-routing logic.)
+**Files likely touched:** `src/lower.rs`, `src/frontend/prompt.rs`
+**Estimated scope:** M
+
+---
+
 ## Risks and Mitigations
 
 **Biggest open risk: prompt engineering and LLM usage optimization.** Every

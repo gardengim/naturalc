@@ -171,7 +171,7 @@ editing one file in a multi-module project).
 
 ## Post-MVP Language Features
 
-Four post-MVP features, confirmed 2026-07-16, speced together in **build
+Five post-MVP features, confirmed 2026-07-16, speced together in **build
 order** because each is a real prerequisite or interacts with the ones after
 it:
 
@@ -189,8 +189,16 @@ it:
    non-array types (scalar or other struct); once Arrays exists, `Ty::Array`
    becomes a valid field type with no further changes needed in this
    section. Otherwise independent of the first three.
+5. **CLI arguments to `main`** — surfaced 2026-07-16 by `examples/calculator.md`,
+   which declares `main` with params and expects them sourced from the
+   process's command-line arguments; `main` currently must take zero params
+   (`lower.rs` rejects any other shape at lowering time, unconditionally,
+   regardless of param types). Depends on String operations only insofar as
+   a `str`-typed CLI argument needs `str` to already be a usable value
+   outside `print` (done — `Eq`/`Ne`/`Lt`/`Le`/`Gt`/`Ge` on `str` landed
+   2026-07-16). Otherwise independent of the first four.
 
-None of the four touch `src/frontend/cache.rs` (caching is keyed on raw
+None of the five touch `src/frontend/cache.rs` (caching is keyed on raw
 source + prompt text, not on which HIR node kinds exist) or the CLI surface
 — each is purely a `hir.rs` / `lower.rs` / `frontend/prompt.rs` change,
 unlike HIR Caching above, which needed new files.
@@ -265,7 +273,12 @@ appends a newline" section) and blocked output like `"Sum: 15"`.
   calls in order) with **zero heap allocation and no runtime string
   value** — consistent with the rest of the backend's libc-only, no-malloc
   design. Genuine runtime string values (storable, passable, growable) are
-  a separate, larger feature, not this one.
+  a separate, larger feature, not this one — this restriction is scoped to
+  `Concat`/`to_str` *results* specifically, not `str` in general: a plain
+  `str` literal or `str`-typed variable/param (not built from `Concat`/
+  `to_str`) is a separate, unrestricted value; see "CLI arguments to
+  `main`" §5 below, where making those lower correctly outside `print` (a
+  pre-existing gap, not a deliberate restriction) was a prerequisite.
 - **Validation:** a `Concat`/`to_str` node appearing anywhere other than
   inside a `print` call's argument expression is a semantic error at HIR
   validation time, naming the restriction — never a lowering-time panic.
@@ -418,6 +431,78 @@ generics and closures remain out of scope).
 **Dependencies:** none required; optionally benefits from Arrays existing
 first (array-typed fields). **Files likely touched:** `src/hir.rs`,
 `src/lower.rs`, `src/frontend/prompt.rs`.
+
+### 5. CLI arguments to `main`
+
+**Objective:** let a program's `main` declare params (as
+`examples/calculator.md` already does: `operation: string, operand1:
+integer, operand2: integer`) that are populated from the *compiled binary's*
+own `argv` when it's run — not `naturalc`'s own CLI args, which are a
+separate, already-shipped surface (`src/cli.rs`). Today `lower.rs`
+unconditionally rejects any `main` with parameters at lowering time,
+regardless of param types, so any program written this way fails to
+compile with `` `main` may not take parameters ``, surfaced 2026-07-16.
+
+- **No new HIR schema.** `main`'s `params: Vec<Param>` already exists and
+  validates today (`hir::validate` never singles out `main`); this is
+  purely a `src/lower.rs` change to the `@main` LLVM function it
+  generates — the HIR/JSON shape for a program's `main` does not change
+  at all.
+- **Positional mapping.** The compiled binary's real `int main(int argc,
+  char **argv)` reads `argv[1..]` positionally into `main`'s declared
+  params, in declaration order — `argv[1]` → the first param, etc.
+  `string` params take the `argv` entry as-is (already a null-terminated
+  `ptr`, no conversion). `integer`/`float` params are parsed from the
+  `argv` string (e.g. via `strtoll`/`strtod`).
+- **Blocked on Open Question 5:** what happens on a wrong `argc` or a
+  failed `integer`/`float` parse is *not yet decided* — see Open Questions
+  below. No implementation should proceed until that's resolved, since it
+  determines real generated-binary behavior (stderr message + exit code vs.
+  `abort()`), not just an internal implementation detail.
+- **Depends on `str` being a general value, not print-only** (done,
+  2026-07-16): a `string`-typed CLI argument has to be storable in a local
+  and comparable (`operation == "add"`-style routing, per
+  `examples/calculator.md`) — this requires `str` values (plain literals
+  and variables) to lower correctly as ordinary operands outside a `print`
+  call's argument position, and `Eq`/`Ne`/`Lt`/`Le`/`Gt`/`Ge` to accept
+  `str` operands (content/lexicographic comparison via `strcmp`, matching
+  Rust's `str` semantics — not pointer identity). Both landed already,
+  ahead of this feature, to unblock `calculator.md`'s string-routing logic
+  specifically; `Concat`/`to_str` remain print-argument-only as originally
+  speced in "String operations" above — only plain `str` values (not
+  `Concat`/`to_str` results) are affected.
+
+**Acceptance criteria:**
+- [ ] `main` with one or more declared params of any existing scalar type
+      (`i64`/`f64`/`bool`/`str`) lowers successfully instead of erroring
+- [ ] The linked binary's real `main(argc, argv)` populates the HIR
+      `main`'s params from `argv[1..]` in declaration order before running
+      its body
+- [ ] `string` params receive the raw `argv` entry; `integer`/`float`
+      params are parsed from it
+- [ ] Wrong `argc` or a failed numeric parse is handled per whatever Open
+      Question 5 decides (not yet implemented pending that decision)
+- [ ] `SYSTEM_PROMPT` updated so the model knows `main` may declare params
+      sourced from the command line, with a few-shot example
+- [ ] `examples/calculator.md` compiles and runs correctly end-to-end
+
+**Boundaries specific to this feature:**
+- **Always:** keep `naturalc`'s own CLI surface (`src/cli.rs` — the
+  compiler's `--provider`/`--model`/etc.) completely separate from the
+  *compiled program's* `argv`; these are two unrelated argument lists.
+- **Ask first:** the runtime error-handling shape (Open Question 5) before
+  writing any lowering code for the failure paths.
+- **Never:** silently truncate/ignore extra `argv` entries or silently
+  default a missing one — every mismatch must be an observable, decided
+  behavior once Open Question 5 resolves, not an implicit choice made
+  while coding.
+
+**Dependencies:** none blocking (string-comparison prerequisite already
+shipped); blocked on Open Question 5 for the error-handling shape. **Files
+likely touched:** `src/lower.rs` only (the linked binary's `@main` is
+generated entirely there; `naturalc`'s own `src/main.rs` is a separate,
+unaffected program — the compiler driver, not the compiled output),
+`src/frontend/prompt.rs`.
 
 ## Model Selection & Reasoning Effort (Post-MVP)
 
@@ -635,3 +720,12 @@ all remain post-MVP — none are part of the MVP Success Criteria below.
    decision) — confirm against each provider's current API docs at
    implementation time, not by assumption; see "Model Selection & Reasoning
    Effort" above.
+5. **CLI arguments to `main` — runtime error-handling shape:** what the
+   compiled binary does when the *process's actual* `argv` doesn't match
+   `main`'s declared params — wrong count, or a non-numeric string where an
+   `integer`/`float` param is declared. Candidates: print an error to stderr
+   and `exit(1)` (matches the existing user-code pattern for "divide by
+   zero" in `examples/calculator.md`) vs. `abort()` (matches the existing
+   array-out-of-bounds runtime trap). Confirmed 2026-07-16: **not decided
+   yet** — resolve before implementing; see "Post-MVP Language Features" §5
+   below, which is blocked on this.
