@@ -14,7 +14,7 @@ use serde::Deserialize;
 use crate::diag::Diagnostic;
 use crate::hir::{self, Module};
 #[cfg(test)]
-use crate::hir::{BinOp, Expr, FieldInit, Stmt, Ty};
+use crate::hir::{BinOp, Expr, FieldInit, Stmt, Ty, UnaryOp};
 
 use super::FrontendError;
 
@@ -82,6 +82,7 @@ Expr is a tagged union on "kind", and every variant carries "ty":
   - { "kind": "var", "name": <string>, "ty": Ty } -- a reference to a local, parameter, or (see below) nothing else.
   - { "kind": "call", "callee": <string>, "args": [Expr], "ty": Ty } -- calls a function defined in this module, imported via "imports", or a built-in intrinsic ("print", "to_str", or "exit", below).
   - { "kind": "binary", "op": BinOp, "lhs": Expr, "rhs": Expr, "ty": Ty }
+  - { "kind": "unary", "op": "neg" | "not", "value": Expr, "ty": Ty } -- a unary operator. "neg" (arithmetic negation) requires "value" to be "i64" or "f64" and produces that same type -- e.g. write "-5" as { "kind": "unary", "op": "neg", "value": { "kind": "int_lit", "value": 5, "ty": "i64" }, "ty": "i64" }. "not" (boolean negation/"opposite of") requires "value" to be "bool" and produces "bool". Unlike "concat"/"to_str" below, "unary" has no placement restriction -- use it anywhere an ordinary expression fits (a "let" value, a function argument, nested inside another expression, a "cond_jump" condition).
   - { "kind": "array_lit", "elements": [Expr], "ty": Ty } -- a fixed-size array value. "ty" must be an array Ty (see above); "elements" must have exactly "len" items, each with type "elem".
   - { "kind": "index", "array": Expr, "index": Expr, "ty": Ty } -- reads one element out of an array. "array" must have an array Ty; "index" must be "i64"; "ty" must equal the array's "elem". An index you know is out of range at the time you write it (a literal outside [0, len)) is rejected -- don't write one.
   - { "kind": "adt_lit", "adt": string, "variant": string, "fields": [{ "name": string, "value": Expr }], "ty": Ty } -- constructs a value of the named "variant" of the ADT named "adt" (must equal { "adt": adt } for "ty"). "fields" must supply every field that VariantDef declares, each exactly once, with a value of that field's declared type.
@@ -142,6 +143,29 @@ Example -- input: "Add two numbers and print the result." (ambiguous: no numbers
         "body": [
           { "kind": "let", "name": "sum", "ty": "i64", "value": { "kind": "binary", "op": "add", "lhs": { "kind": "int_lit", "value": 2, "ty": "i64" }, "rhs": { "kind": "int_lit", "value": 3, "ty": "i64" }, "ty": "i64" } },
           { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "var", "name": "sum", "ty": "i64" } ], "ty": "unit" } },
+          { "kind": "return", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } }
+        ]
+      }
+    ]
+  }
+}
+
+Example -- input: "Print the negative of 5, and print the opposite of true." (shows "unary" "neg" and "not")
+{
+  "diagnostics": [],
+  "hir": {
+    "name": "main",
+    "exports": [],
+    "imports": [],
+    "functions": [
+      {
+        "name": "main",
+        "params": [],
+        "ret_ty": "i64",
+        "body": [
+          { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "unary", "op": "neg", "value": { "kind": "int_lit", "value": 5, "ty": "i64" }, "ty": "i64" } ], "ty": "unit" } },
+          { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "str_lit", "value": "\n", "ty": "str" } ], "ty": "unit" } },
+          { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "call", "callee": "to_str", "args": [ { "kind": "unary", "op": "not", "value": { "kind": "bool_lit", "value": true, "ty": "bool" }, "ty": "bool" } ], "ty": "str" } ], "ty": "unit" } },
           { "kind": "return", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } }
         ]
       }
@@ -631,6 +655,14 @@ fn bin_op_kind_name(op: BinOp) -> &'static str {
 }
 
 #[cfg(test)]
+fn unary_op_kind_name(op: UnaryOp) -> &'static str {
+    match op {
+        UnaryOp::Neg => "neg",
+        UnaryOp::Not => "not",
+    }
+}
+
+#[cfg(test)]
 fn expr_kind_name(expr: &Expr) -> &'static str {
     match expr {
         Expr::IntLit { .. } => "int_lit",
@@ -647,9 +679,6 @@ fn expr_kind_name(expr: &Expr) -> &'static str {
         Expr::AdtField { .. } => "adt_field",
         Expr::Box { .. } => "box",
         Expr::Unbox { .. } => "unbox",
-        // Task 39 (HIR/lowering only): this arm is required for
-        // exhaustiveness, but `every_expr()`/SYSTEM_PROMPT's prose are
-        // deliberately not updated yet -- see Task 40.
         Expr::Unary { .. } => "unary",
     }
 }
@@ -691,6 +720,10 @@ mod tests {
         ]
     }
 
+    fn every_unary_op() -> Vec<UnaryOp> {
+        vec![UnaryOp::Neg, UnaryOp::Not]
+    }
+
     fn every_expr() -> Vec<Expr> {
         vec![
             Expr::IntLit { value: 0, ty: Ty::I64 },
@@ -703,6 +736,11 @@ mod tests {
                 op: BinOp::Add,
                 lhs: Box::new(Expr::IntLit { value: 0, ty: Ty::I64 }),
                 rhs: Box::new(Expr::IntLit { value: 0, ty: Ty::I64 }),
+                ty: Ty::I64,
+            },
+            Expr::Unary {
+                op: UnaryOp::Neg,
+                value: Box::new(Expr::IntLit { value: 0, ty: Ty::I64 }),
                 ty: Ty::I64,
             },
             Expr::ArrayLit {
@@ -780,6 +818,13 @@ mod tests {
             assert!(
                 SYSTEM_PROMPT.contains(&format!("\"{name}\"")),
                 "SYSTEM_PROMPT is missing BinOp variant `{name}`"
+            );
+        }
+        for op in every_unary_op() {
+            let name = unary_op_kind_name(op);
+            assert!(
+                SYSTEM_PROMPT.contains(&format!("\"{name}\"")),
+                "SYSTEM_PROMPT is missing UnaryOp variant `{name}`"
             );
         }
         for expr in every_expr() {

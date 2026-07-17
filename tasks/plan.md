@@ -206,8 +206,8 @@ wire-format open question resolved first — see SPEC Open Question 4).
 
 - [x] Task 39: `Expr::Unary` -- HIR schema, validation, lowering, fixture + e2e
 - [x] Checkpoint P: backend complete
-- [ ] Task 40: `SYSTEM_PROMPT` update for `Expr::Unary`
-- [ ] Checkpoint Q: feature complete
+- [x] Task 40: `SYSTEM_PROMPT` update for `Expr::Unary`
+- [~] Checkpoint Q: feature complete (offline criteria met; live check pending)
 
 ## Task Details
 
@@ -2015,19 +2015,22 @@ compile/pass if `UnaryOp` ever gains a variant without a matching prompt
 update.
 
 **Acceptance criteria:**
-- [ ] `SYSTEM_PROMPT` documents `Expr::Unary`'s JSON shape and both
+- [x] `SYSTEM_PROMPT` documents `Expr::Unary`'s JSON shape and both
       `UnaryOp` values with their type rules
-- [ ] A few-shot example uses at least one `Unary` expression
-- [ ] `expr_kind_name`/`unary_op_kind_name` exist and are exhaustive
+- [x] A few-shot example uses at least one `Unary` expression (new example
+      uses both `neg` and `not`, the latter combined with `to_str` to
+      print a bool)
+- [x] `expr_kind_name`/`unary_op_kind_name` exist and are exhaustive
       (no-wildcard match, matching the existing `bin_op_kind_name` pattern)
-- [ ] The existing "`SYSTEM_PROMPT` mentions every HIR node kind" test
+- [x] The existing "`SYSTEM_PROMPT` mentions every HIR node kind" test
       (and its `BinOp`-equivalent for `UnaryOp`) passes, and would fail if
       `Unary`/`UnaryOp` weren't mentioned -- verified by the test itself
       exercising the new kind names
-- [ ] `cargo test` offline-green; clippy clean
+- [x] `cargo test` offline-green; clippy clean
 
 **Verification:**
-- [ ] `cargo test` offline-green; clippy clean; no live API key needed
+- [x] `cargo test` offline-green (167 lib + 2 + 7 + 28 + 62); clippy clean;
+      no live API key needed
 
 **Dependencies:** Task 39 (needs `Expr::Unary`/`UnaryOp` to exist).
 **Files likely touched:** `src/frontend/prompt.rs`

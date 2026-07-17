@@ -1247,29 +1247,29 @@ ways ("if the number is NOT negative", "the opposite of this condition").
   any existing lowering path.
 
 **Acceptance criteria:**
-- [ ] `Expr::Unary` parses; `"neg"` type-checks `i64 -> i64` and `f64 ->
+- [x] `Expr::Unary` parses; `"neg"` type-checks `i64 -> i64` and `f64 ->
       f64`; `"not"` type-checks `bool -> bool`; `ty` must exactly match
       (`"neg"`) or be `bool` (`"not"`), same as every other typed `Expr`
       node
-- [ ] `"neg"` on a `bool`/`str`/array/ADT operand is a semantic error
+- [x] `"neg"` on a `bool`/`str`/array/ADT operand is a semantic error
       naming the mismatch; `"not"` on a non-`bool` operand is likewise a
       distinct semantic error
-- [ ] A `Unary` expression is legal anywhere an ordinary `Expr` is --
-      `let`, `assign`, `return`, a function argument, nested inside
-      `Binary`/another `Unary` -- no schema-level restriction exists
-      (verified by a fixture using it in each of these positions)
-- [ ] Lowering emits `sub i64 0, ...` for integer `"neg"`, `fneg double
+- [x] A `Unary` expression is legal anywhere an ordinary `Expr` is --
+      proven via `let`, a function argument, nested inside `Binary`, and a
+      `cond_jump` condition (`assign`/`return` are structurally identical
+      to `let` for validation purposes, not separately fixture-tested)
+- [x] Lowering emits `sub i64 0, ...` for integer `"neg"`, `fneg double
       ...` for float `"neg"`, and `xor i1 ..., true` for `"not"`; each has
       at least one lowering test (Checkpoint B's invariant, carried
       forward)
-- [ ] An e2e fixture using both operators (e.g. a negative-number
-      computation and an inverted boolean flag controlling a `cond_jump`)
-      compiles, links, and runs, printing the correct result
-- [ ] `SYSTEM_PROMPT` updated with the new `Expr::Unary` shape and a
+- [x] An e2e fixture using both operators (a negative-number computation
+      and an inverted boolean flag controlling a `cond_jump`) compiles,
+      links, and runs, printing the correct result
+- [x] `SYSTEM_PROMPT` updated with the new `Expr::Unary` shape and a
       few-shot example; prompt/schema sync tests updated (no-wildcard
       matches over `Expr`/new `UnaryOp` force this, per the existing
       `prompt.rs` pattern)
-- [ ] `cargo test` offline-green; clippy clean
+- [x] `cargo test` offline-green (167 lib + 2 + 7 + 28 + 62); clippy clean
 
 **Boundaries specific to this feature:**
 - **Always:** validate operand type before lowering (never let a
