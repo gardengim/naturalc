@@ -52,7 +52,7 @@ Details, acceptance criteria, and verification per task: `tasks/plan.md`.
 ## Phase 7: Model selection & reasoning effort (post-MVP; SPEC "Model Selection & Reasoning Effort" section)
 - [x] Task 21: `--model` override + Claude parity (`CLAUDE_MODEL`, `DEFAULT_MODEL` rename) (S)
 - [x] Task 22: `--list-models` (static, live-shaped signature) (S)
-- [ ] Task 22.5: Resolve `--effort` per-provider wire mapping (research
+- [x] Task 22.5: Resolve `--effort` per-provider wire mapping (research
       only, resolves SPEC Open Question 4) (XS)
 - [ ] Task 23: `--effort` reasoning-effort flag, threaded per-provider (M) — depends on Task 22.5
 - [ ] **Checkpoint I:** SPEC "Model Selection & Reasoning Effort" criteria met; `cargo test` offline-green; live check that `--model` actually changes the model a live call hits (user-run)

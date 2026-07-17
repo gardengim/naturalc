@@ -638,17 +638,25 @@ all three providers' requests.
 ### 3. `--effort` (reasoning/thinking effort level)
 
 - **CLI:** new `--effort <LEVEL>` flag, `value_enum` with levels `low`,
-  `medium`, `high` (default: whatever preserves today's observed behavior —
-  see open question below on Claude's default).
-- **Per-provider mapping is an open question, not decided here** (see
-  "Open Questions" below) — the exact wire parameter names/values for
-  Claude's `thinking` field, OpenAI's `reasoning_effort`, and Gemini's
-  thinking-budget config must be confirmed against each provider's current
-  API docs at implementation time (use `source-driven-development`/the
-  `claude-api` reference, not assumption) before wiring the request
-  structs. This section only commits to: one CLI flag, one enum, threaded
-  into all three request builders, each provider mapping it to its own
-  parameter independently.
+  `medium`, `high`. No CLI-level default value — when the flag is omitted,
+  no effort-related field is added to any provider's request at all,
+  preserving today's observed behavior exactly (see Open Question 4's
+  resolution below for why this differs from each provider's own
+  server-side default).
+- **Per-provider wire mapping resolved 2026-07-17 (Open Question 4,
+  Task 22.5):** Claude gets a new top-level `output_config: {"effort":
+  "<level>"}` field (independent of the existing `thinking` config);
+  OpenAI gets a `reasoning: {"effort": "<level>"}` object (re-verify this
+  exact shape against the live `/v1/chat/completions` parameter docs at
+  Task 23 time — the research pass confirmed the general shape but not
+  that specific endpoint's parameter table); Gemini gets
+  `generationConfig.thinkingConfig.thinkingBudget` (numeric — `1024` /
+  `8192` / `24576` for low/medium/high, since the default model
+  `gemini-2.5-pro` is 2.5-generation) rather than the newer
+  `thinkingLevel` string field, which only 3-generation Gemini models
+  accept. See SPEC.md's Open Questions §4 for the full detail and the
+  known limitation (a `--model`-overridden Gemini 3 model silently gets no
+  effort control from this flag, per the "unsupported case" rule below).
 - **Unsupported case:** if a provider has no effort-equivalent knob at
   request time, `--effort` is accepted but silently has no effect for that
   provider — never a hard error, since the flag is providers-generic and
@@ -1106,14 +1114,51 @@ all remain post-MVP — none are part of the MVP Success Criteria below.
 3. **HIR-in-context strategy:** how much of the HIR schema/spec goes into the
    LLM prompt (full schema each call vs. condensed grammar) — tune for token
    cost once the schema exists.
-4. **`--effort` per-provider wire mapping:** the exact parameter names/values
-   for Claude's `thinking` field (today hardcoded to `kind: "adaptive"`),
-   OpenAI's `reasoning_effort`, and Gemini's thinking-budget config, plus
-   what `--effort`'s default value should be (must not silently change
-   Claude's current observed behavior unless that's an explicit, confirmed
-   decision) — confirm against each provider's current API docs at
-   implementation time, not by assumption; see "Model Selection & Reasoning
-   Effort" above.
+4. ~~**`--effort` per-provider wire mapping**~~ — **resolved 2026-07-17**
+   (Task 22.5), via each provider's current official API reference (not
+   assumption):
+   - **Claude:** *not* a field on `thinking` — a separate, independent
+     top-level request field `"output_config": {"effort": "<level>"}`
+     ([docs](https://platform.claude.com/docs/en/build-with-claude/effort)).
+     Valid values: `"low"`, `"medium"`, `"high"` (API default; equivalent to
+     omitting the field entirely), `"xhigh"`, `"max"`. Available on all of
+     naturalc's supported Claude models with no beta header. The existing
+     hardcoded `thinking: {"type": "adaptive"}` (`src/frontend/claude.rs`)
+     is untouched — `output_config.effort` is added alongside it, not
+     nested inside it.
+   - **OpenAI:** a `"reasoning": {"effort": "<level>"}` object (not a flat
+     `reasoning_effort` field) per OpenAI's reasoning guide, with values
+     among `"none"`, `"minimal"`, `"low"`, `"medium"`, `"high"`, `"xhigh"`
+     depending on the model. The docs fetched at research time described
+     this shape generally but didn't confirm it field-for-field against
+     the specific `/v1/chat/completions` request-parameter reference (only
+     the general reasoning guide, not the Chat Completions parameter
+     table, was available) — **Task 23 must re-verify this exact shape
+     against the live `/v1/chat/completions` parameter docs before wiring
+     the request struct**, since a legacy flat `reasoning_effort` field is
+     also plausible for that specific endpoint.
+   - **Gemini:** `generationConfig.thinkingConfig`, and the field name
+     depends on model generation — `thinkingBudget: <integer tokens>`
+     (`-1` = dynamic) for Gemini 2.5-generation models,
+     `thinkingLevel: "minimal"|"low"|"medium"|"high"` for Gemini
+     3-generation models. naturalc's `DEFAULT_MODEL`
+     (`src/frontend/gemini.rs`) is `gemini-2.5-pro` (2.5-generation), so
+     Task 23 targets `thinkingBudget` for the default-model case: map
+     `--effort low|medium|high` to `thinkingBudget` `1024`/`8192`/`24576`
+     respectively (arbitrary but ordered token budgets — effort is a
+     behavioral signal, not a precise contract). **Known limitation,
+     accepted:** if `--model`/`GEMINI_MODEL` is overridden to a
+     Gemini-3-generation model, `thinkingBudget` is not the right field for
+     that model and `--effort` will silently have no effect there (falls
+     under the existing "unsupported case: accepted, no error" boundary in
+     "Model Selection & Reasoning Effort" §3) — revisit only if that
+     override case proves to matter in practice.
+   - **Default:** `--effort`'s CLI default leaves the field unset for all
+     three providers unless the user passes `--effort` explicitly — this
+     preserves Claude's current observed behavior exactly (omitting
+     `output_config.effort` equals `"high"`, the same default Claude already
+     applies) and avoids silently opting OpenAI/Gemini requests into an
+     explicit effort level they weren't sending before.
 5. ~~**CLI arguments to `main` — runtime error-handling shape**~~ —
    **resolved 2026-07-16:** stderr message (via `dprintf(2, ...)`) +
    `exit(1)`, not `abort()` — see "Post-MVP Language Features" §5 and §6

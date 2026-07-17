@@ -140,7 +140,7 @@ wire-format open question resolved first — see SPEC Open Question 4).
 
 - [x] Task 21: `--model` override + Claude parity (`CLAUDE_MODEL`, `DEFAULT_MODEL` rename)
 - [x] Task 22: `--list-models` (static, live-shaped signature)
-- [ ] Task 22.5: Resolve `--effort` per-provider wire mapping (research only)
+- [x] Task 22.5: Resolve `--effort` per-provider wire mapping (research only)
 - [ ] Task 23: `--effort` reasoning-effort flag, threaded per-provider
 
 ### Checkpoint I: Model selection complete
@@ -934,14 +934,14 @@ Questions 1 and 5 were closed. No code changes in this task; output is a
 SPEC.md diff only.
 
 **Acceptance criteria:**
-- [ ] SPEC.md Open Question 4 updated with resolved wire-format details for
+- [x] SPEC.md Open Question 4 updated with resolved wire-format details for
       all three providers, sourced from fetched docs (URLs/dates noted),
       and the default `--effort` value decided
-- [ ] Explicitly confirms whether Claude's default should change from
+- [x] Explicitly confirms whether Claude's default should change from
       today's hardcoded `"adaptive"` or stay as the `--effort` default
 
 **Verification:**
-- [ ] No test — this is a research/decision task. Human should skim the
+- [x] No test — this is a research/decision task. Human should skim the
       cited doc sources before Task 23 proceeds.
 
 **Dependencies:** none.
