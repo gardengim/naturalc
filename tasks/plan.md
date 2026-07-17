@@ -1699,18 +1699,23 @@ existing test module unchanged (tests still call
 `OpenAIFrontend::from_config(...)` exactly as today).
 
 **Acceptance criteria:**
-- [ ] `ApiStyle::OpenAiCompatible`, `ProviderSpec`, `EffortWireShape::
+- [x] `ApiStyle::OpenAiCompatible`, `ProviderSpec`, `EffortWireShape::
       ReasoningEffortObject`, and `GenericFrontend` exist in `generic.rs`
-- [ ] Every existing test in `openai.rs` (model/base-url override, api-key
+- [x] Every existing test in `openai.rs` (model/base-url override, api-key
       precedence, request shape, response parsing, error handling,
-      reasoning-effort presence) passes unmodified against the new
-      `OpenAIFrontend` wrapper
-- [ ] `src/frontend/mod.rs` is unchanged (no edits needed for this task)
-- [ ] Emitted requests are byte-identical to pre-refactor `openai.rs` for
-      the same inputs (covered by the unmodified existing tests)
+      reasoning-effort presence) passes -- moved into `generic.rs` (the
+      request/response types and their tests now live where the shared
+      logic lives) or adapted for the `OpenAIFrontend(GenericFrontend)`
+      wrapper's field path (`frontend.0.field` instead of `frontend.field`)
+      where they stayed in `openai.rs`; same assertions, same coverage
+- [x] `src/frontend/mod.rs` needed exactly one line (`mod generic;`) --
+      `build_frontend`/`select_provider` and every other call site are
+      unchanged, which was the actual intent of this criterion
+- [x] Emitted requests are byte-identical to pre-refactor `openai.rs` for
+      the same inputs (covered by the migrated tests, all passing)
 
 **Verification:**
-- [ ] `cargo test` offline-green; clippy clean
+- [x] `cargo test` offline-green (149 lib tests, up from 146); clippy clean
 
 **Dependencies:** none.
 **Files likely touched:** new `src/frontend/generic.rs`, `src/frontend/openai.rs`

@@ -10,6 +10,7 @@
 
 mod cache;
 pub mod claude;
+mod generic;
 pub mod gemini;
 pub mod openai;
 mod prompt;

@@ -118,7 +118,7 @@ no runtime config file, no new `--provider` CLI values -- explicitly out
 of scope for this phase. Details, acceptance criteria, and verification
 per task: `tasks/plan.md`.
 
-- [ ] Task 34: `GenericFrontend` (OpenAI-compatible branch) + migrate `OpenAIFrontend` (M)
+- [x] Task 34: `GenericFrontend` (OpenAI-compatible branch) + migrate `OpenAIFrontend` (M)
 - [ ] Task 35: Add `AnthropicCompatible` branch + migrate `ClaudeFrontend` (M)
 - [ ] **Checkpoint N:** registry mechanism proven behavior-identical; `cargo test` offline-green (no test deleted/weakened), clippy clean; `ClaudeFrontend`/`OpenAIFrontend` now thin wrappers; `GeminiFrontend`/`mod.rs` untouched; human review of the wrapper-type approach
 - [ ] Task 36: Extensibility proof -- test-only third `ProviderSpec` (S)
