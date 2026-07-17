@@ -160,11 +160,11 @@ wire-format open question resolved first — see SPEC Open Question 4).
 
 ### Phase 9: Turing-Complete Core -- primitive control flow (SPEC "Turing-Complete Core" §1, confirmed 2026-07-17)
 
-- [ ] Task 27: `Stmt::Label`/`Jump`/`CondJump` -- schema, validation, lowering (new mechanism only)
-- [ ] Task 28: Migrate every fixture/example to label/jump/cond_jump; finish the control-flow prompt section
+- [x] Task 27: `Stmt::Label`/`Jump`/`CondJump` -- schema, validation, lowering (new mechanism only)
+- [x] Task 28: Migrate every fixture/example to label/jump/cond_jump; finish the control-flow prompt section
 
 ### Checkpoint K: Control-flow migration complete
-- [ ] No `Stmt::If`/`Stmt::While` anywhere in the repo; `cargo test` offline-green; clippy clean
+- [x] No `Stmt::If`/`Stmt::While` anywhere in the repo; `cargo test` offline-green; clippy clean
 - [ ] Live check (user-run): one example compiles and runs correctly against a real provider
 
 ### Phase 10: Turing-Complete Core -- Algebraic Data Types (SPEC "Turing-Complete Core" §2, confirmed 2026-07-17)
@@ -1146,24 +1146,28 @@ this is a serde-level test failure, not a compile failure, and is called
 out by name in this task's own commit message rather than left implicit.
 
 **Acceptance criteria:**
-- [ ] `Stmt::If`/`Stmt::While` no longer exist anywhere in `src/hir.rs`
-- [ ] `Label`/`Jump`/`CondJump` parse and validate; unresolved jump
+- [x] `Stmt::If`/`Stmt::While` no longer exist anywhere in `src/hir.rs`
+- [x] `Label`/`Jump`/`CondJump` parse and validate; unresolved jump
       target, duplicate label name in one function, and non-bool
       `CondJump` condition each produce a distinct semantic error
-- [ ] A function body not ending in `Return`/`Jump`/`CondJump` is a
+- [x] A function body not ending in `Return`/`Jump`/`CondJump` is a
       semantic error; a statement immediately following a terminator
-      without an intervening `Label` is a semantic error
-- [ ] New `tests/fixtures/goto_loop.json` (label/cond_jump/jump equivalent
+      without an intervening `Label` is a semantic error -- **implementation
+      note:** discovered while migrating fixtures in Task 28 that this needed
+      to also cover a bare `exit(...)` call (already documented/lowered as a
+      terminator, same as `return`) — `is_terminator_stmt` extended
+      accordingly; see Task 28's note
+- [x] New `tests/fixtures/goto_loop.json` (label/cond_jump/jump equivalent
       of a simple counted `while` loop) compiles, links, and runs,
       producing correct stdout
-- [ ] `stmt_kind_name` updated; `prompt_mentions_every_hir_node_kind`
+- [x] `stmt_kind_name` updated; `prompt_mentions_every_hir_node_kind`
       passes with minimal label/jump/cond_jump schema text present
 
 **Verification:**
-- [ ] `cargo test hir lower goto` (scoped) passes; note in the commit
+- [x] `cargo test hir lower goto` (scoped) passes; note in the commit
       message that the ~13 fixtures listed above are expected-red until
       Task 28 — do not treat full `cargo test` as this task's gate
-- [ ] `cargo clippy -- -D warnings` clean
+- [x] `cargo clippy -- -D warnings` clean
 
 **Dependencies:** None.
 **Files likely touched:** `src/hir.rs`, `src/lower.rs`,
@@ -1188,19 +1192,39 @@ fixtures get renamed to match the new failure mode:
 schema+examples, add complete `label`/`jump`/`cond_jump` schema
 documentation and at least one few-shot example showing a loop.
 
+*Implementation notes, discovered mid-task:*
+- `malformed_if_condition_not_bool.json` was **deleted rather than
+  renamed** — Task 27 had already created an equivalent
+  `malformed_condjump_cond_not_bool.json` fixture + test proving the same
+  validation rule (an unavoidable naming near-collision once Task 27 built
+  its own proof fixtures before this task ran), so keeping both would be
+  pure duplication. The old `non_bool_if_condition_is_rejected_with_a_semantic_error`
+  test is removed for the same reason.
+- Migrating `calculator.json`'s and `exit_inside_if.json`'s `exit()`-inside-`if`
+  branches surfaced a real gap in Task 27's termination discipline: a naive
+  mechanical rewrite produced a stray `jump` statement immediately after an
+  already-terminating `exit(...)` call, which is syntactically fine under
+  `hir::validate`'s original check (only `Return`/`Jump`/`CondJump` counted
+  as terminators) but lowers into a `br` placed right after `unreachable` in
+  the same LLVM block — invalid IR. Fixed by extending `is_terminator_stmt`
+  in `src/hir.rs` to also recognize a bare `exit(...)` call (matching its
+  pre-existing documented/lowered behavior), removing the erroneous `jump`
+  statements from both fixtures, and adding an intervening label to
+  `exit_intrinsic.json`'s existing dead-code-after-`exit` assertion.
+
 **Acceptance criteria:**
-- [ ] Every fixture/example listed in Task 27's "expected fallout" note
+- [x] Every fixture/example listed in Task 27's "expected fallout" note
       now parses and runs correctly under the new schema
-- [ ] `malformed_condjump_condition_not_bool.json` and
-      `return_in_nested_goto.json` exist and pass their respective tests
-- [ ] `SYSTEM_PROMPT`'s control-flow section fully documents
+- [x] `return_in_nested_goto.json` exists and passes its tests (see note
+      above re: `malformed_condjump_condition_not_bool.json`)
+- [x] `SYSTEM_PROMPT`'s control-flow section fully documents
       `label`/`jump`/`cond_jump` with a worked loop example; no `if`/
       `while` text remains
 
 **Verification:**
-- [ ] `cargo test` fully green again (every fixture, every example-backed
+- [x] `cargo test` fully green again (every fixture, every example-backed
       test) — this is the checkpoint that closes Task 27's red window
-- [ ] `cargo clippy -- -D warnings` clean
+- [x] `cargo clippy -- -D warnings` clean
 
 **Dependencies:** Task 27.
 **Files likely touched:** `tests/fixtures/*.json` (the ~13 listed in

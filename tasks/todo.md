@@ -64,9 +64,9 @@ on the theory that an explicit, assembly-like control-flow schema is more
 reliable for an LLM front end to emit than nested structured control flow.
 Details, acceptance criteria, and verification per task: `tasks/plan.md`.
 
-- [ ] Task 27: `Stmt::Label`/`Jump`/`CondJump` -- schema, validation, lowering (new mechanism only; migration deferred to Task 28) (L)
-- [ ] Task 28: Migrate every fixture/example to label/jump/cond_jump; finish the control-flow `SYSTEM_PROMPT` section (M)
-- [ ] **Checkpoint K:** no `Stmt::If`/`Stmt::While` anywhere in the repo; `cargo test` offline-green; clippy clean; live check (user-run) pending
+- [x] Task 27: `Stmt::Label`/`Jump`/`CondJump` -- schema, validation, lowering (new mechanism only; migration deferred to Task 28) (L)
+- [x] Task 28: Migrate every fixture/example to label/jump/cond_jump; finish the control-flow `SYSTEM_PROMPT` section (M) -- also fixed a real gap surfaced by the migration: `exit(...)` now counts as a terminator in `hir::validate`'s termination discipline, matching its documented/lowered behavior (previously only `return`/`jump`/`cond_jump` did)
+- [~] **Checkpoint K:** no `Stmt::If`/`Stmt::While` anywhere in the repo; `cargo test` offline-green (128+2+5+25+56 passing); clippy clean -- done. Live check (user-run) still pending, same protocol as Checkpoint C/F/H/J
 
 ## Phase 10: Turing-Complete Core -- Algebraic Data Types (post-MVP; SPEC "Turing-Complete Core" §2, confirmed 2026-07-17)
 
