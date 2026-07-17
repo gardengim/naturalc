@@ -1,0 +1,132 @@
+{
+  "name": "main",
+  "exports": [],
+  "imports": [],
+  "functions": [
+    {
+      "name": "main",
+      "params": [],
+      "ret_ty": "i64",
+      "body": [
+        {
+          "kind": "let",
+          "name": "i",
+          "ty": "i64",
+          "value": {
+            "kind": "int_lit",
+            "value": 0,
+            "ty": "i64"
+          }
+        },
+        {
+          "kind": "jump",
+          "target": "while_0_cond"
+        },
+        {
+          "kind": "label",
+          "name": "while_0_cond"
+        },
+        {
+          "kind": "cond_jump",
+          "cond": {
+            "kind": "bool_lit",
+            "value": true,
+            "ty": "bool"
+          },
+          "if_true": "while_0_body",
+          "if_false": "while_0_end"
+        },
+        {
+          "kind": "label",
+          "name": "while_0_body"
+        },
+        {
+          "kind": "cond_jump",
+          "cond": {
+            "kind": "binary",
+            "op": "eq",
+            "lhs": {
+              "kind": "var",
+              "name": "i",
+              "ty": "i64"
+            },
+            "rhs": {
+              "kind": "int_lit",
+              "value": 3,
+              "ty": "i64"
+            },
+            "ty": "bool"
+          },
+          "if_true": "if_1_then",
+          "if_false": "if_1_end"
+        },
+        {
+          "kind": "label",
+          "name": "if_1_then"
+        },
+        {
+          "kind": "return",
+          "value": {
+            "kind": "var",
+            "name": "i",
+            "ty": "i64"
+          }
+        },
+        {
+          "kind": "label",
+          "name": "if_1_end"
+        },
+        {
+          "kind": "expr",
+          "expr": {
+            "kind": "call",
+            "callee": "print",
+            "args": [
+              {
+                "kind": "var",
+                "name": "i",
+                "ty": "i64"
+              }
+            ],
+            "ty": "unit"
+          }
+        },
+        {
+          "kind": "assign",
+          "name": "i",
+          "value": {
+            "kind": "binary",
+            "op": "add",
+            "lhs": {
+              "kind": "var",
+              "name": "i",
+              "ty": "i64"
+            },
+            "rhs": {
+              "kind": "int_lit",
+              "value": 1,
+              "ty": "i64"
+            },
+            "ty": "i64"
+          }
+        },
+        {
+          "kind": "jump",
+          "target": "while_0_cond"
+        },
+        {
+          "kind": "label",
+          "name": "while_0_end"
+        },
+        {
+          "kind": "return",
+          "value": {
+            "kind": "int_lit",
+            "value": -1,
+            "ty": "i64"
+          }
+        }
+      ]
+    }
+  ]
+}
