@@ -170,7 +170,7 @@ wire-format open question resolved first — see SPEC Open Question 4).
 ### Phase 10: Turing-Complete Core -- Algebraic Data Types (SPEC "Turing-Complete Core" §2, confirmed 2026-07-17)
 
 - [x] Task 29: `Ty::Adt`/`AdtDef`/`VariantDef`/`Ty::Box` -- schema, validation, prompt docs, struct migration
-- [ ] Task 30: ADT lowering -- tagged unions (non-recursive)
+- [x] Task 30: ADT lowering -- tagged unions (non-recursive)
 - [ ] Task 31: `Box`/`Unbox` lowering (heap) + recursive ADT e2e -- the Turing-completeness proof
 
 ### Checkpoint L: Turing-Complete Core complete
@@ -1352,16 +1352,25 @@ exercises a multi-variant sum type): `Shape = Circle { r: f64 } |
 Rectangle { w: f64, h: f64 }`, construct both variants, dispatch via
 `AdtTag` + `CondJump`, read fields, print derived area.
 
+*Implementation note:* fields are packed sequentially with no alignment
+padding, every payload read/write uses `align 1` — simpler than deriving
+natural alignment per field type, and correct regardless of byte offset.
+Byte offsets/sizes are recomputed on each use (`ty_byte_size`/
+`adt_max_variant_size`/`adt_field_byte_offset`) rather than cached, matching
+this codebase's general preference for simplicity over lowering-time
+performance. This also unblocked `structs.json`'s existing e2e test for
+free — single-variant ADTs go through the identical lowering path.
+
 **Acceptance criteria:**
-- [ ] `tests/fixtures/adt_shapes.json` (Circle/Rectangle) constructs both
+- [x] `tests/fixtures/adt_shapes.json` (Circle/Rectangle) constructs both
       variants, tag-dispatches, reads fields, compiles, links, runs, and
       prints correct derived output for each variant (offline e2e)
-- [ ] `examples/shapes.md` added, mirroring the fixture in plain English
-- [ ] Emitted `.ll` contains the named ADT struct type; every new lowering
+- [x] `examples/shapes.md` added, mirroring the fixture in plain English
+- [x] Emitted `.ll` contains the named ADT struct type; every new lowering
       path (`AdtLit`/`AdtTag`/`AdtField`) has ≥1 unit test
 
 **Verification:**
-- [ ] `cargo test` green; clippy clean
+- [x] `cargo test` green (129+2+5+26+58, zero ignored); clippy clean
 
 **Dependencies:** Task 29.
 **Files likely touched:** `src/lower.rs`, `tests/fixtures/adt_shapes.json`

@@ -77,6 +77,6 @@ the mechanism that closes the practical gap in Turing-completeness
 `free`/GC in this pass (SPEC.md Open Question 6, deferred).
 
 - [x] Task 29: `Ty::Adt`/`AdtDef`/`VariantDef`/`Ty::Box` -- schema, validation, prompt docs, struct-fixture migration (lowering stubbed) (L) -- leaves `structs.json`'s e2e test `#[ignore]`d pending Task 30
-- [ ] Task 30: ADT lowering -- tagged unions, non-recursive (`Shape` fixture/example) (M)
+- [x] Task 30: ADT lowering -- tagged unions, non-recursive (`Shape` fixture/example) (M) -- also un-blocked `structs.json`'s e2e test automatically (single-variant ADTs share the same lowering path)
 - [ ] Task 31: `Box`/`Unbox` lowering (heap) + recursive ADT e2e (`List` fixture/example) -- the Turing-completeness proof (M)
 - [ ] **Checkpoint L:** no `StructDef`/`Ty::Struct` anywhere in the repo; all SPEC.md "Turing-Complete Core" acceptance criteria met; `cargo test` offline-green; clippy clean; live check (user-run) pending
