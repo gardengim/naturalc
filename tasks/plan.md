@@ -117,7 +117,7 @@ arrays land first).
 
 - [x] ~~Task 19: Structs — HIR schema + validation (`StructDef`, `StructLit`, `FieldAccess`)~~ — superseded 2026-07-17 by Task 29 (ADTs)
 - [x] ~~Task 20: Structs — lowering + e2e~~ — superseded 2026-07-17 by Task 30 (ADTs)
-- [ ] Task 33: Sharpen ambiguous-vs-contradictory diagnostic severity guidance in SYSTEM_PROMPT
+- [x] Task 33: Sharpen ambiguous-vs-contradictory diagnostic severity guidance in SYSTEM_PROMPT
 
 ### Checkpoint H: Language features complete
 - [x] All acceptance criteria in SPEC's "Post-MVP Language Features" §§1-3
@@ -1179,20 +1179,20 @@ HIR/schema change — `Severity` already has exactly `Warning`/`Error`; this
 is prose and example only.
 
 **Acceptance criteria:**
-- [ ] `SYSTEM_PROMPT` explicitly names "self-contradictory" as its own
+- [x] `SYSTEM_PROMPT` explicitly names "self-contradictory" as its own
       error trigger, distinct from "vague," with a rule of thumb
       distinguishing the two
-- [ ] New few-shot example: an input whose stated rules conflict with each
+- [x] New few-shot example: an input whose stated rules conflict with each
       other (routing-table-with-a-duplicate/mismatched-key style),
       producing `severity: "error"` with a message naming the conflict
-- [ ] Existing vague-input and incomprehensible-input examples are
+- [x] Existing vague-input and incomprehensible-input examples are
       unchanged (regression: no behavior change for those two buckets)
-- [ ] Prompt/schema sync tests (the no-wildcard-match tests in `prompt.rs`)
+- [x] Prompt/schema sync tests (the no-wildcard-match tests in `prompt.rs`)
       still pass — this task adds prose/examples only, no new enum
       variants, so no new match arms are needed
 
 **Verification:**
-- [ ] `cargo test` offline-green; clippy clean
+- [x] `cargo test` offline-green; clippy clean
 - [ ] Genuinely proving this works requires a live re-run of
       `examples/calculator.md` (or its now-fixed routing table
       reintroduced with the bug) against a real provider — **user-run**,

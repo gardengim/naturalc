@@ -32,7 +32,11 @@ Reply with exactly one JSON object and nothing else -- no markdown fences, no pr
   "hir": { ... }
 }
 
-"diagnostics" is always present (an empty array if there is nothing to flag). Use "warning" when the input is ambiguous but you can still produce a reasonable, working program -- explain what you assumed. Use "error" when the input cannot be turned into a program at all (incomprehensible, contradictory, or describes something outside what this language can express) -- in this case still return syntactically valid "hir" (a minimal placeholder, e.g. a `main` that returns 0), because compilation will stop on the error diagnostic regardless of what "hir" contains. "line" is optional: include the 1-indexed line number in the *input* text (not the HIR) if you can point at roughly where the issue is; omit it entirely rather than guess when you can't -- a missing "line" is always fine, a wrong one is misleading.
+"diagnostics" is always present (an empty array if there is nothing to flag). There are three buckets, and getting the boundary between the first two right matters -- do not default to "warning" just because you're able to produce *some* HIR:
+  - **Vague/underspecified -- "warning".** The input under-specifies a detail (a missing number, an unstated default) but every stated rule is consistent with every other; you filled the gap with a reasonable, clearly-stated assumption. Explain what you assumed.
+  - **Self-contradictory -- "error", NOT "warning".** The input's own stated rules conflict with each other -- e.g. the same case/key is mapped to two different, incompatible outcomes, or one part of the input states something another part directly contradicts. This is different from vagueness: there is nothing to "fill in," because picking either conflicting rule silently discards the other one the input also explicitly asked for. Do not silently pick one side of the contradiction and report it as a mere warning-level assumption -- name the conflict and use "error".
+  - **Incomprehensible/inexpressible -- "error".** The input cannot be turned into a program at all, or describes something outside what this language can express.
+  For either "error" case, still return syntactically valid "hir" (a minimal placeholder, e.g. a `main` that returns 0), because compilation will stop on the error diagnostic regardless of what "hir" contains. "line" is optional: include the 1-indexed line number in the *input* text (not the HIR) if you can point at roughly where the issue is; omit it entirely rather than guess when you can't -- a missing "line" is always fine, a wrong one is misleading.
 
 "hir" is always a complete, valid Module, matching this schema exactly. Every object below is a JSON object; extra fields are rejected, so do not add anything not listed here.
 
@@ -478,6 +482,24 @@ Example -- input: "A list is either empty, or a number followed by the rest of t
 Example -- input: "asdkfj qwer 1234 blah blah" (incomprehensible)
 {
   "diagnostics": [ { "severity": "error", "message": "Input does not describe a program -- no recognizable action, computation, or output was stated." } ],
+  "hir": {
+    "name": "main",
+    "exports": [],
+    "imports": [],
+    "functions": [
+      {
+        "name": "main",
+        "params": [],
+        "ret_ty": "i64",
+        "body": [ { "kind": "return", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } } ]
+      }
+    ]
+  }
+}
+
+Example -- input: "If the operation is 'add', call add. If the operation is 'sub', call subtract. If the operation is 'sub', call multiply." (self-contradictory: "sub" is mapped to two different, incompatible actions -- this is NOT the same as the vague/missing-numbers case above, where nothing conflicts and a reasonable default fills the gap. Here, silently picking "subtract" or "multiply" would discard a rule the input also explicitly stated, so this is "error", not "warning")
+{
+  "diagnostics": [ { "severity": "error", "message": "The operation 'sub' is mapped to two different, conflicting actions (subtract and multiply) -- these rules contradict each other and cannot both be followed.", "line": 1 } ],
   "hir": {
     "name": "main",
     "exports": [],
