@@ -444,7 +444,7 @@ link time.
 **Acceptance criteria:**
 - [x] Two-fixture-module program (main calls helper from other module) compiles and runs correctly
 - [x] Missing import → compile error naming symbol + module; duplicate export → compile error
-- [ ] Live two-file example (`examples/multi/`) works end-to-end (manual) -- **blocked on Task 9** (needs a working LLM front end + a configured provider key; done autonomously, this task's deterministic 2/3 of the work went ahead of Task 9 since none of it needs a live key -- the CLI's dev path already accepts N `.json` files and links them, proven via `cli_accepts_two_json_input_files_and_links_them_together`)
+- [ ] Live two-file example (`examples/multi/`) works end-to-end (manual) -- Task 9 (the LLM front end) is done now, so this is no longer blocked on that; `examples/multi/add_one/{main,helper}.md` and `examples/multi/geometry/{main,shapes}.md` (2026-07-17) exist to run this against. Each file is compiled independently with zero visibility into its peer files' content (`pipeline.rs` calls `frontend.compile_to_hir` once per file), so the importing file's prose states the imported function's exact signature and the exporting file's prose says it's exported -- there's no other way for either model call to learn that. Still needs the actual live run, which only the user can do (same protocol as every other checkpoint): `naturalc examples/multi/add_one/main.md examples/multi/add_one/helper.md -o add_one && ./add_one`
 
 **Verification:**
 - [x] Deterministic linkage: `cargo test` passes offline (fixture-driven: `hir::validate_linkage`, `pipeline::compile_modules`, and a real two-module clang link+run)
