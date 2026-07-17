@@ -171,10 +171,10 @@ wire-format open question resolved first — see SPEC Open Question 4).
 
 - [x] Task 29: `Ty::Adt`/`AdtDef`/`VariantDef`/`Ty::Box` -- schema, validation, prompt docs, struct migration
 - [x] Task 30: ADT lowering -- tagged unions (non-recursive)
-- [ ] Task 31: `Box`/`Unbox` lowering (heap) + recursive ADT e2e -- the Turing-completeness proof
+- [x] Task 31: `Box`/`Unbox` lowering (heap) + recursive ADT e2e -- the Turing-completeness proof
 
 ### Checkpoint L: Turing-Complete Core complete
-- [ ] No `StructDef`/`Ty::Struct` anywhere in the repo; all SPEC.md acceptance criteria met
+- [x] No `StructDef`/`Ty::Struct` anywhere in the repo; all SPEC.md automatable acceptance criteria met
 - [ ] Live check (user-run): plain-English recursive-data-structure input compiles and runs correctly
 
 ## Task Details
@@ -1394,18 +1394,25 @@ head: i64, tail: Box<List> }`, build a several-element list via nested
 print — the concrete proof that the language can now express unbounded
 recursive data, not just unbounded recursion depth.
 
+*Implementation note:* `malloc`'s declaration is emitted only when the
+module actually uses `box` (new `module_uses_box` scan over every
+function body's expression trees) — several pre-existing tests assert "no
+`malloc` anywhere in the IR" as their proof that arrays/structs/non-
+recursive ADTs never heap-allocate, so an unconditional declaration would
+have made that assertion vacuous the moment Task 31 landed.
+
 **Acceptance criteria:**
-- [ ] `tests/fixtures/linked_list.json` builds a several-element list,
+- [x] `tests/fixtures/linked_list.json` builds a several-element list,
       walks and sums it via a label/jump loop, compiles, links, runs, and
       prints the correct sum (offline e2e)
-- [ ] `examples/linked_list.md` added, mirroring the fixture in plain
+- [x] `examples/linked_list.md` added, mirroring the fixture in plain
       English
-- [ ] Emitted `.ll` contains exactly one `malloc` call per `Box`
-      expression evaluated in the fixture, and zero `free` calls
-- [ ] `Box`/`Unbox` each have ≥1 lowering unit test
+- [x] Emitted `.ll` contains exactly one `malloc` call per `Box`
+      expression evaluated in the fixture (three), and zero `free` calls
+- [x] `Box`/`Unbox` each have ≥1 lowering unit test
 
 **Verification:**
-- [ ] `cargo test` green; clippy clean
+- [x] `cargo test` green (131+2+5+27+59, zero ignored); clippy clean
 
 **Dependencies:** Task 30 (reuses the ADT lowering machinery), Task 28
 (reuses label/jump for the walk loop).
@@ -1417,9 +1424,9 @@ recursive data, not just unbounded recursion depth.
 
 ## Checkpoint L: Turing-Complete Core complete
 
-- [ ] No `StructDef`/`Ty::Struct` anywhere in the repo; every SPEC.md
-      acceptance criterion under "Turing-Complete Core" checked off
-- [ ] `cargo test` offline-green; clippy clean; every new node kind
+- [x] No `StructDef`/`Ty::Struct` anywhere in the repo; every SPEC.md
+      automatable acceptance criterion under "Turing-Complete Core" checked off
+- [x] `cargo test` offline-green; clippy clean; every new node kind
       (`Label`/`Jump`/`CondJump`/`AdtLit`/`AdtTag`/`AdtField`/`Box`/`Unbox`)
       has ≥1 lowering test (Checkpoint B invariant, re-verified)
 - [ ] Live check (user-run): a plain-English input describing a recursive
