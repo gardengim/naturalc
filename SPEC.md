@@ -171,7 +171,7 @@ editing one file in a multi-module project).
 
 ## Post-MVP Language Features
 
-Five post-MVP features, confirmed 2026-07-16, speced together in **build
+Six post-MVP features, confirmed 2026-07-16, speced together in **build
 order** because each is a real prerequisite or interacts with the ones after
 it:
 
@@ -196,9 +196,15 @@ it:
    regardless of param types). Depends on String operations only insofar as
    a `str`-typed CLI argument needs `str` to already be a usable value
    outside `print` (done — `Eq`/`Ne`/`Lt`/`Le`/`Gt`/`Ge` on `str` landed
-   2026-07-16). Otherwise independent of the first four.
+   2026-07-16). Its error-handling half depends on #6 below (`exit`).
+   Otherwise independent of the first four.
+6. **`exit(code)` intrinsic** — also surfaced 2026-07-16, by
+   `examples/calculator.md`'s divide-by-zero branch, which needs to
+   terminate the process from a non-`main` function; nothing today can.
+   Standalone; #5's error-handling half is the only thing that depends on
+   it.
 
-None of the five touch `src/frontend/cache.rs` (caching is keyed on raw
+None of the six touch `src/frontend/cache.rs` (caching is keyed on raw
 source + prompt text, not on which HIR node kinds exist) or the CLI surface
 — each is purely a `hir.rs` / `lower.rs` / `frontend/prompt.rs` change,
 unlike HIR Caching above, which needed new files.
@@ -454,11 +460,15 @@ compile with `` `main` may not take parameters ``, surfaced 2026-07-16.
   `string` params take the `argv` entry as-is (already a null-terminated
   `ptr`, no conversion). `integer`/`float` params are parsed from the
   `argv` string (e.g. via `strtoll`/`strtod`).
-- **Blocked on Open Question 5:** what happens on a wrong `argc` or a
-  failed `integer`/`float` parse is *not yet decided* — see Open Questions
-  below. No implementation should proceed until that's resolved, since it
-  determines real generated-binary behavior (stderr message + exit code vs.
-  `abort()`), not just an internal implementation detail.
+- **Resolved (Open Question 5, 2026-07-16): stderr message + `exit(1)`,
+  not `abort()`.** A wrong `argc` or a failed `integer`/`float` parse is
+  ordinary, expected input-validation failure — not an internal invariant
+  violation like an out-of-bounds array index — so it gets a message and
+  a clean `exit(1)` (via the `exit(code)` intrinsic, §6 below), matching
+  `calculator.md`'s own divide-by-zero idiom, rather than a signal-based
+  `abort()` crash. Split into two tasks (see `tasks/plan.md` Tasks 25-26):
+  the happy path (well-formed `argv`) first, then the error-handling path
+  on top of it, since the former has no dependency on the latter.
 - **Depends on `str` being a general value, not print-only** (done,
   2026-07-16): a `string`-typed CLI argument has to be storable in a local
   and comparable (`operation == "add"`-style routing, per
@@ -480,8 +490,11 @@ compile with `` `main` may not take parameters ``, surfaced 2026-07-16.
       its body
 - [ ] `string` params receive the raw `argv` entry; `integer`/`float`
       params are parsed from it
-- [ ] Wrong `argc` or a failed numeric parse is handled per whatever Open
-      Question 5 decides (not yet implemented pending that decision)
+- [ ] A `bool` (or array/struct)-typed `main` param is a clear semantic
+      error at validation — no established CLI convention for it yet
+- [ ] Wrong `argc` or a failed numeric parse prints a message to stderr
+      (via `dprintf(2, ...)`, portable across glibc/Darwin libc without a
+      directly-linked `stderr` symbol) and calls `exit(1)`
 - [ ] `SYSTEM_PROMPT` updated so the model knows `main` may declare params
       sourced from the command line, with a few-shot example
 - [ ] `examples/calculator.md` compiles and runs correctly end-to-end
@@ -490,19 +503,60 @@ compile with `` `main` may not take parameters ``, surfaced 2026-07-16.
 - **Always:** keep `naturalc`'s own CLI surface (`src/cli.rs` — the
   compiler's `--provider`/`--model`/etc.) completely separate from the
   *compiled program's* `argv`; these are two unrelated argument lists.
-- **Ask first:** the runtime error-handling shape (Open Question 5) before
-  writing any lowering code for the failure paths.
+  Check the arg count *before* reading any `argv` entry, so a short count
+  never reads out of bounds.
+- **Ask first:** any CLI-argument convention for `bool`/array/struct
+  params, if ever wanted — not established yet, deliberately left
+  unsupported rather than guessed at.
 - **Never:** silently truncate/ignore extra `argv` entries or silently
-  default a missing one — every mismatch must be an observable, decided
-  behavior once Open Question 5 resolves, not an implicit choice made
-  while coding.
+  default a missing one — every mismatch is an observable stderr message
+  + `exit(1)`, never a silent guess.
 
 **Dependencies:** none blocking (string-comparison prerequisite already
-shipped); blocked on Open Question 5 for the error-handling shape. **Files
-likely touched:** `src/lower.rs` only (the linked binary's `@main` is
-generated entirely there; `naturalc`'s own `src/main.rs` is a separate,
-unaffected program — the compiler driver, not the compiled output),
-`src/frontend/prompt.rs`.
+shipped; `exit(code)`, §6 below, needed only for the error-handling half,
+Task 26). **Files likely touched:** `src/lower.rs` only (the linked
+binary's `@main` is generated entirely there; `naturalc`'s own
+`src/main.rs` is a separate, unaffected program — the compiler driver, not
+the compiled output), `src/frontend/prompt.rs`.
+
+### 6. `exit(code)` intrinsic
+
+**Objective:** let a program terminate the process from any function, not
+just via `main`'s own `return` value — surfaced 2026-07-16 by
+`examples/calculator.md`'s `divide`, which reads "if op2 is 0, print
+message and exit program with code 1" from inside a non-`main` function, a
+pattern the language cannot express today.
+
+- **New intrinsic**, alongside `print`/`to_str` (same "callable without an
+  `imports` entry" rule): `exit(code: i64) -> unit`. No restriction on
+  where it may appear (unlike `Concat`/`to_str`'s print-argument-only
+  restriction) — it's meaningful as an ordinary statement in any function.
+- **Terminates its basic block.** A call to `exit` behaves like `return`
+  for lowering's "did this block already terminate" tracking: it lowers
+  to `call void @exit(i32 <code>)` followed by `unreachable` (the same
+  pair already used for the array-bounds trap's `abort()` call), and
+  statements after it in the same block are never lowered — matching the
+  existing (unchecked) handling of dead code after `return`.
+
+**Acceptance criteria:**
+- [ ] `exit(<i64 expr>)` validates: exactly 1 arg, must be `i64`, call
+      type `unit`
+- [ ] Lowering emits `call void @exit(i32 <truncated code>)` +
+      `unreachable`
+- [ ] `if <cond> { exit(1) }` inside a function whose remaining statements
+      come after the `if` still lowers those statements normally — the
+      early exit only terminates its own branch
+- [ ] `SYSTEM_PROMPT` updated with the new intrinsic and a few-shot
+      example (the divide-by-zero pattern)
+
+**Boundaries specific to this feature:**
+- **Always:** treat a call to `exit` as a block terminator during
+  lowering, the same way `return` already is.
+- **Never:** allow lowering to emit any instruction in the same block
+  after `call void @exit(...)` other than `unreachable`.
+
+**Dependencies:** none. **Files likely touched:** `src/hir.rs`,
+`src/lower.rs`, `src/frontend/prompt.rs`.
 
 ## Model Selection & Reasoning Effort (Post-MVP)
 
@@ -720,12 +774,7 @@ all remain post-MVP — none are part of the MVP Success Criteria below.
    decision) — confirm against each provider's current API docs at
    implementation time, not by assumption; see "Model Selection & Reasoning
    Effort" above.
-5. **CLI arguments to `main` — runtime error-handling shape:** what the
-   compiled binary does when the *process's actual* `argv` doesn't match
-   `main`'s declared params — wrong count, or a non-numeric string where an
-   `integer`/`float` param is declared. Candidates: print an error to stderr
-   and `exit(1)` (matches the existing user-code pattern for "divide by
-   zero" in `examples/calculator.md`) vs. `abort()` (matches the existing
-   array-out-of-bounds runtime trap). Confirmed 2026-07-16: **not decided
-   yet** — resolve before implementing; see "Post-MVP Language Features" §5
-   below, which is blocked on this.
+5. ~~**CLI arguments to `main` — runtime error-handling shape**~~ —
+   **resolved 2026-07-16:** stderr message (via `dprintf(2, ...)`) +
+   `exit(1)`, not `abort()` — see "Post-MVP Language Features" §5 and §6
+   below.

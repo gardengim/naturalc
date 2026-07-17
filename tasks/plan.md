@@ -892,44 +892,182 @@ silently ignores it rather than erroring.
 
 ---
 
-## Task 24: CLI arguments to `main`
+## Task 24: `exit(code)` intrinsic
+
+**Description:** Surfaced 2026-07-16 investigating Task 25 below:
+`examples/calculator.md`'s `divide` has "if op2 is 0, print message and
+exit program with code 1" inside a non-`main` function, but there is no
+`exit()`-from-anywhere intrinsic today — only `main`'s own `return` value
+sets the process exit code. A new built-in intrinsic, `exit(code: i64) ->
+unit`, callable from any function, mirrors `print`/`to_str`'s existing
+"callable without an `imports` entry" pattern in `src/hir.rs`
+(`PRINT_INTRINSIC`, `TO_STR_INTRINSIC`; add `EXIT_INTRINSIC = "exit"`
+alongside them). Validation follows `print`'s exact shape in
+`validate_expr`'s `Expr::Call` arm: arity 1, arg type `i64`, call type
+`unit` — no new restriction on *where* it may appear.
+
+Lowering is the one genuinely new piece: unlike `print`, a call to `exit`
+**terminates the current basic block** — it must behave like `return` for
+`lower_stmts`'s "did this block already terminate" tracking (around line
+243-293), not fall through to the next statement. Concretely: declare
+`declare void @exit(i32) noreturn` next to the existing `@abort()`
+declaration; extend `lower_print_call` (or the `Stmt::Expr` dispatch that
+calls it) to recognize `callee == EXIT_INTRINSIC`, truncate the `i64` arg
+to `i32` (same `trunc i64 ... to i32` idiom `lower_return` already uses
+for `main`'s own return value), emit `call void @exit(i32 <code>)` +
+`unreachable` (same pair already used for the array-bounds trap at
+`src/lower.rs:664-665`), and propagate `true` up through `lower_stmts`
+exactly like `Stmt::Return` does at line 259.
+
+**Acceptance criteria:**
+- [ ] `exit(<i64 expr>)` validates: exactly 1 arg, must be `i64`, call type
+      `unit`; wrong arity/type produces the same error shape as
+      `print`/`to_str`'s existing checks
+- [ ] Lowering emits `call void @exit(i32 <truncated code>)` +
+      `unreachable`; no `ret` is emitted after it in that block
+- [ ] A statement after `exit(...)` in the same block (dead code) is never
+      lowered — same existing (unchecked) behavior as code after `return`
+- [ ] `if <cond> { exit(1) }` followed by more statements in the
+      *containing* block still lowers those later statements normally —
+      the pattern `calculator.md`'s `divide` needs
+- [ ] e2e fixture: a function calls `exit(2)` before its own `return`;
+      compiled binary's exit code is `2`, nothing after the call printed
+- [ ] `SYSTEM_PROMPT` documents `exit(code)` with a few-shot example (the
+      divide-by-zero pattern itself)
+
+**Verification:**
+- [ ] `cargo test` offline-green; clippy clean
+- [ ] New e2e test in `tests/e2e_backend.rs` (exit-code assertion, plus
+      assert stdout stops before the point of no return)
+
+**Dependencies:** None.
+**Files likely touched:** `src/hir.rs`, `src/lower.rs`,
+`src/frontend/prompt.rs`, `tests/fixtures/*`, `tests/e2e_backend.rs`,
+`tests/hir_validate.rs`
+**Estimated scope:** S
+
+---
+
+## Task 25: CLI arguments to `main` — happy path
 
 **Description:** Per SPEC §"Post-MVP Language Features" §5 — surfaced
 2026-07-16 by `examples/calculator.md` (`main(operation: string, operand1:
 integer, operand2: integer)`), which fails today at lowering with `` `main`
-may not take parameters ``. **Blocked on SPEC Open Question 5** (what the
-compiled binary does on a wrong `argc` or a failed `integer`/`float`
-`argv` parse: stderr + `exit(1)`, matching `calculator.md`'s own
-divide-by-zero pattern, vs. `abort()`, matching the existing array
-out-of-bounds trap) being resolved first. Once resolved: `src/lower.rs`
-stops rejecting a non-empty `main.params`, and instead generates a real
-`int main(int argc, char** argv)` that positionally parses `argv[1..]`
-into `main`'s declared params (`string` as-is; `integer`/`float` via
-`strtoll`/`strtod`) before running the HIR body — `naturalc`'s own CLI
-surface (`src/cli.rs`) is untouched and unrelated.
+may not take parameters ``. `main`'s declared params are already valid
+HIR/JSON today (`hir::validate` never singles out `main`); this task
+populates them from the real compiled binary's own `argv`, assuming
+well-formed input — malformed input (wrong count, bad numeric string) is
+Task 26, not this one.
+
+In `lower_function`, when `is_entry && !function.params.is_empty()`, stop
+erroring. Instead of the ordinary `define i32 @main(<typed %arg.N
+params>)` header every other function gets, emit the real C entry point
+`define i32 @main(i32 %argc, ptr %argv)`, and replace the existing
+"materialize each param from `%arg.<name>`" prologue loop (lines 174-184)
+with an argv-reading one for this one function only: for each declared
+param at position `i` (0-indexed; real args start at `argv[1]`, `argv[0]`
+is the program name), `getelementptr ptr, ptr %argv, i64 <i+1>` then `load
+ptr` to get that argument's C-string pointer, then per declared type:
+`str` uses the loaded pointer directly (already the right representation
+per `map_ty`'s `Ty::Str -> "ptr"`); `i64` via `declare i64 @strtoll(ptr,
+ptr, i32)` with a null `endptr` for this task (parse-failure detection is
+Task 26); `f64` via `declare double @strtod(ptr, ptr)`, same null-`endptr`
+deferral. `bool` (and any non-scalar type) is **out of scope** —
+`hir::validate` rejects a `bool`/`array`/`struct`-typed `main` param with
+a clear semantic error naming the restriction (no established CLI
+convention for these yet). `naturalc`'s own CLI surface (`src/cli.rs`) is
+completely untouched — this is only about the *compiled program's* `argv`.
 
 **Acceptance criteria:**
-- [ ] `main` with one or more `i64`/`f64`/`bool`/`str` params lowers
-      successfully instead of erroring
-- [ ] Linked binary's real `main(argc, argv)` populates the HIR `main`'s
-      params from `argv[1..]` in declaration order
-- [ ] Wrong `argc` / failed numeric parse handled per Open Question 5's
-      resolution (not implemented until that's decided)
+- [ ] `main` with one or more `i64`/`f64`/`str` params lowers successfully
+- [ ] `main` with a `bool` (or array/struct) param is a clear semantic
+      error at HIR validation, naming the restriction — not a lowering
+      panic
+- [ ] Linked binary's real `main(argc, argv)` populates the params from
+      `argv[1..]` in declaration order, correct type conversion per param
+- [ ] e2e fixture: a `main(name: string, count: integer)` that prints both
+      back; compiled and run with real `argv` (via `std::process::Command`
+      in the test, extending the existing `compile_and_run` harness in
+      `tests/e2e_backend.rs`), producing the expected output
 - [ ] `SYSTEM_PROMPT` documents that `main` may declare CLI-sourced params,
       with a few-shot example
-- [ ] `examples/calculator.md` compiles and runs correctly end-to-end
 
 **Verification:**
-- [ ] `cargo test` offline-green; clippy clean; live run of
-      `examples/calculator.md` against a real provider (user-run, same
-      protocol as Checkpoint C)
+- [ ] `cargo test` offline-green; clippy clean
+- [ ] New e2e test passing real `argv` to the compiled binary and
+      asserting on stdout
 
-**Dependencies:** SPEC Open Question 5 resolved. (String-comparison
-prerequisite — `str` as a general, comparable value outside `print` — is
-already shipped, ahead of this task, specifically to unblock
-`calculator.md`'s string-routing logic.)
-**Files likely touched:** `src/lower.rs`, `src/frontend/prompt.rs`
+**Dependencies:** None (independent of Task 24 — the happy path never
+calls `exit`). String-comparison prerequisite (`str` as a general,
+comparable value outside `print`) already shipped, ahead of this task, to
+unblock `calculator.md`'s string-routing logic.
+**Files likely touched:** `src/hir.rs`, `src/lower.rs`,
+`src/frontend/prompt.rs`, `tests/fixtures/*`, `tests/e2e_backend.rs`
 **Estimated scope:** M
+
+---
+
+## Task 26: `main` CLI arguments — validation errors
+
+**Description:** Per SPEC Open Question 5 (resolved 2026-07-16): on a
+wrong `argc` or a failed `integer`/`float` parse, print a message to
+stderr and call `exit(1)` (Task 24) — not `abort()`, since this is
+ordinary, expected input validation, not an internal invariant violation,
+matching `calculator.md`'s own divide-by-zero idiom. Builds directly on
+Task 25's argv-reading prologue.
+
+Wrong arg count: compare `%argc` against the compile-time-known `1 +
+<declared param count>` up front, before reading any `argv` entry (avoids
+any out-of-bounds `argv` read on a short count); on mismatch, print an
+error naming expected vs. actual counts, then `exit(1)`. Failed numeric
+parse: `strtoll`/`strtod` take an `endptr` out-parameter — pass a real
+stack slot instead of Task 25's null, and check whether it equals the
+input pointer itself (zero characters consumed) to detect "not a valid
+number"; on failure, print an error naming the argument (by declared
+name, known at compile time) and its actual string value, then `exit(1)`.
+**Message delivery: `dprintf(2, fmt, ...)`, not `fprintf(stderr, ...)`** —
+`stderr` as a directly-linkable global symbol differs between glibc
+(`stderr`) and Darwin/BSD libc (`__stderrp`); `dprintf(fd, fmt, ...)` is
+POSIX, portable across both, and variadic exactly like the already-
+declared `printf`, reusing the same format-string-constant machinery
+(`ctx.intern_string` + the `.fmt.*` global pattern). `declare i32
+@dprintf(i32, ptr, ...)`. Every message's static text (expected count,
+param names) is baked directly into the format string at compile time —
+only the *actual* runtime value (`argc`, or the offending `argv` string)
+needs a `%d`/`%s` placeholder.
+
+**Acceptance criteria:**
+- [ ] Running the compiled binary with too few/many arguments prints an
+      error naming expected vs. actual count to stderr and exits `1`,
+      without reading past the end of `argv`
+- [ ] Running with a non-numeric string for an `integer`/`float` param
+      prints an error naming the offending argument (and its value) to
+      stderr and exits `1`
+- [ ] Well-formed `argv` (Task 25's case) is completely unaffected — same
+      output, same exit code as before this task
+- [ ] e2e fixtures: one wrong-argc run, one bad-numeric-parse run, both
+      asserting on stderr content and exit code `1`
+
+**Verification:**
+- [ ] `cargo test` offline-green; clippy clean
+
+**Dependencies:** Task 24 (`exit`), Task 25 (argv-reading prologue to
+attach the checks to).
+**Files likely touched:** `src/lower.rs`, `tests/e2e_backend.rs`
+**Estimated scope:** M
+
+---
+
+## Checkpoint J: `calculator.md` works end-to-end
+
+- [ ] `cargo test` offline-green; clippy clean (Tasks 24-26 combined)
+- [ ] `examples/calculator.md` compiles, links, and runs correctly against
+      a real provider (live, **user-run**, same protocol as the existing
+      Checkpoint C/F/H live-check convention) — `add`/`sub`/`mul` route
+      correctly on the `operation` string argument, divide-by-zero prints
+      and exits `1`, wrong/malformed CLI args print and exit `1`
+- [ ] SPEC.md's Open Question 5 marked resolved; the Post-MVP Language
+      Features section reflects the shipped design (not just the proposal)
 
 ---
 

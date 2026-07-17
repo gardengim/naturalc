@@ -41,8 +41,7 @@ Details, acceptance criteria, and verification per task: `tasks/plan.md`.
 - [x] **Checkpoint G:** array fixture e2e green; runtime OOB index traps with nonzero exit
 - [ ] Task 19: Structs — HIR schema + validation (M)
 - [ ] Task 20: Structs — lowering + e2e (M)
-- [x] Task 20.5: `str` operands for `Eq`/`Ne`/`Lt`/`Le`/`Gt`/`Ge` — content/lexicographic comparison via `strcmp`, matching Rust's `str` semantics; `str` values usable outside `print` (S) — prerequisite for Task 24, unblocks `calculator.md`'s string-routing logic
-- [ ] Task 24: CLI arguments to `main` (M) — **blocked: SPEC Open Question 5 (runtime error-handling shape for wrong `argc`/failed numeric parse) must be resolved first**
+- [x] Task 20.5: `str` operands for `Eq`/`Ne`/`Lt`/`Le`/`Gt`/`Ge` — content/lexicographic comparison via `strcmp`, matching Rust's `str` semantics; `str` values usable outside `print` (S) — prerequisite for Task 25, unblocks `calculator.md`'s string-routing logic
 - [ ] **Checkpoint H:** SPEC "Post-MVP Language Features" criteria met; every HIR node kind has a lowering test; live combined check (user-run)
 
 ## Phase 7: Model selection & reasoning effort (post-MVP; SPEC "Model Selection & Reasoning Effort" section)
@@ -50,3 +49,9 @@ Details, acceptance criteria, and verification per task: `tasks/plan.md`.
 - [x] Task 22: `--list-models` (static, live-shaped signature) (S)
 - [ ] Task 23: `--effort` reasoning-effort flag, threaded per-provider (M) — **blocked: SPEC Open Question 4 (per-provider wire mapping) must be resolved first**
 - [ ] **Checkpoint I:** SPEC "Model Selection & Reasoning Effort" criteria met; `cargo test` offline-green; live check that `--model` actually changes the model a live call hits (user-run)
+
+## Phase 8: CLI arguments to `main` (post-MVP; SPEC "Post-MVP Language Features" §5)
+- [ ] Task 24: `exit(code)` intrinsic — callable from any function, terminates the current basic block like `return` (S) — surfaced by `calculator.md`'s divide-by-zero branch, which needs it
+- [ ] Task 25: `main` CLI arguments — happy path — `argv[1..]` positionally threaded into `main`'s declared `i64`/`f64`/`str` params via `strtoll`/`strtod`; `bool`/array/struct params rejected at validation (M)
+- [ ] Task 26: `main` CLI arguments — validation errors — wrong `argc` or failed numeric parse → `dprintf(2, ...)` + `exit(1)` (Task 24), per resolved SPEC Open Question 5 (M) — depends on Tasks 24 and 25
+- [ ] **Checkpoint J:** `cargo test` offline-green; clippy clean; live run of `examples/calculator.md` against a real provider (user-run, same protocol as Checkpoint C) — `add`/`sub`/`mul` route correctly, divide-by-zero and malformed CLI args both print + exit `1`
