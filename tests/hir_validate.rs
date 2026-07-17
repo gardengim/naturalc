@@ -80,6 +80,50 @@ fn string_eq_fixture_parses_and_validates() {
 }
 
 #[test]
+fn exit_intrinsic_fixture_parses_and_validates() {
+    let json = fixture("exit_intrinsic.json");
+    let module = hir::parse_module(&json).expect("exit_intrinsic fixture should parse and validate");
+
+    assert_eq!(module.name, "main");
+}
+
+#[test]
+fn exit_inside_if_fixture_parses_and_validates() {
+    let json = fixture("exit_inside_if.json");
+    let module = hir::parse_module(&json).expect("exit_inside_if fixture should parse and validate");
+
+    assert_eq!(module.name, "main");
+}
+
+#[test]
+fn exit_with_wrong_arity_is_a_semantic_error() {
+    let json = fixture("exit_intrinsic.json").replace(
+        r#""args": [ { "kind": "int_lit", "value": 2, "ty": "i64" } ]"#,
+        r#""args": []"#,
+    );
+    let err = hir::parse_module(&json).expect_err("exit() with 0 args should be a semantic error");
+    let HirError::Semantic(message) = err else {
+        panic!("expected a semantic error, got {err:?}");
+    };
+    assert!(message.contains("exit"), "message should name `exit`: {message}");
+    assert!(!message.contains("unresolved"), "should be an arity error, not \"unresolved function\": {message}");
+}
+
+#[test]
+fn exit_with_non_i64_argument_is_a_semantic_error() {
+    let json = fixture("exit_intrinsic.json").replace(
+        r#"{ "kind": "int_lit", "value": 2, "ty": "i64" }"#,
+        r#"{ "kind": "str_lit", "value": "2", "ty": "str" }"#,
+    );
+    let err = hir::parse_module(&json).expect_err("exit(str) should be a semantic error");
+    let HirError::Semantic(message) = err else {
+        panic!("expected a semantic error, got {err:?}");
+    };
+    assert!(message.contains("exit"), "message should name `exit`: {message}");
+    assert!(!message.contains("unresolved"), "should be a type error, not \"unresolved function\": {message}");
+}
+
+#[test]
 fn concat_outside_a_print_argument_is_rejected_with_a_semantic_error() {
     let json = fixture("malformed_concat_outside_print.json");
     let err = hir::parse_module(&json).expect_err("concat in a let value should fail validation");

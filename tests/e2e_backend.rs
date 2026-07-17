@@ -82,6 +82,25 @@ fn string_eq_fixture_compares_strings_by_content_not_pointer_identity() {
 }
 
 #[test]
+fn exit_intrinsic_terminates_the_process_with_the_given_code() {
+    let Some((stdout, code)) = compile_and_run("exit_intrinsic.json") else {
+        return;
+    };
+    // "after\n" is dead code following the exit(2) call -- it must never run.
+    assert_eq!(stdout, "before\n");
+    assert_eq!(code, 2);
+}
+
+#[test]
+fn exit_inside_an_untaken_if_branch_does_not_stop_the_containing_block() {
+    let Some((stdout, code)) = compile_and_run("exit_inside_if.json") else {
+        return;
+    };
+    assert_eq!(stdout, "reached\n");
+    assert_eq!(code, 0);
+}
+
+#[test]
 fn arrays_fixture_builds_a_list_and_prints_each_element_via_index() {
     let Some((stdout, code)) = compile_and_run("arrays.json") else {
         return;

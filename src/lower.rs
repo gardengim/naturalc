@@ -17,7 +17,9 @@ use std::collections::HashMap;
 
 use thiserror::Error;
 
-use crate::hir::{BinOp, Expr, Function, Module, Param, Stmt, Ty, PRINT_INTRINSIC, TO_STR_INTRINSIC};
+use crate::hir::{
+    BinOp, EXIT_INTRINSIC, Expr, Function, Module, Param, Stmt, Ty, PRINT_INTRINSIC, TO_STR_INTRINSIC,
+};
 
 /// Errors produced while lowering HIR to LLVM IR text.
 #[derive(Debug, Error)]
@@ -98,6 +100,8 @@ pub fn lower_module(module: &Module) -> Result<String, LowerError> {
     // Used only for the array-index bounds trap -- `noreturn` lets LLVM
     // treat the block after a call to it as genuinely unreachable.
     out.push_str("declare void @abort() noreturn\n");
+    // Backs the `exit(code)` intrinsic.
+    out.push_str("declare void @exit(i32) noreturn\n");
     // Backs `str` comparison (`Eq`..`Ge`): content/lexicographic comparison
     // of the two null-terminated buffers, the same semantics as Rust's
     // `str` `PartialEq`/`PartialOrd`.
@@ -252,7 +256,9 @@ fn lower_stmts(
     for stmt in stmts {
         match stmt {
             Stmt::Expr { expr } => {
-                lower_print_call(expr, ctx, instructions, reg, locals)?;
+                if lower_stmt_expr(expr, ctx, instructions, reg, locals)? {
+                    return Ok(true);
+                }
             }
             Stmt::Return { value } => {
                 instructions.push(lower_return(value, is_entry, ret_ty, ctx, reg, locals)?);
@@ -373,13 +379,20 @@ fn lower_while(
     Ok(())
 }
 
-fn lower_print_call(
+/// Lowers a `Stmt::Expr`'s expression -- either `print(...)` or
+/// `exit(...)`, the only two expressions the language currently allows to
+/// appear as a bare statement. Returns `true` if this statement
+/// unconditionally terminates the current basic block (only `exit` does
+/// this -- mirrors `Stmt::Return`'s `true` in `lower_stmts`), `false`
+/// otherwise, so callers know whether to keep lowering the rest of the
+/// containing statement list.
+fn lower_stmt_expr(
     expr: &Expr,
     ctx: &mut LowerCtx,
     instructions: &mut Vec<String>,
     reg: &mut usize,
     locals: &Locals,
-) -> Result<(), LowerError> {
+) -> Result<bool, LowerError> {
     match expr {
         Expr::Call { callee, args, .. } if callee == PRINT_INTRINSIC => {
             if args.len() != 1 {
@@ -390,25 +403,40 @@ fn lower_print_call(
             }
             let arg = &args[0];
             match arg.ty() {
-                Ty::Str => lower_print_piece(arg, ctx, instructions, reg, locals),
+                Ty::Str => lower_print_piece(arg, ctx, instructions, reg, locals)?,
                 Ty::I64 => {
                     let operand = lower_expr(arg, ctx, instructions, reg, locals)?;
                     instructions.push(format!(
                         "  call i32 (ptr, ...) @printf(ptr @.fmt.i64, i64 {operand})"
                     ));
-                    Ok(())
                 }
                 Ty::F64 => {
                     let operand = lower_expr(arg, ctx, instructions, reg, locals)?;
                     instructions.push(format!(
                         "  call i32 (ptr, ...) @printf(ptr @.fmt.f64, double {operand})"
                     ));
-                    Ok(())
                 }
-                other => Err(LowerError::Unsupported(format!(
-                    "print does not support arguments of type {other:?}"
-                ))),
+                other => {
+                    return Err(LowerError::Unsupported(format!(
+                        "print does not support arguments of type {other:?}"
+                    )))
+                }
             }
+            Ok(false)
+        }
+        Expr::Call { callee, args, .. } if callee == EXIT_INTRINSIC => {
+            if args.len() != 1 {
+                return Err(LowerError::Unsupported(format!(
+                    "exit called with {} arguments; expected 1",
+                    args.len()
+                )));
+            }
+            let operand = lower_expr(&args[0], ctx, instructions, reg, locals)?;
+            let code = next_reg(reg);
+            instructions.push(format!("  {code} = trunc i64 {operand} to i32"));
+            instructions.push(format!("  call void @exit(i32 {code})"));
+            instructions.push("  unreachable".to_string());
+            Ok(true)
         }
         other => Err(LowerError::Unsupported(format!(
             "expression statement `{other:?}` not yet supported"

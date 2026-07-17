@@ -38,6 +38,16 @@ pub const PRINT_INTRINSIC: &str = "print";
 /// flattens a print-argument concat tree into a sequence of `printf` calls.
 pub const TO_STR_INTRINSIC: &str = "to_str";
 
+/// Name of the built-in process-exit intrinsic. Like [`PRINT_INTRINSIC`],
+/// it is not declared via `imports`. Takes exactly one argument of type
+/// [`Ty::I64`] (the process exit code) and returns [`Ty::Unit`]. Unlike
+/// `to_str`, it has no position restriction -- it's meaningful as an
+/// ordinary statement in any function, not just inside a `print` call's
+/// argument expression. A call to it terminates the process immediately;
+/// lowering treats it as a block terminator, the same way `Stmt::Return`
+/// already is (see `lower.rs`).
+pub const EXIT_INTRINSIC: &str = "exit";
+
 /// A value type in the HIR. `Array` makes this recursive (via `Box`), so
 /// `Ty` is no longer `Copy` -- every call site that used to rely on an
 /// implicit copy (`*some_ty_ref`) now needs an explicit `.clone()`. Cloning
@@ -647,6 +657,28 @@ fn validate_expr(
                 if *ty != Ty::Str {
                     return Err(HirError::Semantic(format!(
                         "in function `{in_function}`: `{TO_STR_INTRINSIC}` call declared as returning {ty:?}, expected str"
+                    )));
+                }
+                return Ok(());
+            }
+
+            if callee == EXIT_INTRINSIC {
+                if args.len() != 1 {
+                    return Err(HirError::Semantic(format!(
+                        "in function `{in_function}`: `{EXIT_INTRINSIC}` expects 1 argument(s), got {}",
+                        args.len()
+                    )));
+                }
+                validate_expr(&args[0], scope, local_sigs, import_sigs, struct_sigs, in_function, false)?;
+                if args[0].ty() != Ty::I64 {
+                    return Err(HirError::Semantic(format!(
+                        "in function `{in_function}`: `{EXIT_INTRINSIC}` does not support arguments of type {:?}",
+                        args[0].ty()
+                    )));
+                }
+                if *ty != Ty::Unit {
+                    return Err(HirError::Semantic(format!(
+                        "in function `{in_function}`: `{EXIT_INTRINSIC}` call declared as returning {ty:?}, expected unit"
                     )));
                 }
                 return Ok(());
