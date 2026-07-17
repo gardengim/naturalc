@@ -898,6 +898,113 @@ control flow, new for ADTs/heap), `src/frontend/prompt.rs` (full
 `examples/*` using `if`/`while`/`struct` today, `tests/hir_validate.rs`,
 `tests/e2e_backend.rs`.
 
+## Compilation Configuration: `.env` support (Post-MVP, confirmed 2026-07-17)
+
+**Objective:** naturalc's only real "configuration" today is provider
+credentials and model overrides, all read from real process environment
+variables (`ANTHROPIC_API_KEY`, `CLAUDE_MODEL`, `OPENAI_API_KEY`,
+`OPENAI_BASE_URL`, `OPENAI_MODEL`, `GEMINI_API_KEY`, `GEMINI_MODEL`) —
+see "Model Selection & Reasoning Effort" above. This is deliberately
+**not** a general compiler-configuration feature (no `-O`/`-o`/`--emit`
+env-var overrides, no naturalc-specific config file/schema) — those are
+already CLI-flag-only with sane defaults and don't need it. The one real
+gap: a developer has no convenient, per-project way to set these without
+either exporting them in their shell profile (leaks across projects) or
+retyping `--api-key` on every invocation (the project's own
+`tasks/plan.md` Task 9 note explicitly avoids ever typing a raw key into
+an agent tool call, for the same reason it shouldn't need to go in shell
+history either).
+
+Comparison against other compilers (informs the "no bespoke config file"
+decision below): gcc/clang/rustc are CLI-flag-only — `CFLAGS`/`RUSTFLAGS`
+are build-tool (make/cargo) conventions, not read by the compiler binary
+itself, and none of them has a compiler-level *project* config file
+(`Cargo.toml`/`.cargo/config.toml` belong to cargo, not `rustc`). `go
+build` reads env vars directly plus `go env -w`, which persists to a
+*user-level* file, not a project one. None of these deal with secrets.
+naturalc's actual need — credentials + model selection — is closer to how
+credential-bearing CLIs (`gh`, `aws`, `stripe`) layer flag → env var → a
+config/credentials file, which is the shape this section adopts, scoped
+to exactly the env vars already documented above.
+
+- **New dependency:** [`dotenvy`](https://crates.io/crates/dotenvy) (the
+  maintained fork of the unmaintained `dotenv` crate) — the de facto
+  standard `.env` loader in the Rust ecosystem.
+- **Load point:** `src/main.rs`, once, before any other startup logic
+  (argument parsing, provider selection). Not in library code (`src/
+  frontend/mod.rs` etc.) — `cargo test`'s unit/integration tests call
+  library functions directly or spawn the compiled binary from a
+  temp-dir cwd (see `tests/cli_flags.rs`/`tests/e2e_backend.rs`), never
+  through `main()`'s own startup path, so this cannot affect test
+  hermeticity by construction, not just by convention.
+- **Scope: current working directory only, no parent-directory search.**
+  Explicitly load `./.env` (e.g. `dotenvy::from_path(".env")`), never
+  `dotenvy::dotenv()`'s default behavior of walking up parent
+  directories — that default risks silently picking up an unrelated
+  `.env` from a parent directory (a different project's secrets) when
+  naturalc is invoked from a nested working directory. A missing `./.env`
+  is not an error (silently proceed, same as today with no file); a
+  `./.env` that exists but fails to parse (malformed syntax) **is** a
+  clear usage error to stderr, exit code 2 — consistent with the
+  project's "never silently drop a diagnosable problem" stance elsewhere
+  (e.g. LLM diagnostics), not silently ignored like a missing file would
+  be, since a malformed file the user clearly intended to use is a real
+  mistake worth surfacing.
+- **Precedence, extending (not replacing) the existing chain:** `--api-key`/
+  `--model` flag > real OS environment variable (set before naturalc ran)
+  > `.env`-loaded variable > provider's built-in `DEFAULT_MODEL` constant.
+  This is standard `.env`-loader semantics (a real env var already set
+  always wins over the file) layered under the precedence "Model
+  Selection & Reasoning Effort" already established — no existing
+  precedence rule changes, `.env` only ever fills in a variable that
+  would otherwise be unset.
+- **Never logged.** `.env`-sourced values flow through the exact same
+  `std::env::var(...)` calls every provider frontend already makes
+  (`claude.rs`/`openai.rs`/`gemini.rs`) — no new code path that could
+  accidentally print a key. `-v` output and `Debug for Args` continue
+  redacting `--api-key` exactly as today; nothing about `.env` changes
+  what gets logged, only what populates the environment before those
+  existing reads happen.
+- **`.env` added to `.gitignore`** — same treatment as `/.naturalc` (the
+  HIR cache directory): a per-developer local file, never committed.
+
+**Acceptance criteria:**
+- [ ] With no `.env` file present, behavior is byte-for-byte identical to
+      today (no regression)
+- [ ] A `.env` file in the cwd setting e.g. `ANTHROPIC_API_KEY=...` is
+      picked up when the real environment variable is unset, verified by
+      a live run (same "agent never types a key" protocol as every other
+      live check in this project)
+- [ ] A real OS environment variable already set takes precedence over
+      the same key present in `.env` (offline-testable: set an env var
+      in the test process, write a conflicting `.env`, assert the env
+      var's value wins)
+- [ ] A malformed `.env` (e.g. a line with no `=`) produces a clear
+      usage error and exit code 2, not a panic or a silently-ignored file
+- [ ] `.env` is listed in `.gitignore`
+- [ ] `cargo test` behavior is unaffected whether or not a `.env` file
+      exists at the repo root (verifies the "main.rs-only load point"
+      design decision actually holds, not just that it's intended to)
+
+**Boundaries specific to this feature:**
+- **Always:** load `.env` from the cwd only, before any other startup
+  logic; let a real environment variable win over the same key in
+  `.env`; keep `.env` out of version control.
+- **Ask first:** any parent-directory search behavior, a `--env-file`
+  flag to point at a different path, or extending `.env` coverage beyond
+  the provider env vars already documented in "Model Selection &
+  Reasoning Effort" (e.g. never make `-O`/`-o`/`--emit`/cache-directory
+  configurable this way without a separate, explicit decision) — this
+  section's scope is deliberately narrow.
+- **Never:** add a naturalc-specific configuration file or schema (e.g.
+  `naturalc.toml`, `.naturalcrc`) — explicitly rejected in favor of the
+  plain `.env` convention already familiar from every other ecosystem;
+  log or echo a value sourced from `.env` anywhere `-v`/`Debug` output
+  doesn't already redact the equivalent CLI flag.
+
+**Dependencies:** none. **Files likely touched:** `Cargo.toml` (+
+`dotenvy`), `src/main.rs`, `.gitignore`, `tests/cli_flags.rs`.
+
 ## Project Structure
 
 ```

@@ -177,6 +177,14 @@ wire-format open question resolved first — see SPEC Open Question 4).
 - [x] No `StructDef`/`Ty::Struct` anywhere in the repo; all SPEC.md automatable acceptance criteria met
 - [ ] Live check (user-run): plain-English recursive-data-structure input compiles and runs correctly
 
+### Phase 11: Compilation configuration (post-MVP; SPEC "Compilation Configuration: `.env` support", confirmed 2026-07-17)
+
+- [ ] Task 32: `.env` support via `dotenvy` (cwd-only, non-overriding)
+
+### Checkpoint M: `.env` support complete
+- [ ] Acceptance criteria met; `cargo test` offline-green; clippy clean
+- [ ] Live check (user-run): `.env`-supplied credential works end-to-end; real shell env var overrides a conflicting `.env` value
+
 ## Task Details
 
 ---
@@ -1434,6 +1442,108 @@ have made that assertion vacuous the moment Task 31 landed.
 - [ ] Live check (user-run): a plain-English input describing a recursive
       data structure (e.g. "build a list of the first 5 squares and sum
       them") compiles and runs correctly against a real provider
+
+---
+
+## Task 32: `.env` support via `dotenvy` (cwd-only, non-overriding)
+
+**Description:** Per SPEC.md "Compilation Configuration: `.env` support".
+`Cargo.toml`: add `dotenvy` (latest stable 0.15.x). `src/main.rs`: new
+`load_dotenv()` function, called as the very first statement in `main()`
+(before `Args::parse()` — nothing about argument parsing itself reads env
+vars, so ordering only matters relative to
+`frontend::select_provider`/`build_frontend`, but "first thing" is
+simplest and matches the spec's "before any other startup logic"):
+
+```rust
+fn load_dotenv() {
+    match dotenvy::from_path(".env") {
+        Ok(_) => {}
+        Err(dotenvy::Error::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            eprintln!("naturalc: failed to load `.env`: {e}");
+            std::process::exit(2);
+        }
+    }
+}
+```
+
+`dotenvy::from_path` (not `dotenv()`, which walks parent directories, and
+not `from_path_override`, which would overwrite real env vars already
+set) is the exact call SPEC.md's two boundaries need: cwd-only,
+non-overriding — `dotenvy` already implements "a real env var always
+wins over `.env`" as its own default behavior, so no custom precedence
+logic needs writing. A missing file is `Err(Io(NotFound))` — silently
+continue. Any other error (malformed syntax, a directory named `.env`,
+permission denied) is a clear message + exit code 2, matching the
+project's existing "0 success, 1 compile error, 2 usage error"
+convention. `.gitignore`: add `.env` (one line, alongside the existing
+`/target` and `/.naturalc`).
+
+*Testing note:* this codebase deliberately avoids mutating real process
+env vars inside `cargo test` (see `src/frontend/gemini.rs`'s
+`model_override_is_honored` and friends, which construct `GeminiFrontend`
+directly via `from_config` rather than setting real env vars — tests run
+in parallel within one process, and env vars are global mutable state a
+`set_var` in one test could race against another). `dotenvy::from_path`
+mutates real env vars as a side effect of parsing, so it can't be
+unit-tested in-process either without the same risk. Both new tests below
+use `tests/cli_flags.rs`'s existing pattern of spawning the compiled
+binary (`Command::new(env!("CARGO_BIN_EXE_naturalc"))`) with a controlled
+`.current_dir` — the child process's env changes die with it, no race
+with the test process itself.
+
+**Acceptance criteria:**
+- [ ] No `.env` file present → behavior unchanged (existing `cargo test`
+      suite, which never creates a `.env`, stays green as-is — this is
+      the "no regression" proof, not a new assertion)
+- [ ] New integration test in `tests/cli_flags.rs`: a temp dir with no
+      `.env`, running `naturalc --list-models` there (`.current_dir`,
+      needs no input files, no network, no key) exits 0 with normal
+      output — proves the missing-file path is a true no-op end to end
+- [ ] New integration test: a temp dir with a malformed `.env` (e.g. a
+      line with no `=`), same `--list-models` invocation, exits 2 with a
+      clear stderr message mentioning `.env` — proves malformed input is
+      surfaced, not silently ignored or a panic
+- [ ] `.env` is listed in `.gitignore`
+- [ ] `cargo clippy -- -D warnings` clean
+
+**Explicitly deferred to a live check, not an offline test (documented
+here, not silently skipped):** whether a `.env`-supplied credential that
+isn't in the real environment actually gets picked up by
+`frontend::select_provider`/`build_frontend` and reaches the right
+provider — this needs either a real network call or mutating the test
+process's own env vars (the exact risk this codebase's existing
+`--api-key`/`--model` precedence tests already deliberately avoid).
+User-run protocol, same as every other live check in this project:
+create a `.env` with e.g. `GEMINI_API_KEY=<key>` in a scratch directory,
+run `naturalc <input> -o out --provider gemini` from there with no
+`GEMINI_API_KEY` in the real shell environment, confirm it works; then
+also export a *different* (invalid) `GEMINI_API_KEY` in the real shell on
+top of a valid one in `.env` and confirm the real env var's value is what
+actually gets used (surfaces as an auth error from the provider, proving
+the shell's value won).
+
+**Verification:**
+- [ ] `cargo test` offline-green (existing suite + the two new
+      `cli_flags.rs` tests)
+- [ ] `cargo clippy -- -D warnings` clean
+- [ ] Live check per the note above (user-run)
+
+**Dependencies:** none.
+**Files touched:** `Cargo.toml`, `src/main.rs`, `.gitignore`,
+`tests/cli_flags.rs`.
+**Estimated scope:** S
+
+---
+
+## Checkpoint M: `.env` support complete
+
+- [ ] `.env` support acceptance criteria above all met; `cargo test`
+      offline-green; clippy clean
+- [ ] Live check (user-run): a `.env`-supplied credential works
+      end-to-end, and a real shell env var overrides a conflicting `.env`
+      value
 
 ---
 

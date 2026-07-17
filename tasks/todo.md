@@ -80,3 +80,16 @@ the mechanism that closes the practical gap in Turing-completeness
 - [x] Task 30: ADT lowering -- tagged unions, non-recursive (`Shape` fixture/example) (M) -- also un-blocked `structs.json`'s e2e test automatically (single-variant ADTs share the same lowering path)
 - [x] Task 31: `Box`/`Unbox` lowering (heap) + recursive ADT e2e (`List` fixture/example) -- the Turing-completeness proof (M)
 - [~] **Checkpoint L:** no `StructDef`/`Ty::Struct` anywhere in the repo; all SPEC.md "Turing-Complete Core" acceptance criteria met; `cargo test` offline-green (131+2+5+27+59, zero ignored); clippy clean -- done. Live check (user-run) still pending, same protocol as every prior checkpoint
+
+## Phase 11: Compilation configuration (post-MVP; SPEC "Compilation Configuration: `.env` support", confirmed 2026-07-17)
+
+`.env` file support (cwd only, no parent-directory search) to fill in
+whichever of the already-documented provider env vars aren't already set
+in the real environment -- not a general compiler-config mechanism, no
+bespoke schema, per explicit "no compiler-dedicated config file" scope
+decision. `dotenvy::from_path` already implements the required "real env
+always wins" precedence as its own default, so no custom logic needed for
+that part. Details, acceptance criteria, and verification: `tasks/plan.md`.
+
+- [ ] Task 32: `.env` support via `dotenvy` (cwd-only, non-overriding) (S)
+- [ ] **Checkpoint M:** acceptance criteria met; `cargo test` offline-green; clippy clean; live check (user-run) pending
