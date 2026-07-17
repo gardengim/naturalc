@@ -1,0 +1,25 @@
+{
+  "name": "main",
+  "exports": [],
+  "imports": [],
+  "functions": [
+    {
+      "name": "main",
+      "params": [],
+      "ret_ty": "i64",
+      "body": [
+        {
+          "kind": "cond_jump",
+          "cond": { "kind": "int_lit", "value": 0, "ty": "i64" },
+          "if_true": "l0",
+          "if_false": "l0"
+        },
+        { "kind": "label", "name": "l0" },
+        {
+          "kind": "return",
+          "value": { "kind": "int_lit", "value": 0, "ty": "i64" }
+        }
+      ]
+    }
+  ]
+}

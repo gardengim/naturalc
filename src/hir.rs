@@ -177,7 +177,13 @@ impl Expr {
     }
 }
 
-/// A statement within a function body.
+/// A statement within a function body. A function body is a *flat*
+/// sequence — there is no nested block structure. Control flow is
+/// expressed via `Label`/`Jump`/`CondJump`, primitives that map 1:1 to
+/// LLVM basic blocks (see `lower.rs`); [`validate`] enforces that every
+/// jump target resolves to a same-function `Label`, and that every
+/// `Return`/`Jump`/`CondJump` is immediately followed by a `Label` or the
+/// end of the body (no dead code, no implicit fallthrough return).
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Stmt {
@@ -201,18 +207,21 @@ pub enum Stmt {
         name: String,
         value: Expr,
     },
-    /// A conditional. `cond` must have type [`Ty::Bool`]. `else_branch` is
-    /// empty when there is no `else` clause.
-    If {
-        cond: Expr,
-        then: Vec<Stmt>,
-        #[serde(rename = "else", default)]
-        else_branch: Vec<Stmt>,
+    /// Marks a jump target. Names are unique within a function.
+    Label {
+        name: String,
     },
-    /// A loop that runs `body` while `cond` (type [`Ty::Bool`]) holds.
-    While {
+    /// Unconditional jump to a `Label` in the same function — forward or
+    /// backward.
+    Jump {
+        target: String,
+    },
+    /// Conditional jump. `cond` must have type [`Ty::Bool`]; `if_true` and
+    /// `if_false` must each name a `Label` in the same function.
+    CondJump {
         cond: Expr,
-        body: Vec<Stmt>,
+        if_true: String,
+        if_false: String,
     },
 }
 
@@ -416,9 +425,14 @@ pub fn validate(module: &Module) -> Result<(), HirError> {
             .iter()
             .map(|p| (p.name.as_str(), p.ty.clone()))
             .collect();
-        for stmt in &function.body {
-            validate_stmt(stmt, &mut scope, &local_sigs, &import_sigs, &struct_sigs, &function.name)?;
-        }
+        validate_function_body(
+            &function.body,
+            &mut scope,
+            &local_sigs,
+            &import_sigs,
+            &struct_sigs,
+            &function.name,
+        )?;
     }
     Ok(())
 }
@@ -490,96 +504,129 @@ fn check_no_self_reference(
     visit(start, start, struct_sigs, &mut visited)
 }
 
-fn validate_stmt<'a>(
-    stmt: &'a Stmt,
+/// Validates a function's flat statement body. Two passes, since a
+/// `Jump`/`CondJump` target may be a `Label` appearing later in the list
+/// (a backward jump, e.g. a loop's back-edge, is exactly as legal as a
+/// forward one) — pass 1 collects every `Label` name up front (erroring on
+/// a duplicate); pass 2 walks the body in declaration order, validating
+/// each statement's own expressions (`scope` threads straight through,
+/// unlike the old per-branch scope-cloning this replaced — there is no
+/// nesting left to clone a scope for), resolving jump targets against the
+/// pass-1 label set, and enforcing termination discipline: a
+/// `Return`/`Jump`/`CondJump` must be immediately followed by a `Label` or
+/// the end of the body, and the body itself must end in one of those
+/// three (no implicit fallthrough return, no dead code after a
+/// terminator).
+///
+/// None of a statement's own expressions (a let/assign value, a cond_jump
+/// condition, a return value, or a bare expression statement) are
+/// themselves "inside a print call's argument" -- that context only
+/// starts once `validate_expr` recognizes it's looking at `print`'s own
+/// argument, so every call from here passes `in_print_arg: false`.
+fn validate_function_body<'a>(
+    body: &'a [Stmt],
     scope: &mut HashMap<&'a str, Ty>,
     local_sigs: &HashMap<&str, (Vec<Ty>, Ty)>,
     import_sigs: &HashMap<&str, (Vec<Ty>, Ty)>,
     struct_sigs: &HashMap<&str, &StructDef>,
     in_function: &str,
 ) -> Result<(), HirError> {
-    // None of a statement's own expressions (a let/assign value, an if/while
-    // condition, a return value, or a bare expression statement) are
-    // themselves "inside a print call's argument" -- that context only
-    // starts once `validate_expr` recognizes it's looking at `print`'s own
-    // argument, so every call from here passes `in_print_arg: false`.
-    match stmt {
-        Stmt::Expr { expr } => {
-            validate_expr(expr, scope, local_sigs, import_sigs, struct_sigs, in_function, false)
+    let mut labels: HashSet<&str> = HashSet::new();
+    for stmt in body {
+        if let Stmt::Label { name } = stmt
+            && !labels.insert(name.as_str())
+        {
+            return Err(HirError::Semantic(format!(
+                "in function `{in_function}`: duplicate label `{name}`"
+            )));
         }
-        Stmt::Return { value: Some(expr) } => {
-            validate_expr(expr, scope, local_sigs, import_sigs, struct_sigs, in_function, false)
+    }
+
+    for (i, stmt) in body.iter().enumerate() {
+        match stmt {
+            Stmt::Label { .. } => {}
+            Stmt::Jump { target } => {
+                if !labels.contains(target.as_str()) {
+                    return Err(HirError::Semantic(format!(
+                        "in function `{in_function}`: jump to unresolved label `{target}`"
+                    )));
+                }
+            }
+            Stmt::CondJump { cond, if_true, if_false } => {
+                validate_expr(cond, scope, local_sigs, import_sigs, struct_sigs, in_function, false)?;
+                if cond.ty() != Ty::Bool {
+                    return Err(HirError::Semantic(format!(
+                        "in function `{in_function}`: cond_jump condition must be bool, got {:?}",
+                        cond.ty()
+                    )));
+                }
+                for target in [if_true, if_false] {
+                    if !labels.contains(target.as_str()) {
+                        return Err(HirError::Semantic(format!(
+                            "in function `{in_function}`: cond_jump target `{target}` is not a label in this function"
+                        )));
+                    }
+                }
+            }
+            Stmt::Expr { expr } => {
+                validate_expr(expr, scope, local_sigs, import_sigs, struct_sigs, in_function, false)?;
+            }
+            Stmt::Return { value: Some(expr) } => {
+                validate_expr(expr, scope, local_sigs, import_sigs, struct_sigs, in_function, false)?;
+            }
+            Stmt::Return { value: None } => {}
+            Stmt::Let { name, ty, value } => {
+                check_ty_resolves(ty, struct_sigs, &format!("in function `{in_function}`: let `{name}`"))?;
+                validate_expr(value, scope, local_sigs, import_sigs, struct_sigs, in_function, false)?;
+                if *ty == Ty::Unit {
+                    return Err(HirError::Semantic(format!(
+                        "in function `{in_function}`: let `{name}` cannot have type unit"
+                    )));
+                }
+                if value.ty() != *ty {
+                    return Err(HirError::Semantic(format!(
+                        "in function `{in_function}`: let `{name}` declared as {:?} but initializer has type {:?}",
+                        ty,
+                        value.ty()
+                    )));
+                }
+                scope.insert(name.as_str(), ty.clone());
+            }
+            Stmt::Assign { name, value } => {
+                validate_expr(value, scope, local_sigs, import_sigs, struct_sigs, in_function, false)?;
+                let declared_ty = scope.get(name.as_str()).cloned().ok_or_else(|| {
+                    HirError::Semantic(format!(
+                        "in function `{in_function}`: assignment to undeclared variable `{name}`"
+                    ))
+                })?;
+                if value.ty() != declared_ty {
+                    return Err(HirError::Semantic(format!(
+                        "in function `{in_function}`: cannot assign {:?} to `{name}` of type {:?}",
+                        value.ty(),
+                        declared_ty
+                    )));
+                }
+            }
         }
-        Stmt::Return { value: None } => Ok(()),
-        Stmt::Let { name, ty, value } => {
-            check_ty_resolves(ty, struct_sigs, &format!("in function `{in_function}`: let `{name}`"))?;
-            validate_expr(value, scope, local_sigs, import_sigs, struct_sigs, in_function, false)?;
-            if *ty == Ty::Unit {
-                return Err(HirError::Semantic(format!(
-                    "in function `{in_function}`: let `{name}` cannot have type unit"
-                )));
+
+        let is_terminator = matches!(stmt, Stmt::Return { .. } | Stmt::Jump { .. } | Stmt::CondJump { .. });
+        if is_terminator {
+            match body.get(i + 1) {
+                None | Some(Stmt::Label { .. }) => {}
+                Some(_) => {
+                    return Err(HirError::Semantic(format!(
+                        "in function `{in_function}`: unreachable statement immediately follows a terminator without an intervening label"
+                    )));
+                }
             }
-            if value.ty() != *ty {
-                return Err(HirError::Semantic(format!(
-                    "in function `{in_function}`: let `{name}` declared as {:?} but initializer has type {:?}",
-                    ty,
-                    value.ty()
-                )));
-            }
-            scope.insert(name.as_str(), ty.clone());
-            Ok(())
         }
-        Stmt::Assign { name, value } => {
-            validate_expr(value, scope, local_sigs, import_sigs, struct_sigs, in_function, false)?;
-            let declared_ty = scope.get(name.as_str()).cloned().ok_or_else(|| {
-                HirError::Semantic(format!(
-                    "in function `{in_function}`: assignment to undeclared variable `{name}`"
-                ))
-            })?;
-            if value.ty() != declared_ty {
-                return Err(HirError::Semantic(format!(
-                    "in function `{in_function}`: cannot assign {:?} to `{name}` of type {:?}",
-                    value.ty(),
-                    declared_ty
-                )));
-            }
-            Ok(())
-        }
-        Stmt::If { cond, then, else_branch } => {
-            validate_expr(cond, scope, local_sigs, import_sigs, struct_sigs, in_function, false)?;
-            if cond.ty() != Ty::Bool {
-                return Err(HirError::Semantic(format!(
-                    "in function `{in_function}`: if condition must be bool, got {:?}",
-                    cond.ty()
-                )));
-            }
-            // Each branch gets its own scope clone: a `let` inside `then`
-            // must not leak into `else` or past the `if`.
-            let mut then_scope = scope.clone();
-            for stmt in then {
-                validate_stmt(stmt, &mut then_scope, local_sigs, import_sigs, struct_sigs, in_function)?;
-            }
-            let mut else_scope = scope.clone();
-            for stmt in else_branch {
-                validate_stmt(stmt, &mut else_scope, local_sigs, import_sigs, struct_sigs, in_function)?;
-            }
-            Ok(())
-        }
-        Stmt::While { cond, body } => {
-            validate_expr(cond, scope, local_sigs, import_sigs, struct_sigs, in_function, false)?;
-            if cond.ty() != Ty::Bool {
-                return Err(HirError::Semantic(format!(
-                    "in function `{in_function}`: while condition must be bool, got {:?}",
-                    cond.ty()
-                )));
-            }
-            // A `let` inside the loop body must not leak past the loop.
-            let mut body_scope = scope.clone();
-            for stmt in body {
-                validate_stmt(stmt, &mut body_scope, local_sigs, import_sigs, struct_sigs, in_function)?;
-            }
-            Ok(())
-        }
+    }
+
+    match body.last() {
+        Some(Stmt::Return { .. } | Stmt::Jump { .. } | Stmt::CondJump { .. }) => Ok(()),
+        _ => Err(HirError::Semantic(format!(
+            "in function `{in_function}`: function body must end in return, jump, or cond_jump"
+        ))),
     }
 }
 

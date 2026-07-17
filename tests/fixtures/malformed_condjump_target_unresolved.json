@@ -1,0 +1,20 @@
+{
+  "name": "main",
+  "exports": [],
+  "imports": [],
+  "functions": [
+    {
+      "name": "main",
+      "params": [],
+      "ret_ty": "i64",
+      "body": [
+        {
+          "kind": "cond_jump",
+          "cond": { "kind": "bool_lit", "value": true, "ty": "bool" },
+          "if_true": "somewhere",
+          "if_false": "elsewhere"
+        }
+      ]
+    }
+  ]
+}

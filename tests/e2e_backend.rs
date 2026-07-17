@@ -64,6 +64,15 @@ fn hello_world_fixture_compiles_and_runs() {
 }
 
 #[test]
+fn goto_loop_fixture_counts_via_label_jump_cond_jump() {
+    let Some((stdout, code)) = compile_and_run("goto_loop.json") else {
+        return;
+    };
+    assert_eq!(stdout, "1\n2\n3\n");
+    assert_eq!(code, 0);
+}
+
+#[test]
 fn arithmetic_fixture_computes_and_prints_correctly() {
     // (2 + 3) * 4 = 20
     let Some((stdout, code)) = compile_and_run("arithmetic.json") else {

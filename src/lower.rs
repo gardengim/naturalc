@@ -1,10 +1,11 @@
 //! HIR to LLVM IR (text) lowering.
 //!
 //! Supports what the current HIR can express: functions with typed
-//! parameters whose bodies are sequences of `print(...)` calls, `let`
-//! declarations, assignments, control flow (`if`/`else`, `while`), and
-//! calls to other functions in the same module (including recursive
-//! calls). Arithmetic and logical binary operators are lowered for
+//! parameters whose bodies are flat sequences of `print(...)` calls, `let`
+//! declarations, assignments, primitive control flow (`label`/`jump`/
+//! `cond_jump`, each mapping 1:1 to an LLVM basic block), and calls to
+//! other functions in the same module (including recursive calls).
+//! Arithmetic and logical binary operators are lowered for
 //! `i64`/`f64`/`bool` operands; comparison operators additionally accept
 //! `str` operands, lowered to a `strcmp` call. Calling a function that
 //! returns `unit` as a sub-expression is rejected with
@@ -389,18 +390,28 @@ fn lower_cli_parse_check(
     instructions.push(format!("{ok_label}:"));
 }
 
-/// Lower a straight-line sequence of statements into `instructions`.
-/// Returns `true` if control can never fall through past the end of this
-/// sequence (it always ends in a `return`) -- callers use this to stop
-/// lowering anything that would follow, since LLVM requires exactly one
-/// terminator per basic block and nothing after it.
+/// Lower a flat sequence of statements into `instructions`. Returns `true`
+/// if control can never fall through past the end of this sequence (it
+/// ends in a `return`/`jump`/`cond_jump`) -- `lower_function` uses this to
+/// decide whether it still needs to synthesize an implicit trailing
+/// return.
 ///
-/// `locals` is shared (not cloned) across nested blocks: `hir::validate`
-/// already enforces that a `let` inside one branch isn't visible outside
-/// it, so any HIR reaching this function is trusted to never reference a
-/// branch-local variable from outside that branch. Lowering doesn't
-/// re-derive that guarantee -- it assumes validated input, the same
-/// division of responsibility used for type-checking.
+/// Each `Label` maps 1:1 to an LLVM basic block; `block_open` tracks
+/// whether the block currently being emitted into still needs a
+/// terminator. It starts `true` -- the function's own `entry:` block
+/// (opened by `lower_function`'s wrapper, not by this function) is open
+/// before any statement runs. A `Label` encountered while a block is still
+/// open closes it first with an explicit fallthrough `br` (LLVM requires
+/// every block to end in exactly one terminator; raw text can't have two
+/// label lines back to back without one). `hir::validate` already
+/// guarantees a `Return`/`Jump`/`CondJump` is only ever followed by a
+/// `Label` or the end of the body, so `block_open` is never `false` when a
+/// non-`Label` statement is reached.
+///
+/// `locals` is shared (not cloned) — there is no nested scope left to
+/// clone; `hir::validate`'s scoping rules are its own concern, not
+/// re-derived here (the same division of responsibility already used for
+/// type-checking).
 fn lower_stmts(
     stmts: &[Stmt],
     ctx: &mut LowerCtx,
@@ -410,16 +421,36 @@ fn lower_stmts(
     is_entry: bool,
     ret_ty: &Ty,
 ) -> Result<bool, LowerError> {
+    let mut block_open = true;
+
     for stmt in stmts {
         match stmt {
+            Stmt::Label { name } => {
+                if block_open {
+                    instructions.push(format!("  br label %{name}"));
+                }
+                instructions.push(format!("{name}:"));
+                block_open = true;
+            }
+            Stmt::Jump { target } => {
+                instructions.push(format!("  br label %{target}"));
+                block_open = false;
+            }
+            Stmt::CondJump { cond, if_true, if_false } => {
+                let cond_operand = lower_expr(cond, ctx, instructions, reg, locals)?;
+                instructions.push(format!(
+                    "  br i1 {cond_operand}, label %{if_true}, label %{if_false}"
+                ));
+                block_open = false;
+            }
             Stmt::Expr { expr } => {
                 if lower_stmt_expr(expr, ctx, instructions, reg, locals)? {
-                    return Ok(true);
+                    block_open = false;
                 }
             }
             Stmt::Return { value } => {
                 instructions.push(lower_return(value, is_entry, ret_ty, ctx, reg, locals)?);
-                return Ok(true);
+                block_open = false;
             }
             Stmt::Let { name, ty, value } => {
                 let operand = lower_expr(value, ctx, instructions, reg, locals)?;
@@ -439,101 +470,9 @@ fn lower_stmts(
                 let llvm_ty = map_ty(&ty)?;
                 instructions.push(format!("  store {llvm_ty} {operand}, ptr {ptr_reg}"));
             }
-            Stmt::If { cond, then, else_branch } => {
-                let terminated =
-                    lower_if(cond, then, else_branch, ctx, instructions, reg, locals, is_entry, ret_ty)?;
-                if terminated {
-                    return Ok(true);
-                }
-            }
-            Stmt::While { cond, body } => {
-                lower_while(cond, body, ctx, instructions, reg, locals, is_entry, ret_ty)?;
-                // A while loop's condition can always be false on entry, so
-                // it never unconditionally terminates the containing block.
-            }
         }
     }
-    Ok(false)
-}
-
-/// Lowers an `if`. Returns `true` if both branches unconditionally return
-/// (so the merge block is unreachable and is not emitted at all).
-#[allow(clippy::too_many_arguments)]
-fn lower_if(
-    cond: &Expr,
-    then: &[Stmt],
-    else_branch: &[Stmt],
-    ctx: &mut LowerCtx,
-    instructions: &mut Vec<String>,
-    reg: &mut usize,
-    locals: &mut Locals,
-    is_entry: bool,
-    ret_ty: &Ty,
-) -> Result<bool, LowerError> {
-    let cond_operand = lower_expr(cond, ctx, instructions, reg, locals)?;
-
-    let id = next_id(reg);
-    let then_label = format!("if.then.{id}");
-    let else_label = format!("if.else.{id}");
-    let merge_label = format!("if.merge.{id}");
-
-    instructions.push(format!(
-        "  br i1 {cond_operand}, label %{then_label}, label %{else_label}"
-    ));
-
-    instructions.push(format!("{then_label}:"));
-    let then_terminated = lower_stmts(then, ctx, instructions, reg, locals, is_entry, ret_ty)?;
-    if !then_terminated {
-        instructions.push(format!("  br label %{merge_label}"));
-    }
-
-    instructions.push(format!("{else_label}:"));
-    let else_terminated = lower_stmts(else_branch, ctx, instructions, reg, locals, is_entry, ret_ty)?;
-    if !else_terminated {
-        instructions.push(format!("  br label %{merge_label}"));
-    }
-
-    let both_terminated = then_terminated && else_terminated;
-    if !both_terminated {
-        instructions.push(format!("{merge_label}:"));
-    }
-    Ok(both_terminated)
-}
-
-/// Lowers a `while`. Always returns `Ok(())` -- unlike `if`, a loop can
-/// always fall through immediately (the condition may be false on the
-/// first check), so it never unconditionally terminates its block.
-#[allow(clippy::too_many_arguments)]
-fn lower_while(
-    cond: &Expr,
-    body: &[Stmt],
-    ctx: &mut LowerCtx,
-    instructions: &mut Vec<String>,
-    reg: &mut usize,
-    locals: &mut Locals,
-    is_entry: bool,
-    ret_ty: &Ty,
-) -> Result<(), LowerError> {
-    let id = next_id(reg);
-    let cond_label = format!("while.cond.{id}");
-    let body_label = format!("while.body.{id}");
-    let end_label = format!("while.end.{id}");
-
-    instructions.push(format!("  br label %{cond_label}"));
-    instructions.push(format!("{cond_label}:"));
-    let cond_operand = lower_expr(cond, ctx, instructions, reg, locals)?;
-    instructions.push(format!(
-        "  br i1 {cond_operand}, label %{body_label}, label %{end_label}"
-    ));
-
-    instructions.push(format!("{body_label}:"));
-    let body_terminated = lower_stmts(body, ctx, instructions, reg, locals, is_entry, ret_ty)?;
-    if !body_terminated {
-        instructions.push(format!("  br label %{cond_label}"));
-    }
-
-    instructions.push(format!("{end_label}:"));
-    Ok(())
+    Ok(!block_open)
 }
 
 /// Lowers a `Stmt::Expr`'s expression -- either `print(...)` or
@@ -1144,6 +1083,29 @@ mod tests {
     #[test]
     fn lowering_a_struct_fixture_twice_is_byte_identical() {
         let module = fixture_module("structs.json");
+        let first = lower_module(&module).expect("should lower");
+        let second = lower_module(&module).expect("should lower");
+        assert_eq!(first, second);
+    }
+
+    #[test]
+    fn goto_loop_fixture_lowers_label_jump_cond_jump_to_llvm_basic_blocks() {
+        let module = fixture_module("goto_loop.json");
+        let ir = lower_module(&module).expect("should lower");
+
+        assert!(ir.contains("loop_head:"));
+        assert!(ir.contains("loop_body:"));
+        assert!(ir.contains("loop_end:"));
+        // The cond_jump branches directly into loop_body/loop_end -- no
+        // separate unconditional jump into either is ever emitted.
+        assert!(ir.contains(", label %loop_body, label %loop_end"));
+        // The loop's back-edge is an explicit unconditional jump.
+        assert!(ir.contains("br label %loop_head"));
+    }
+
+    #[test]
+    fn lowering_a_goto_loop_fixture_twice_is_byte_identical() {
+        let module = fixture_module("goto_loop.json");
         let first = lower_module(&module).expect("should lower");
         let second = lower_module(&module).expect("should lower");
         assert_eq!(first, second);

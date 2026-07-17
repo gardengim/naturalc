@@ -61,8 +61,9 @@ Stmt is a tagged union on "kind":
   - { "kind": "return", "value": Expr | omitted } -- omit "value" entirely for a function returning "unit".
   - { "kind": "let", "name": string, "ty": Ty, "value": Expr } -- declares a new local variable; "ty" must exactly match "value"'s type.
   - { "kind": "assign", "name": string, "value": Expr } -- reassigns an already-declared local or parameter; "value"'s type must match the variable's declared type.
-  - { "kind": "if", "cond": Expr, "then": [Stmt], "else": [Stmt] } -- "cond" must have type "bool"; omit "else" (or use []) when there is no else-branch.
-  - { "kind": "while", "cond": Expr, "body": [Stmt] } -- "cond" must have type "bool".
+  - { "kind": "label", "name": string } -- marks a jump target. Names must be unique within a function.
+  - { "kind": "jump", "target": string } -- unconditionally jumps to a "label" in the same function (forward or backward).
+  - { "kind": "cond_jump", "cond": Expr, "if_true": string, "if_false": string } -- "cond" must have type "bool"; "if_true"/"if_false" must each name a "label" in the same function. There is no "if"/"while" -- express all control flow (branches, loops) with "label"/"jump"/"cond_jump", the way you would with labeled goto statements. A function's "body" is a single flat list of statements; every "return"/"jump"/"cond_jump" must be immediately followed by a "label" or be the last statement in "body" -- never followed directly by another ordinary statement.
 
 Expr is a tagged union on "kind", and every variant carries "ty":
   - { "kind": "int_lit", "value": <integer>, "ty": "i64" }
@@ -526,8 +527,9 @@ fn stmt_kind_name(stmt: &Stmt) -> &'static str {
         Stmt::Return { .. } => "return",
         Stmt::Let { .. } => "let",
         Stmt::Assign { .. } => "assign",
-        Stmt::If { .. } => "if",
-        Stmt::While { .. } => "while",
+        Stmt::Label { .. } => "label",
+        Stmt::Jump { .. } => "jump",
+        Stmt::CondJump { .. } => "cond_jump",
     }
 }
 
@@ -602,8 +604,13 @@ mod tests {
             Stmt::Return { value: None },
             Stmt::Let { name: "x".to_string(), ty: Ty::I64, value: Expr::IntLit { value: 0, ty: Ty::I64 } },
             Stmt::Assign { name: "x".to_string(), value: Expr::IntLit { value: 0, ty: Ty::I64 } },
-            Stmt::If { cond: Expr::BoolLit { value: true, ty: Ty::Bool }, then: vec![], else_branch: vec![] },
-            Stmt::While { cond: Expr::BoolLit { value: true, ty: Ty::Bool }, body: vec![] },
+            Stmt::Label { name: "l0".to_string() },
+            Stmt::Jump { target: "l0".to_string() },
+            Stmt::CondJump {
+                cond: Expr::BoolLit { value: true, ty: Ty::Bool },
+                if_true: "l0".to_string(),
+                if_false: "l0".to_string(),
+            },
         ]
     }
 

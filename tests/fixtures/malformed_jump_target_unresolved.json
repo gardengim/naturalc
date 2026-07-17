@@ -1,0 +1,15 @@
+{
+  "name": "main",
+  "exports": [],
+  "imports": [],
+  "functions": [
+    {
+      "name": "main",
+      "params": [],
+      "ret_ty": "i64",
+      "body": [
+        { "kind": "jump", "target": "nowhere" }
+      ]
+    }
+  ]
+}

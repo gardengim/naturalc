@@ -64,6 +64,68 @@ fn binary_operand_type_mismatch_is_rejected_with_a_semantic_error() {
 }
 
 #[test]
+fn goto_loop_fixture_parses_and_validates() {
+    let module = fixture_module("goto_loop.json");
+    assert_eq!(module.functions[0].name, "main");
+}
+
+#[test]
+fn duplicate_label_is_rejected_with_a_semantic_error() {
+    let json = fixture("malformed_label_duplicate.json");
+    let err = hir::parse_module(&json).expect_err("duplicate label should fail validation");
+
+    assert!(matches!(err, HirError::Semantic(_)));
+    assert!(err.to_string().contains("duplicate label"));
+}
+
+#[test]
+fn jump_to_an_unresolved_label_is_a_semantic_error() {
+    let json = fixture("malformed_jump_target_unresolved.json");
+    let err = hir::parse_module(&json).expect_err("jump to an unknown label should fail validation");
+
+    assert!(matches!(err, HirError::Semantic(_)));
+    assert!(err.to_string().contains("unresolved label"));
+}
+
+#[test]
+fn cond_jump_to_an_unresolved_label_is_a_semantic_error() {
+    let json = fixture("malformed_condjump_target_unresolved.json");
+    let err =
+        hir::parse_module(&json).expect_err("cond_jump to an unknown label should fail validation");
+
+    assert!(matches!(err, HirError::Semantic(_)));
+    assert!(err.to_string().contains("is not a label"));
+}
+
+#[test]
+fn cond_jump_with_a_non_bool_condition_is_a_semantic_error() {
+    let json = fixture("malformed_condjump_cond_not_bool.json");
+    let err = hir::parse_module(&json).expect_err("cond_jump on an i64 condition should fail validation");
+
+    assert!(matches!(err, HirError::Semantic(_)));
+    assert!(err.to_string().contains("cond_jump condition must be bool"));
+}
+
+#[test]
+fn a_function_body_not_ending_in_a_terminator_is_a_semantic_error() {
+    let json = fixture("malformed_terminator_missing.json");
+    let err = hir::parse_module(&json).expect_err("a body ending in `let` should fail validation");
+
+    assert!(matches!(err, HirError::Semantic(_)));
+    assert!(err.to_string().contains("must end in return, jump, or cond_jump"));
+}
+
+#[test]
+fn dead_code_immediately_after_a_jump_is_a_semantic_error() {
+    let json = fixture("malformed_dead_code_after_jump.json");
+    let err =
+        hir::parse_module(&json).expect_err("a statement right after a jump, with no label, should fail");
+
+    assert!(matches!(err, HirError::Semantic(_)));
+    assert!(err.to_string().contains("unreachable statement"));
+}
+
+#[test]
 fn string_ops_fixture_parses_and_validates() {
     let json = fixture("string_ops.json");
     let module = hir::parse_module(&json).expect("string_ops fixture should parse and validate");
