@@ -1646,6 +1646,243 @@ the shell's value won).
 
 ---
 
+## Phase 12: Provider Registry -- generic adapters + per-model capability resolution (post-MVP; SPEC "Provider Registry", confirmed 2026-07-17)
+
+Two coupled fixes, confirmed together in SPEC.md: (1) `ClaudeFrontend`/
+`OpenAIFrontend` are near-duplicate boilerplate differing only in wire
+shape -- a data-driven `ProviderSpec` registry + one shared
+`GenericFrontend` fixes that, and makes adding a same-shaped provider later
+a one-const change instead of a new file; (2) `--effort` (Task 23) hardcodes
+one wire shape per provider, but the real variance is per (provider,
+*model*) -- Gemini 3 needs `thinkingLevel` where the default `gemini-2.5-pro`
+needs `thinkingBudget`, and Claude's `claude-opus-4-5` needs
+`thinking.budget_tokens` where modern Claude models use Task 23's
+`output_config.effort`. Explicitly out of scope: no subprocess/external-
+process adapter protocol, no runtime-loaded config file, no new
+`--provider` CLI values -- `Provider` stays exactly `claude`/`openai`/
+`gemini`. Design constant across every task below: `ClaudeFrontend`/
+`OpenAIFrontend` keep their existing public types/signatures, each now a
+thin wrapper around a `GenericFrontend` with that provider's
+`&'static ProviderSpec` baked in -- `src/frontend/mod.rs`'s `build_frontend`
+body does not change in Tasks 34-35. Details, acceptance criteria, and
+verification per task: this file (below).
+
+- [ ] Task 34: `GenericFrontend` (OpenAI-compatible branch) + migrate `OpenAIFrontend` (M)
+- [ ] Task 35: Add `AnthropicCompatible` branch + migrate `ClaudeFrontend` (M)
+- [ ] **Checkpoint N:** registry mechanism proven behavior-identical -- `cargo test` offline-green (no test deleted/weakened), clippy clean; `ClaudeFrontend`/`OpenAIFrontend` now thin wrappers; `GeminiFrontend`/`mod.rs` untouched; human review of the wrapper-type approach before proceeding
+- [ ] Task 36: Extensibility proof -- test-only third `ProviderSpec` (S)
+- [ ] Task 37: `effort_wire_shape` resolution + Claude's `ThinkingBudgetTokens` shape (M)
+- [ ] Task 38: Gemini per-model effort capability resolution (`gemini-3` -> `thinkingLevel`) (S) -- independent of Tasks 34-37, can run any time
+- [ ] **Checkpoint O:** all SPEC.md "Provider Registry" acceptance criteria met; `cargo test` offline-green; clippy clean; live check (user-run) that a legacy-Claude/Gemini-3 `--model`+`--effort` run actually hits the newly-resolved wire shape
+
+---
+
+## Task 34: `GenericFrontend` (OpenAI-compatible) + migrate `OpenAIFrontend`
+
+**Description:** New `src/frontend/generic.rs`: `ApiStyle` enum
+(`OpenAiCompatible`, `AnthropicCompatible` -- only the former has a body
+this task), `ProviderSpec` struct (`name`, `api_style`, `base_url_env:
+Option<&'static str>`, `default_base_url`, `api_key_env`, `model_env`,
+`default_model`, `effort_rules: &'static [(&'static str, EffortWireShape)]`,
+`default_effort_shape: EffortWireShape` -- `EffortWireShape` gets only its
+`ReasoningEffortObject` variant this task, others added in Task 37), and
+`GenericFrontend` (client, api_key, base_url, model, effort, `spec:
+&'static ProviderSpec`) implementing `Frontend`'s `compile_to_hir`/
+`handle_response` for the OpenAI-compatible branch -- `openai.rs`'s
+existing `ChatCompletionsRequest`/`handle_response` logic, moved verbatim.
+`src/frontend/openai.rs` shrinks to: `const OPENAI_SPEC: ProviderSpec`, a
+`pub struct OpenAIFrontend(GenericFrontend)` wrapper whose `from_env`/
+`from_config`/`with_base_url` call `GenericFrontend`'s equivalents with
+`&OPENAI_SPEC`, a `Frontend for OpenAIFrontend` impl forwarding to
+`self.0`, `known_models()` reading `OPENAI_SPEC.default_model`, and its
+existing test module unchanged (tests still call
+`OpenAIFrontend::from_config(...)` exactly as today).
+
+**Acceptance criteria:**
+- [ ] `ApiStyle::OpenAiCompatible`, `ProviderSpec`, `EffortWireShape::
+      ReasoningEffortObject`, and `GenericFrontend` exist in `generic.rs`
+- [ ] Every existing test in `openai.rs` (model/base-url override, api-key
+      precedence, request shape, response parsing, error handling,
+      reasoning-effort presence) passes unmodified against the new
+      `OpenAIFrontend` wrapper
+- [ ] `src/frontend/mod.rs` is unchanged (no edits needed for this task)
+- [ ] Emitted requests are byte-identical to pre-refactor `openai.rs` for
+      the same inputs (covered by the unmodified existing tests)
+
+**Verification:**
+- [ ] `cargo test` offline-green; clippy clean
+
+**Dependencies:** none.
+**Files likely touched:** new `src/frontend/generic.rs`, `src/frontend/openai.rs`
+**Estimated scope:** M
+
+---
+
+## Task 35: Add `AnthropicCompatible` branch + migrate `ClaudeFrontend`
+
+**Description:** Extend `GenericFrontend` in `generic.rs` with the
+`AnthropicCompatible` branch -- `claude.rs`'s existing `MessagesRequest`/
+`ThinkingConfig`/`OutputConfig`/`handle_response` logic, moved verbatim
+(this task: `output_config.effort` only -- the `ThinkingBudgetTokens`
+legacy shape is Task 37). `src/frontend/claude.rs` shrinks the same way
+`openai.rs` did in Task 34: `const CLAUDE_SPEC: ProviderSpec` (`api_style:
+AnthropicCompatible`, `default_effort_shape:
+EffortWireShape::OutputConfigEffort`, `effort_rules: &[]` for now), `pub
+struct ClaudeFrontend(GenericFrontend)` wrapper, forwarding `Frontend`
+impl, same `from_env`/`from_config`/`with_base_url` signatures, existing
+test module unchanged.
+
+**Acceptance criteria:**
+- [ ] `ApiStyle::AnthropicCompatible` and `EffortWireShape::
+      OutputConfigEffort` are implemented in `GenericFrontend`
+- [ ] Every existing test in `claude.rs` passes unmodified against the new
+      `ClaudeFrontend` wrapper
+- [ ] `src/frontend/mod.rs` is unchanged
+- [ ] Emitted requests are byte-identical to pre-refactor `claude.rs` for
+      the same inputs
+
+**Verification:**
+- [ ] `cargo test` offline-green; clippy clean
+
+**Dependencies:** Task 34 (shares `generic.rs`'s `ProviderSpec`/`ApiStyle`
+scaffolding).
+**Files likely touched:** `src/frontend/generic.rs`, `src/frontend/claude.rs`
+**Estimated scope:** M
+
+---
+
+## Checkpoint N: Registry mechanism proven behavior-identical
+
+- [ ] `cargo test` offline-green (no test deleted or weakened -- same
+      count or higher than pre-refactor); clippy clean
+- [ ] `ClaudeFrontend`/`OpenAIFrontend` are now thin wrappers;
+      `GeminiFrontend` and `src/frontend/mod.rs` are untouched
+- [ ] Human review: confirm the wrapper-type approach (vs. e.g. exposing
+      `GenericFrontend` directly and dropping the per-provider type names)
+      before proceeding to the extensibility proof
+
+---
+
+## Task 36: Extensibility proof -- test-only third `ProviderSpec`
+
+**Description:** Directly proves the spec's core claim ("a new provider
+needs one const, not a new file"). In `generic.rs`'s test module: define a
+`#[cfg(test)]`-only `ProviderSpec` (e.g. an imaginary OpenAI-compatible
+provider with its own name/env vars/default model) and a unit test that
+constructs a `GenericFrontend` from it directly (bypassing the
+`ClaudeFrontend`/`OpenAIFrontend` wrappers) and asserts the serialized
+request carries that spec's model/shape correctly -- no new struct, no
+new `impl Frontend` needed to stand this up.
+
+**Acceptance criteria:**
+- [ ] A test-only `ProviderSpec` constructs a working `GenericFrontend` and
+      produces a correctly-shaped request, using only `generic.rs`'s
+      public surface (no changes to `claude.rs`/`openai.rs`/`mod.rs`)
+
+**Verification:**
+- [ ] `cargo test` offline-green; clippy clean
+
+**Dependencies:** Task 35 (needs both `ApiStyle` branches to pick from).
+**Files likely touched:** `src/frontend/generic.rs` (test module only)
+**Estimated scope:** S
+
+---
+
+## Task 37: `effort_wire_shape` resolution + Claude's `ThinkingBudgetTokens` shape
+
+**Description:** Add `EffortWireShape::ThinkingBudgetTokens` and `fn
+effort_wire_shape(spec: &ProviderSpec, model: &str) -> EffortWireShape`
+(walks `spec.effort_rules` for the first prefix match against `model`,
+falling back to `spec.default_effort_shape`) to `generic.rs`. Update
+`CLAUDE_SPEC.effort_rules` to `&[("claude-opus-4-5",
+EffortWireShape::ThinkingBudgetTokens)]`. `GenericFrontend`'s
+`AnthropicCompatible` request-building branch calls
+`effort_wire_shape(self.spec, &self.model)` per request (not once at
+construction) and switches: `OutputConfigEffort` -> today's
+`output_config.effort` (unchanged); `ThinkingBudgetTokens` -> omit
+`output_config` entirely, send `thinking: {type: "enabled", budget_tokens:
+N}` instead of `{type: "adaptive"}`, mapping `--effort low|medium|high` to
+an ascending token budget (pick concrete numbers at implementation time,
+mirroring the ordering already used for Gemini's `thinkingBudget` in Task
+23 -- exact values aren't fixed by the spec). OpenAI's `effort_rules`
+stays `&[]` (no legacy quirk in scope for OpenAI).
+
+**Acceptance criteria:**
+- [ ] `effort_wire_shape` resolves `OutputConfigEffort` for Claude's
+      default model, `ThinkingBudgetTokens` for `claude-opus-4-5`, and
+      `ReasoningEffortObject` for any OpenAI model (three unit tests)
+- [ ] A Claude request built with `model = "claude-opus-4-5"` and an
+      `--effort` level omits `output_config` and includes
+      `thinking.budget_tokens` with `type: "enabled"` instead of
+      `"adaptive"`
+- [ ] A Claude request built with the default model and an `--effort`
+      level is unchanged from Task 35's behavior (regression)
+- [ ] No `--effort` set still omits both `output_config` and any
+      `budget_tokens` override, for either model (byte-identical to today)
+
+**Verification:**
+- [ ] `cargo test` offline-green; clippy clean
+
+**Dependencies:** Task 35.
+**Files likely touched:** `src/frontend/generic.rs`, `src/frontend/claude.rs`
+(spec const's `effort_rules` update only)
+**Estimated scope:** M
+
+---
+
+## Task 38: Gemini per-model effort capability resolution
+
+**Description:** Independent of Tasks 34-37 -- Gemini stays outside the
+registry, per SPEC.md. In `src/frontend/gemini.rs`: add a local
+(non-shared) resolution, e.g. `fn is_gemini_3_generation(model: &str) ->
+bool { model.starts_with("gemini-3") }`, and a new `Effort::
+as_gemini_thinking_level() -> &'static str` (mirroring the existing
+`as_gemini_thinking_budget()` in `frontend/mod.rs`) mapping
+`low|medium|high` to Gemini 3's `"low"|"medium"|"high"` (its `"minimal"`
+level has no naturalc equivalent, unused). `GenerationConfig`'s
+`thinking_config` gains a second possible shape -- either extend
+`ThinkingConfig` with an `Option<&'static str> thinking_level` field
+(mutually exclusive with `thinking_budget`, only one ever `Some`) or
+introduce an enum-backed serialization; pick whichever keeps
+`#[serde(skip_serializing_if)]` straightforward, decided at
+implementation time. `compile_to_hir` picks the numeric-budget path
+(today's behavior, unchanged) unless `is_gemini_3_generation(&self.model)`,
+in which case it sends `thinkingLevel` instead.
+
+**Acceptance criteria:**
+- [ ] A Gemini request with `model` starting `"gemini-3"` and an
+      `--effort` level sends `generationConfig.thinkingConfig.
+      thinkingLevel` (not `thinkingBudget`)
+- [ ] A Gemini request with any other model name (including the unchanged
+      default `gemini-2.5-pro`) still sends `thinkingBudget` --
+      regression, byte-identical to Task 23's behavior
+- [ ] No `--effort` set still omits `thinkingConfig` entirely, for either
+      model generation
+
+**Verification:**
+- [ ] `cargo test` offline-green; clippy clean
+
+**Dependencies:** none (independent of Tasks 34-37; can run in parallel).
+**Files likely touched:** `src/frontend/gemini.rs`, `src/frontend/mod.rs`
+(`Effort::as_gemini_thinking_level`)
+**Estimated scope:** S
+
+---
+
+## Checkpoint O: Provider Registry spec complete
+
+- [ ] All acceptance criteria in SPEC.md's "Provider Registry" section
+      checked off
+- [ ] `cargo test` offline-green; clippy clean; no live API key needed for
+      any of it
+- [ ] Live check (user-run, same protocol as every prior checkpoint): a
+      `--model claude-opus-4-5 --effort low` run and a `--model
+      gemini-3-... --effort low` run (if/when such a model is reachable)
+      actually hit the newly-resolved wire shape -- offline tests prove
+      the *logic*, not that a real provider accepts the resulting request
+
+---
+
 ## Risks and Mitigations
 
 **Biggest open risk: prompt engineering and LLM usage optimization.** Every

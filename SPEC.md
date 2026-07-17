@@ -693,6 +693,189 @@ all three providers' requests.
 **Dependencies:** none. **Files likely touched:** `src/cli.rs`,
 `src/main.rs`, `src/frontend/mod.rs`, `src/frontend/{claude,openai,gemini}.rs`.
 
+## Provider Registry: generic adapters + per-model capability resolution (Post-MVP, confirmed 2026-07-17)
+
+**Objective:** two related gaps in how naturalc talks to LLM providers,
+confirmed together because the same interface change fixes both:
+
+1. **Adding a provider is currently a whole new `.rs` file.** `ClaudeFrontend`
+   and `OpenAIFrontend` are ~90% identical boilerplate (client, api key,
+   base URL, model, effort field, request/response structs, `handle_response`)
+   differing only in wire shape -- Anthropic's Messages API vs. OpenAI's Chat
+   Completions API. Most LLM providers in the wild (Groq, DeepSeek, OpenRouter,
+   Ollama, vLLM, Azure OpenAI, Together, etc. -- the same list tools like
+   opencode ship) speak one of exactly these two shapes with a different base
+   URL/auth/model. Today, adding any of them means hand-writing a fourth
+   struct-plus-impl block; it should mean adding one data entry.
+2. **`--effort`'s wire mapping (Task 23) is frozen per provider, but the real
+   variance is per (provider, model).** Surfaced by two separate cases that
+   turn out to be the same underlying gap: Gemini 3-generation models take
+   `thinkingConfig.thinkingLevel` (a named string) where the 2.5-generation
+   default model (`gemini-2.5-pro`) takes `thinkingConfig.thinkingBudget` (a
+   numeric token count) -- and Claude has the identical shape split: modern
+   models (Sonnet 5, Opus 4.6+) take a separate `output_config.effort` field,
+   but Claude Opus 4.5 needs `thinking: {type: "enabled", budget_tokens: N}`
+   instead. Task 23 shipped the modern-model mapping only, with the
+   older/other-generation case an accepted, undocumented-as-fixed limitation.
+   This section actually closes it.
+
+Scope, resolved during specification: this stays **entirely in-process,
+Rust-only** -- no subprocess/external-process protocol (an ACP-style external
+adapter was considered and explicitly rejected for this pass; see "Out of
+Scope" below). New provider entries are added via a **compile-time Rust
+table**, not a runtime-loaded config file (naturalc's existing
+"never add a bespoke config file" stance, from ".env support" above, extends
+here: a provider registry is still source code, reviewed and tested like any
+other change, not user-editable at runtime). `--provider`'s CLI surface
+(`Provider` enum, exactly `claude`/`openai`/`gemini`) is **unchanged** by this
+pass -- this section builds the mechanism and migrates the two existing
+providers it fits; actually adding a new named provider (Groq, DeepSeek,
+Ollama, ...) is explicit future work, not part of this spec's acceptance
+criteria.
+
+### 1. `ApiStyle` + `ProviderSpec`: a data-driven registry for the two common shapes
+
+- **New `ApiStyle` enum:** `OpenAiCompatible` (Chat Completions shape) and
+  `AnthropicCompatible` (Messages API shape). Gemini's `generateContent`
+  shape is distinct enough that it is **not** part of this registry --
+  `GeminiFrontend` stays its own hand-written implementation, as today.
+- **New `ProviderSpec` struct** (one `const` per registry entry):
+  `{ name: &'static str, api_style: ApiStyle, base_url_env: Option<&'static
+  str>, default_base_url: &'static str, api_key_env: &'static str, model_env:
+  &'static str, default_model: &'static str, effort_rules: &'static
+  [(&'static str, EffortWireShape)], default_effort_shape: EffortWireShape }`.
+  `effort_rules` is an ordered list of `(model_name_prefix, shape)` pairs,
+  checked in order against the resolved model name; `default_effort_shape`
+  applies when nothing matches.
+- **New `EffortWireShape` enum** (for the two registry-covered styles only --
+  Gemini's equivalent lives locally in `gemini.rs`, see §2 below):
+  `OutputConfigEffort` (Claude modern: top-level `output_config.effort`),
+  `ThinkingBudgetTokens` (Claude legacy, e.g. `claude-opus-4-5`: `thinking:
+  {type: "enabled", budget_tokens: N}`, no `output_config` at all),
+  `ReasoningEffortObject` (OpenAI: `reasoning.effort`).
+- **`PROVIDER_REGISTRY: &[ProviderSpec]`** contains exactly two entries for
+  this pass: a `CLAUDE_SPEC` (`api_style: AnthropicCompatible`, `effort_rules:
+  &[("claude-opus-4-5", ThinkingBudgetTokens)]`, `default_effort_shape:
+  OutputConfigEffort`) and an `OPENAI_SPEC` (`api_style: OpenAiCompatible`,
+  `effort_rules: &[]`, `default_effort_shape: ReasoningEffortObject`) --
+  matching today's `ClaudeFrontend`/`OpenAIFrontend` configuration
+  byte-for-byte (same env var names, same default models, same base URLs).
+- **New `GenericFrontend` struct**, parameterized by a `&'static
+  ProviderSpec`, replacing the bodies of `ClaudeFrontend`/`OpenAIFrontend`:
+  same fields as today (client, api key, base URL, model, effort), and
+  `compile_to_hir`/`handle_response` branch on `spec.api_style` to build/parse
+  the Anthropic-shaped or OpenAI-shaped request -- the exact same logic
+  `claude.rs`/`openai.rs` have today, moved into one shared implementation
+  instead of two near-duplicates. `Provider::Claude`/`Provider::OpenAI` in
+  `build_frontend` construct `GenericFrontend::from_env(&CLAUDE_SPEC, ...)` /
+  `GenericFrontend::from_env(&OPENAI_SPEC, ...)`; `Provider::Gemini` is
+  unchanged (`GeminiFrontend::from_env(...)`, bespoke, outside the registry).
+- **A hypothetical new provider fitting one of the two styles** should need
+  exactly: one new `ProviderSpec` const, one new `Provider` enum variant, one
+  new match arm each in `build_frontend` and `PROVIDER_ENV_VARS` -- no new
+  struct, no new `impl Frontend`, no new request/response types. (Adding a
+  real one -- Groq, DeepSeek, Ollama, etc. -- is explicit future work, not
+  landed by this spec; see "Out of Scope" below.)
+
+### 2. Per-(provider, model) effort capability resolution
+
+- **`fn effort_wire_shape(spec: &ProviderSpec, model: &str) -> EffortWireShape`**
+  walks `spec.effort_rules` for the first prefix match against `model`,
+  falling back to `spec.default_effort_shape`. Pure, offline-testable, no
+  network. `GenericFrontend::compile_to_hir` calls this with `&self.model`
+  (the already-resolved model, after `--model`/env-var/default precedence)
+  every request, rather than assuming one fixed shape for the whole
+  provider's lifetime.
+- **Claude's `ThinkingBudgetTokens` shape**, when resolved: the request omits
+  `output_config` entirely and instead sends `thinking: {type: "enabled",
+  budget_tokens: N}`, where `--effort low|medium|high` maps to a sensible
+  ascending token budget (exact numbers are an implementation-time judgment
+  call, not fixed by this spec -- mirror the ordering already used for
+  Gemini's `thinkingBudget` mapping in Task 23).
+- **Gemini gains the equivalent resolution**, implemented locally in
+  `gemini.rs` (not through the shared registry, since Gemini stays outside
+  it): a model name starting with `"gemini-3"` uses
+  `generationConfig.thinkingConfig.thinkingLevel` (`--effort low|medium|high`
+  mapped 1:1 to Gemini 3's `"low"|"medium"|"high"` -- its `"minimal"` level
+  has no naturalc equivalent and is not used); any other model name
+  (including the unchanged default, `gemini-2.5-pro`) keeps today's
+  `thinkingConfig.thinkingBudget`, unchanged from Task 23.
+- **Detection is a plain string-prefix match on the resolved model name** --
+  no live capability-discovery call to the provider (that would violate "no
+  live LLM API call from a tool call" for tests and add a network dependency
+  to construction). An unrecognized/future model name falls back to each
+  provider's current default shape, matching today's behavior exactly (never
+  a regression for a model this can't yet classify).
+
+**Acceptance criteria:**
+- [ ] `ApiStyle`, `ProviderSpec`, `EffortWireShape`, and `PROVIDER_REGISTRY`
+      exist; the registry contains exactly `CLAUDE_SPEC` and `OPENAI_SPEC`
+- [ ] `GenericFrontend` implements `Frontend` for both `ApiStyle` variants;
+      every existing `claude.rs`/`openai.rs` test (model override, api-key
+      precedence, effort field presence/shape, response parsing, error
+      handling) passes unchanged against the migrated implementation --
+      this is a refactor, not a behavior change
+- [ ] `build_frontend` for `Provider::Claude`/`Provider::OpenAI` constructs a
+      `GenericFrontend` from the matching registry entry; `Provider::Gemini`
+      is untouched
+- [ ] A test-only third `ProviderSpec` (fitting one of the two `ApiStyle`s)
+      constructs a working `GenericFrontend` and serializes a correct request
+      -- demonstrating that a real new provider needs no new struct/impl
+- [ ] `effort_wire_shape` resolves `OutputConfigEffort` for Claude's default
+      model, `ThinkingBudgetTokens` for `claude-opus-4-5`, and
+      `ReasoningEffortObject` for any OpenAI model
+- [ ] A Claude request for a `ThinkingBudgetTokens`-resolved model omits
+      `output_config` and includes `thinking.budget_tokens` instead
+- [ ] A Gemini request for a `gemini-3`-prefixed model uses
+      `thinkingConfig.thinkingLevel`; any other model (including the
+      unchanged default) still uses `thinkingConfig.thinkingBudget`
+- [ ] `cargo test` offline-green; clippy clean; no live API key needed for
+      any of the above
+
+**Boundaries specific to this feature:**
+- **Always:** keep capability resolution (`effort_wire_shape` and Gemini's
+  equivalent) a pure function of static strings -- no network call, no
+  live capability discovery; fall back to each provider's current default
+  shape for any unrecognized model name, never a hard error or a regression
+  for models this can't classify.
+- **Ask first:** actually adding a new named provider to `--provider`/the
+  registry (Groq, DeepSeek, Ollama, etc.) -- this spec only builds the
+  mechanism and migrates the two providers that already exist; any change to
+  `Provider`'s CLI enum values or `--provider`'s set of accepted strings;
+  any move toward a runtime-loaded/user-editable provider config file
+  (rejected for this pass, consistent with the ".env support" section's
+  "never add a bespoke config file" stance) or an external-process/subprocess
+  adapter protocol (ACP-style -- considered and explicitly out of scope, see
+  below).
+- **Never:** change any existing provider's default model, default request
+  shape, or observed behavior for a model already covered by today's tests --
+  this section is an internal refactor plus a genuine bug fix (the
+  per-model effort gap), not a behavior change for anyone not hitting a
+  legacy/Gemini-3 model.
+
+**Out of Scope (this section):** an external-process adapter protocol
+(spawning a subprocess and talking over stdio/JSON-RPC, à la Zed's Agent
+Client Protocol) was explicitly considered and rejected for this pass --
+naturalc's provider variance turns out to be "two request shapes plus
+per-model quirks," not "arbitrary external logic," so a compile-time Rust
+registry solves it with far less surface area (no subprocess lifecycle, no
+new security boundary, no protocol versioning). Revisit only if a real
+provider shows up that fits neither `ApiStyle`, or if the actual motivating
+need becomes "let someone plug in an adapter without any naturalc rebuild at
+all." Adding real new provider entries (Groq, DeepSeek, Ollama, etc.) to the
+registry is likewise out of scope -- this section only builds and proves the
+mechanism via the two providers it already has.
+
+**Dependencies:** Task 23 (`--effort`) must already exist -- this section
+extends and partially fixes it, rather than introducing `--effort` fresh.
+**Files likely touched:** new `src/frontend/generic.rs` (`GenericFrontend`,
+`ApiStyle`, `ProviderSpec`, `EffortWireShape`, `PROVIDER_REGISTRY`,
+`effort_wire_shape`), `src/frontend/claude.rs` and `src/frontend/openai.rs`
+(become thin `CLAUDE_SPEC`/`OPENAI_SPEC` consts plus their existing test
+suites, re-pointed at `GenericFrontend`), `src/frontend/gemini.rs`
+(model-prefix capability resolution added, no other change),
+`src/frontend/mod.rs` (`build_frontend` wiring).
+
 ## Turing-Complete Core: Primitive Control Flow + Algebraic Data Types (Post-MVP, confirmed 2026-07-17)
 
 **Objective:** two coupled changes, decided together because they share one

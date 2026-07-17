@@ -104,3 +104,24 @@ that part. Details, acceptance criteria, and verification: `tasks/plan.md`.
 
 - [x] Task 32: `.env` support via `dotenvy` (cwd-only, non-overriding) (S)
 - [~] **Checkpoint M:** acceptance criteria met; `cargo test` offline-green (131+2+7+27+59); clippy clean -- done. Live check (user-run) still pending
+
+## Phase 12: Provider Registry -- generic adapters + per-model capability resolution (post-MVP; SPEC "Provider Registry", confirmed 2026-07-17)
+
+`ClaudeFrontend`/`OpenAIFrontend` are near-duplicate boilerplate differing
+only in wire shape; a data-driven `ProviderSpec` registry + one shared
+`GenericFrontend` fixes that (adding a same-shaped provider later becomes
+one const, not a new file) and also fixes `--effort`'s per-model gap
+(Gemini 3's `thinkingLevel` vs. the default model's `thinkingBudget`;
+Claude's legacy `claude-opus-4-5` `budget_tokens` vs. Task 23's modern
+`output_config.effort`). No subprocess/external-process adapter protocol,
+no runtime config file, no new `--provider` CLI values -- explicitly out
+of scope for this phase. Details, acceptance criteria, and verification
+per task: `tasks/plan.md`.
+
+- [ ] Task 34: `GenericFrontend` (OpenAI-compatible branch) + migrate `OpenAIFrontend` (M)
+- [ ] Task 35: Add `AnthropicCompatible` branch + migrate `ClaudeFrontend` (M)
+- [ ] **Checkpoint N:** registry mechanism proven behavior-identical; `cargo test` offline-green (no test deleted/weakened), clippy clean; `ClaudeFrontend`/`OpenAIFrontend` now thin wrappers; `GeminiFrontend`/`mod.rs` untouched; human review of the wrapper-type approach
+- [ ] Task 36: Extensibility proof -- test-only third `ProviderSpec` (S)
+- [ ] Task 37: `effort_wire_shape` resolution + Claude's `ThinkingBudgetTokens` shape (M)
+- [ ] Task 38: Gemini per-model effort capability resolution (`gemini-3` -> `thinkingLevel`) (S) -- independent of Tasks 34-37, can run any time
+- [ ] **Checkpoint O:** all SPEC.md "Provider Registry" acceptance criteria met; `cargo test` offline-green; clippy clean; live check (user-run) that a legacy-Claude/Gemini-3 `--model`+`--effort` run actually hits the newly-resolved wire shape
