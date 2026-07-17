@@ -22,7 +22,7 @@ Details, acceptance criteria, and verification per task: `tasks/plan.md`.
 - [ ] **Checkpoint C:** live `examples/main.txt` → binary; gibberish → error/exit≠0; `cargo test` still offline-green — offline part done, live part pending user
 
 ## Phase 4: Compiler features + polish
-- [~] Task 10: Multi-module compilation and symbol linkage (M) — deterministic 2/3 done (built ahead of Task 9, since it doesn't need a live key); `examples/multi/add_one/` and `examples/multi/geometry/` (2026-07-17) give the live `examples/multi/` bullet something to run — live check itself still pending the user, same protocol as every other checkpoint
+- [x] Task 10: Multi-module compilation and symbol linkage (M) — `examples/multi/add_one/` and `examples/multi/geometry/` (2026-07-17); live two-file run confirmed against Gemini (surfaced and fixed a SYSTEM_PROMPT gap: a pure helper file got a spurious `main` synthesized until the "main only if this input describes top-level behavior" wording landed)
 - [x] Task 11: CLI completeness — `-c`, `--emit=llvm`, `-O`, `-v` (S)
 - [ ] Task 12: Examples, README, smoke script (S) — **blocked: acceptance criteria require the live API (`scripts/smoke.sh` against a real provider key)**
 - [ ] **Checkpoint D:** all SPEC.md success criteria met; MVP complete
