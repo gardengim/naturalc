@@ -315,6 +315,14 @@ fn structs_fixture_parses_and_validates() {
 }
 
 #[test]
+fn adt_shapes_fixture_parses_and_validates() {
+    let json = fixture("adt_shapes.json");
+    let module = hir::parse_module(&json).expect("adt_shapes fixture should parse and validate");
+
+    assert_eq!(module.adts[0].variants.len(), 2);
+}
+
+#[test]
 fn modules_without_adts_field_still_parse() {
     // "adts" is `#[serde(default)]` -- every pre-Task-29 fixture (which has
     // no "adts" key at all) must still parse unchanged.

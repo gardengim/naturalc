@@ -223,10 +223,6 @@ fn arrays_fixture_builds_a_list_and_prints_each_element_via_index() {
 }
 
 #[test]
-#[ignore = "pending Task 30 (ADT lowering): structs.json now uses AdtLit/AdtField (Task 29), \
-            which lower_expr stubs as Unsupported until real ADT lowering lands. This test \
-            asserts only stdout/exit code, not IR shape, so it should just start passing again \
-            unchanged once Task 30 is done -- un-ignore it there rather than rewriting it."]
 fn structs_fixture_constructs_passes_returns_and_reads_fields_correctly() {
     // structs.json builds a Point via a function call (construct + pass +
     // return by value), composes it into a Line ADT value (nested ADT
@@ -237,6 +233,19 @@ fn structs_fixture_constructs_passes_returns_and_reads_fields_correctly() {
         return;
     };
     assert_eq!(stdout, "3");
+    assert_eq!(code, 0);
+}
+
+#[test]
+fn adt_shapes_fixture_tag_dispatches_and_computes_correct_area_per_variant() {
+    // Constructs both variants of a multi-variant ADT (Circle, Rectangle),
+    // dispatches on each via adt_tag + cond_jump, reads fields via
+    // adt_field, and prints the derived area for each -- the concrete
+    // proof that non-recursive tagged-union lowering (Task 30) works.
+    let Some((stdout, code)) = compile_and_run("adt_shapes.json") else {
+        return;
+    };
+    assert_eq!(stdout, "12.566360\n20.000000\n");
     assert_eq!(code, 0);
 }
 

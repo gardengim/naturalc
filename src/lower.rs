@@ -19,7 +19,7 @@ use std::collections::HashMap;
 use thiserror::Error;
 
 use crate::hir::{
-    BinOp, EXIT_INTRINSIC, Expr, Function, Module, Stmt, Ty, PRINT_INTRINSIC, TO_STR_INTRINSIC,
+    AdtDef, BinOp, EXIT_INTRINSIC, Expr, Function, Module, Stmt, Ty, PRINT_INTRINSIC, TO_STR_INTRINSIC,
 };
 
 /// Errors produced while lowering HIR to LLVM IR text.
@@ -43,9 +43,13 @@ pub fn lower_module(module: &Module) -> Result<String, LowerError> {
         function_sigs.insert(import.name.clone(), (import.params.clone(), import.ret_ty.clone()));
     }
 
+    let adt_defs: HashMap<String, AdtDef> =
+        module.adts.iter().map(|d| (d.name.clone(), d.clone())).collect();
+
     let mut ctx = LowerCtx {
         string_constants: Vec::new(),
         function_sigs,
+        adt_defs,
     };
     let mut function_bodies = String::new();
 
@@ -58,10 +62,19 @@ pub fn lower_module(module: &Module) -> Result<String, LowerError> {
     let mut out = String::new();
     out.push_str(&format!("; ModuleID = '{}'\n", module.name));
 
-    // ADT struct-type emission (one named LLVM type per `AdtDef`, tag +
-    // largest-variant byte buffer) lands in Task 30 alongside real
-    // AdtLit/AdtTag/AdtField lowering -- until then, ADT-using HIR fails
-    // at `lower_expr`'s `Unsupported` stub, not here.
+    // One named LLVM type per `AdtDef`: a tagged union, `{ i32, [N x i8] }`
+    // -- a discriminant tag plus a raw byte buffer sized to the largest
+    // variant. LLVM has no native union type, so variant fields are
+    // written/read via `getelementptr i8` byte offsets into the buffer
+    // (see `lower_adt_lit`/`lower_adt_field`) rather than named struct
+    // fields -- every variant of one `AdtDef` shares the same buffer,
+    // reinterpreted per read/write. Emitted up front, like the old
+    // `%struct.Name` types were, so later uses can reference them by name
+    // regardless of textual order.
+    for def in &module.adts {
+        let max_size = adt_max_variant_size(def, &ctx.adt_defs)?;
+        out.push_str(&format!("%adt.{} = type {{ i32, [{max_size} x i8] }}\n", def.name));
+    }
 
     // Format strings backing the `print` intrinsic: printf("%s"/"%lld"/"%f", v)
     // rather than printf(v) directly, so a literal containing '%' can never
@@ -132,6 +145,10 @@ struct LowerCtx {
     /// to itself) can resolve any callee without a separate forward-decl
     /// pass.
     function_sigs: HashMap<String, (Vec<Ty>, Ty)>,
+    /// ADT name -> its full definition, so `AdtLit`/`AdtTag`/`AdtField`
+    /// lowering can look up a variant's field list (and thus each field's
+    /// byte offset within the tagged union's payload buffer) by name.
+    adt_defs: HashMap<String, AdtDef>,
 }
 
 impl LowerCtx {
@@ -784,20 +801,116 @@ fn lower_expr(
             instructions.push(format!("  {dest} = load {elem_llvm_ty}, ptr {elem_ptr}"));
             Ok(dest)
         }
-        // ADT/Box lowering lands in Task 30 (tagged unions) and Task 31
-        // (heap-backed Box/Unbox) -- until then these are explicitly
-        // `Unsupported`, not a panic, same stub posture the original
-        // Arrays/Structs schema tasks used before their own lowering
-        // tasks landed.
-        Expr::AdtLit { adt, variant, .. } => Err(LowerError::Unsupported(format!(
-            "lowering ADT literal `{adt}`::`{variant}` is not yet implemented"
-        ))),
-        Expr::AdtTag { .. } => Err(LowerError::Unsupported(
-            "lowering adt_tag is not yet implemented".to_string(),
-        )),
-        Expr::AdtField { field, .. } => Err(LowerError::Unsupported(format!(
-            "lowering adt_field `.{field}` is not yet implemented"
-        ))),
+        Expr::AdtLit { adt, variant, fields, .. } => {
+            // Like `StructLit` before it, an ADT literal needs an address
+            // for `getelementptr` -- alloca a temp slot, store the tag and
+            // each field into it, then load the whole aggregate back out
+            // as the SSA value this expression produces.
+            let def = ctx.adt_defs.get(adt).cloned().ok_or_else(|| {
+                LowerError::Unsupported(format!("ADT `{adt}` not found during lowering"))
+            })?;
+            let variant_index = def.variants.iter().position(|v| &v.name == variant).ok_or_else(|| {
+                LowerError::Unsupported(format!("ADT `{adt}` has no variant `{variant}` during lowering"))
+            })?;
+            let variant_def = &def.variants[variant_index];
+            let adt_llvm_ty = format!("%adt.{adt}");
+
+            let temp_ptr = next_reg(reg);
+            instructions.push(format!("  {temp_ptr} = alloca {adt_llvm_ty}"));
+
+            let tag_ptr = next_reg(reg);
+            instructions.push(format!(
+                "  {tag_ptr} = getelementptr {adt_llvm_ty}, ptr {temp_ptr}, i32 0, i32 0"
+            ));
+            instructions.push(format!("  store i32 {variant_index}, ptr {tag_ptr}"));
+
+            let payload_ptr = next_reg(reg);
+            instructions.push(format!(
+                "  {payload_ptr} = getelementptr {adt_llvm_ty}, ptr {temp_ptr}, i32 0, i32 1"
+            ));
+            for field_init in fields {
+                let offset = adt_field_byte_offset(variant_def, &field_init.name, &ctx.adt_defs)?;
+                let field_llvm_ty = map_ty(&field_init.value.ty())?;
+                let value_operand = lower_expr(&field_init.value, ctx, instructions, reg, locals)?;
+                let field_ptr = next_reg(reg);
+                instructions.push(format!(
+                    "  {field_ptr} = getelementptr i8, ptr {payload_ptr}, i32 {offset}"
+                ));
+                instructions.push(format!(
+                    "  store {field_llvm_ty} {value_operand}, ptr {field_ptr}, align 1"
+                ));
+            }
+
+            let dest = next_reg(reg);
+            instructions.push(format!("  {dest} = load {adt_llvm_ty}, ptr {temp_ptr}"));
+            Ok(dest)
+        }
+        Expr::AdtTag { value, .. } => {
+            let Ty::Adt(adt_name) = value.ty() else {
+                return Err(LowerError::Unsupported(
+                    "adt_tag base declared as a non-ADT type during lowering".to_string(),
+                ));
+            };
+            let adt_llvm_ty = format!("%adt.{adt_name}");
+            let value_operand = lower_expr(value, ctx, instructions, reg, locals)?;
+
+            // Same "spill an SSA aggregate to a temp slot so GEP has an
+            // address" move `AdtField`/`Index` use.
+            let temp_ptr = next_reg(reg);
+            instructions.push(format!("  {temp_ptr} = alloca {adt_llvm_ty}"));
+            instructions.push(format!("  store {adt_llvm_ty} {value_operand}, ptr {temp_ptr}"));
+
+            let tag_ptr = next_reg(reg);
+            instructions.push(format!(
+                "  {tag_ptr} = getelementptr {adt_llvm_ty}, ptr {temp_ptr}, i32 0, i32 0"
+            ));
+            let tag32 = next_reg(reg);
+            instructions.push(format!("  {tag32} = load i32, ptr {tag_ptr}"));
+            // `AdtTag`'s HIR type is always `Ty::I64` (see `hir::validate`),
+            // widened from the `i32` tag actually stored.
+            let dest = next_reg(reg);
+            instructions.push(format!("  {dest} = sext i32 {tag32} to i64"));
+            Ok(dest)
+        }
+        Expr::AdtField { value, variant, field, ty } => {
+            let Ty::Adt(adt_name) = value.ty() else {
+                return Err(LowerError::Unsupported(
+                    "adt_field base declared as a non-ADT type during lowering".to_string(),
+                ));
+            };
+            let def = ctx.adt_defs.get(&adt_name).cloned().ok_or_else(|| {
+                LowerError::Unsupported(format!("ADT `{adt_name}` not found during lowering"))
+            })?;
+            let variant_def = def.variants.iter().find(|v| &v.name == variant).ok_or_else(|| {
+                LowerError::Unsupported(format!(
+                    "ADT `{adt_name}` has no variant `{variant}` during lowering"
+                ))
+            })?;
+            let offset = adt_field_byte_offset(variant_def, field, &ctx.adt_defs)?;
+            let adt_llvm_ty = format!("%adt.{adt_name}");
+            let field_llvm_ty = map_ty(ty)?;
+            let value_operand = lower_expr(value, ctx, instructions, reg, locals)?;
+
+            let temp_ptr = next_reg(reg);
+            instructions.push(format!("  {temp_ptr} = alloca {adt_llvm_ty}"));
+            instructions.push(format!("  store {adt_llvm_ty} {value_operand}, ptr {temp_ptr}"));
+
+            let payload_ptr = next_reg(reg);
+            instructions.push(format!(
+                "  {payload_ptr} = getelementptr {adt_llvm_ty}, ptr {temp_ptr}, i32 0, i32 1"
+            ));
+            let field_ptr = next_reg(reg);
+            instructions.push(format!(
+                "  {field_ptr} = getelementptr i8, ptr {payload_ptr}, i32 {offset}"
+            ));
+            let dest = next_reg(reg);
+            instructions.push(format!("  {dest} = load {field_llvm_ty}, ptr {field_ptr}, align 1"));
+            Ok(dest)
+        }
+        // Box/Unbox (heap-backed indirection) lands in Task 31 -- until
+        // then these are explicitly `Unsupported`, not a panic, same stub
+        // posture the original Arrays/Structs schema tasks used before
+        // their own lowering tasks landed.
         Expr::Box { .. } => Err(LowerError::Unsupported(
             "lowering box is not yet implemented".to_string(),
         )),
@@ -894,6 +1007,71 @@ fn next_id(reg: &mut usize) -> usize {
 /// instead, which carry no such ordering constraint.
 fn next_reg(reg: &mut usize) -> String {
     format!("%t{}", next_id(reg))
+}
+
+/// The byte size of a value of type `ty` when packed into an ADT's raw
+/// payload buffer (see `adt_max_variant_size`). Every field is packed
+/// sequentially with no alignment padding -- reads/writes into the buffer
+/// always use `align 1` (see `lower_adt_lit`/`lower_adt_field`), so
+/// there's no correctness reason to align, and packing tightly keeps the
+/// buffer size minimal. `Ty::Adt(name)` recurses into that ADT's own total
+/// size (tag + its own max variant) -- safe from infinite recursion
+/// because `hir::validate`'s self-reference check already rejects any
+/// unboxed cycle before lowering ever runs.
+fn ty_byte_size(ty: &Ty, adt_defs: &HashMap<String, AdtDef>) -> Result<u32, LowerError> {
+    match ty {
+        Ty::I64 | Ty::F64 | Ty::Str | Ty::Box(_) => Ok(8),
+        Ty::Bool => Ok(1),
+        Ty::Unit => Ok(0),
+        Ty::Array { elem, len } => Ok(len * ty_byte_size(elem, adt_defs)?),
+        Ty::Adt(name) => adt_total_size(name, adt_defs),
+    }
+}
+
+/// `name`'s own total emitted size: the `i32` tag plus its largest
+/// variant's payload buffer.
+fn adt_total_size(name: &str, adt_defs: &HashMap<String, AdtDef>) -> Result<u32, LowerError> {
+    let def = adt_defs.get(name).ok_or_else(|| {
+        LowerError::Unsupported(format!("ADT `{name}` not found during lowering"))
+    })?;
+    Ok(4 + adt_max_variant_size(def, adt_defs)?)
+}
+
+/// The byte size of `def`'s largest variant -- the payload buffer size
+/// its emitted `%adt.<Name> = type { i32, [N x i8] }` needs.
+fn adt_max_variant_size(def: &AdtDef, adt_defs: &HashMap<String, AdtDef>) -> Result<u32, LowerError> {
+    def.variants
+        .iter()
+        .map(|variant| {
+            variant.fields.iter().try_fold(0u32, |acc, field| {
+                Ok(acc + ty_byte_size(&field.ty, adt_defs)?)
+            })
+        })
+        .try_fold(0u32, |max, size| Ok(max.max(size?)))
+}
+
+/// Byte offset of `field_name` within `variant`'s fields, packed
+/// sequentially in declaration order (the same order used for GEP-like
+/// byte offsets on both the write side, `lower_adt_lit`, and the read
+/// side, `lower_adt_field` -- the literal's own field order in the HIR
+/// need not match, since `hir::validate` only requires each declared
+/// field to appear exactly once).
+fn adt_field_byte_offset(
+    variant: &crate::hir::VariantDef,
+    field_name: &str,
+    adt_defs: &HashMap<String, AdtDef>,
+) -> Result<u32, LowerError> {
+    let mut offset = 0u32;
+    for field in &variant.fields {
+        if field.name == field_name {
+            return Ok(offset);
+        }
+        offset += ty_byte_size(&field.ty, adt_defs)?;
+    }
+    Err(LowerError::Unsupported(format!(
+        "variant `{}` has no field `{field_name}` during lowering",
+        variant.name
+    )))
 }
 
 /// Maps a `Ty` to its LLVM type. `Ty::Array { elem, len }` maps to LLVM's
@@ -1007,8 +1185,49 @@ mod tests {
     // now contains AdtLit/AdtField nodes (Task 29), and real ADT lowering
     // -- a different `%adt.Name` tag+buffer layout, not a plain field
     // struct -- is Task 30's job. Their assertions couldn't survive
-    // unchanged either way, so Task 30 adds fresh ones rather than
-    // resurrecting these.
+    // unchanged either way; see the `adt_shapes`/`structs` tests below and
+    // in `tests/e2e_backend.rs` for the replacements.
+
+    #[test]
+    fn adt_shapes_fixture_lowers_via_tagged_union_type_and_byte_offset_geps() {
+        let module = fixture_module("adt_shapes.json");
+        let ir = lower_module(&module).expect("should lower");
+
+        // Circle{radius:f64} = 8 bytes, Rectangle{width,height:f64} = 16
+        // bytes -- the emitted type's payload buffer is sized to the
+        // larger variant.
+        assert!(ir.contains("%adt.Shape = type { i32, [16 x i8] }"));
+        assert!(ir.contains("alloca %adt.Shape"));
+        // The tag is field 0; the payload buffer is field 1.
+        assert!(ir.contains("getelementptr %adt.Shape, ptr"));
+        // Field writes/reads into the payload go through a raw i8 GEP with
+        // no natural alignment guaranteed, so they're always align 1.
+        assert!(ir.contains("getelementptr i8, ptr"));
+        assert!(ir.contains("align 1"));
+        // adt_tag widens the stored i32 tag to the HIR's i64.
+        assert!(ir.contains("sext i32"));
+        assert!(!ir.contains("malloc"));
+    }
+
+    #[test]
+    fn structs_fixture_lowers_single_variant_adts_via_the_same_tagged_union_scheme() {
+        let module = fixture_module("structs.json");
+        let ir = lower_module(&module).expect("should lower");
+
+        assert!(ir.contains("%adt.Point = type { i32, [16 x i8] }"));
+        // Line's fields: start (Point, 4-byte tag + 16-byte payload = 20)
+        // + end (Point, 20) + weights ([2 x i64], 16) = 56 bytes.
+        assert!(ir.contains("%adt.Line = type { i32, [56 x i8] }"));
+        assert!(!ir.contains("malloc"));
+    }
+
+    #[test]
+    fn lowering_the_adt_shapes_fixture_twice_is_byte_identical() {
+        let module = fixture_module("adt_shapes.json");
+        let first = lower_module(&module).expect("should lower");
+        let second = lower_module(&module).expect("should lower");
+        assert_eq!(first, second);
+    }
 
     #[test]
     fn goto_loop_fixture_lowers_label_jump_cond_jump_to_llvm_basic_blocks() {
