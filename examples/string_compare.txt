@@ -1,0 +1,1 @@
+Compare the words "add" and "sub" by their text content, one comparison per line: print whether they are equal, whether they are not equal, and whether "add" comes before "sub" alphabetically. Print "true" or "false" for each, one per line.
