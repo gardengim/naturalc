@@ -429,6 +429,20 @@ fn a_pending_defer_does_not_run_on_exit() {
 }
 
 #[test]
+fn growable_buffer_via_owned_array_grows_past_initial_capacity_correctly() {
+    // Concrete proof (SPEC.md "Memory Control") that growable-collection-
+    // shaped behavior is already expressible once Box/Owned/free exist,
+    // with no dedicated Vec type or stdlib entry: a capacity-2 buffer is
+    // grown to capacity 3 by allocating a bigger owned array, copying the
+    // old elements in plus one new one, then freeing the old buffer.
+    let Some((stdout, code)) = compile_and_run("growable_buffer_via_owned_array.json") else {
+        return;
+    };
+    assert_eq!(stdout, "10\n20\n30\n");
+    assert_eq!(code, 0);
+}
+
+#[test]
 fn a_runtime_out_of_range_index_traps_instead_of_reading_out_of_bounds_memory() {
     let Some(output_path) = compile_fixture("array_index_runtime_out_of_range.json") else {
         return;

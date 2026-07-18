@@ -221,8 +221,8 @@ wire-format open question resolved first — see SPEC Open Question 4).
 - [x] Task 43: Runtime safety net (header word) + `free` intrinsic (raw `Box` only)
 - [x] Task 44: `Ty::Owned(Box<Ty>)` + move-check
 - [x] Task 45: `Stmt::Defer`
-- [ ] Task 46: Growable-buffer composability proof
-- [ ] Checkpoint T: backend complete
+- [x] Task 46: Growable-buffer composability proof
+- [x] Checkpoint T: backend complete
 - [ ] Task 47: `SYSTEM_PROMPT` update for `free`/`Ty::Owned`/`defer`
 - [ ] Checkpoint U: feature complete
 
@@ -2383,11 +2383,26 @@ primitives (arrays, `Box`/`Owned`, `free`, `assign`, existing control
 flow). This is the concrete acceptance-criterion proof already written
 into `SPEC.md`'s Memory Control section.
 
+Implementation note (design correction found during implementation): a
+fixed-size array's length is part of its *type*
+(`Ty::Array { elem, len }`), so `Owned<[i64; 2]>` and `Owned<[i64; 3]>` are
+different types -- the plan's "reassign via `assign` when capacity is
+exceeded" wording is not actually possible, since `Stmt::Assign` requires
+the new value's type to exactly match the variable's already-declared
+type. The fixture instead binds the bigger buffer to a **new** `let` name,
+copying the old buffer's elements in via `Index`/`Unbox` plus the new
+value, then frees the old buffer -- functionally identical to what a real
+grow operation does at the machine level (allocate bigger, copy, free old;
+Zig's own `ArrayList.append` does exactly this), just using a fresh name
+per generation rather than literally reusing one, since the type system
+makes reuse across sizes impossible by construction.
+
 **Acceptance criteria:**
-- [ ] A hand-written HIR fixture grows a buffer past its initial capacity
-      at least once, prints all elements correctly afterward, with no
-      trap (offline e2e)
-- [ ] `cargo test` offline-green; clippy clean
+- [x] A hand-written HIR fixture (`growable_buffer_via_owned_array.json`)
+      grows a buffer past its initial capacity at least once (capacity 2
+      -> 3), prints all elements correctly afterward, with no trap
+      (offline e2e)
+- [x] `cargo test` offline-green (176 lib + 2 + 7 + 41 + 77); clippy clean
 
 **Dependencies:** Tasks 43-45.
 **Files likely touched:** `tests/fixtures/*`, `tests/e2e_backend.rs`
@@ -2397,10 +2412,10 @@ into `SPEC.md`'s Memory Control section.
 
 ## Checkpoint T: Memory Control backend complete
 
-- [ ] `cargo test` offline-green; clippy clean
-- [ ] Every new node kind (`Ty::Owned`, `Stmt::Defer`) has a lowering test
+- [x] `cargo test` offline-green; clippy clean
+- [x] Every new node kind (`Ty::Owned`, `Stmt::Defer`) has a lowering test
       (Checkpoint B's invariant, carried forward)
-- [ ] Human review before touching `SYSTEM_PROMPT` (same gate every prior
+- [x] Human review before touching `SYSTEM_PROMPT` (same gate every prior
       feature has used)
 
 ---

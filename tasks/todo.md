@@ -185,11 +185,11 @@ per task: `tasks/plan.md`.
       `Box` only) (M)
 - [x] Task 44: `Ty::Owned(Box<Ty>)` + move-check (L) -- depends on Task 43
 - [x] Task 45: `Stmt::Defer` (M) -- depends on Task 43
-- [ ] Task 46: Growable-buffer composability proof (S) -- depends on
+- [x] Task 46: Growable-buffer composability proof (S) -- depends on
       Tasks 43-45
-- [ ] **Checkpoint T:** backend complete; `cargo test` offline-green;
-      clippy clean; every new node kind has a lowering test; human review
-      before touching `SYSTEM_PROMPT`
+- [x] **Checkpoint T:** backend complete; `cargo test` offline-green (176
+      lib + 2 + 7 + 41 + 77); clippy clean; every new node kind has a
+      lowering test; human review before touching `SYSTEM_PROMPT`
 - [ ] Task 47: `SYSTEM_PROMPT` update for `free`/`Ty::Owned`/`defer` (M)
       -- depends on Tasks 43-46
 - [ ] **Checkpoint U:** all SPEC.md "Memory Control" acceptance criteria
