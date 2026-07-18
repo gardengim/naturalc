@@ -20,12 +20,45 @@ pub use claude::ClaudeFrontend;
 pub use gemini::GeminiFrontend;
 pub use openai::OpenAIFrontend;
 
-pub(crate) use prompt::{parse_envelope, SYSTEM_PROMPT};
+pub(crate) use prompt::{parse_envelope, parse_skeleton_envelope, SYSTEM_PROMPT};
 
 use std::cell::Cell;
 
 use clap::ValueEnum;
 use thiserror::Error;
+
+/// Wraps `source` with a Pass-1-specific instruction (see SPEC.md's
+/// "Agentic Frontend" section), shared by every provider's
+/// `compile_to_skeleton` so the actual wording lives in exactly one
+/// place. Deliberately a request-time addition, not baked into
+/// `SYSTEM_PROMPT` itself (Task 55's job) -- this wires the real request/
+/// response plumbing now, ahead of the prompt's own wording being
+/// finalized.
+pub(crate) fn skeleton_request_message(source: &str) -> String {
+    format!(
+        "Respond with ONLY the skeleton envelope: {{\"diagnostics\": [...], \
+         \"skeleton\": {{\"name\": ..., \"exports\": [...], \"imports\": [...], \
+         \"adts\": [...], \"functions\": [{{\"name\": ..., \"params\": [...], \
+         \"ret_ty\": ...}}]}}}} -- every function signature only, no \"body\" \
+         field anywhere. Input:\n\n{source}"
+    )
+}
+
+/// Appends `other_skeletons` (if any) to `source` as additional context
+/// for Pass 2's `compile_to_hir` -- shared by every provider so the exact
+/// wording lives in one place. Returns `source` unchanged when
+/// `other_skeletons` is empty (the common single-module case).
+pub(crate) fn body_request_message(source: &str, other_skeletons: &[ModuleSkeleton]) -> String {
+    if other_skeletons.is_empty() {
+        return source.to_string();
+    }
+    let skeletons_json = serde_json::to_string(other_skeletons).unwrap_or_default();
+    format!(
+        "{source}\n\nOther modules already confirmed in this compile (their \
+         signatures are final -- be consistent with them, do not redeclare or \
+         contradict them):\n{skeletons_json}"
+    )
+}
 
 use crate::diag::Diagnostic;
 use crate::hir::{Module, ModuleSkeleton};

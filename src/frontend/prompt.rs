@@ -12,7 +12,7 @@
 use serde::Deserialize;
 
 use crate::diag::Diagnostic;
-use crate::hir::{self, Module};
+use crate::hir::{self, Module, ModuleSkeleton};
 #[cfg(test)]
 use crate::hir::{BinOp, Expr, FieldInit, Stmt, Ty, UnaryOp};
 
@@ -582,6 +582,16 @@ struct ResponseEnvelope {
     hir: serde_json::Value,
 }
 
+/// Pass 1's reply envelope (see SPEC.md's "Agentic Frontend" section):
+/// same diagnostics shape as [`ResponseEnvelope`], but a `skeleton` object
+/// instead of a full `hir` one.
+#[derive(Deserialize)]
+struct SkeletonResponseEnvelope {
+    #[serde(default)]
+    diagnostics: Vec<EnvelopeDiagnostic>,
+    skeleton: serde_json::Value,
+}
+
 #[derive(Deserialize)]
 struct EnvelopeDiagnostic {
     severity: String,
@@ -590,6 +600,28 @@ struct EnvelopeDiagnostic {
     /// entirely by most replies; `#[serde(default)]` so that's never an error.
     #[serde(default)]
     line: Option<u32>,
+}
+
+/// Converts an envelope's raw `diagnostics` array into [`Diagnostic`]s,
+/// shared between [`parse_envelope`] and [`parse_skeleton_envelope`] --
+/// both envelopes carry the exact same diagnostics shape, only the payload
+/// field next to it (`hir` vs `skeleton`) differs.
+fn parse_envelope_diagnostics(
+    raw: Vec<EnvelopeDiagnostic>,
+    file: &str,
+) -> Result<Vec<Diagnostic>, FrontendError> {
+    raw.into_iter()
+        .map(|d| match (d.severity.as_str(), d.line) {
+            ("warning", Some(line)) => Ok(Diagnostic::warning_with_line(file, line, d.message)),
+            ("warning", None) => Ok(Diagnostic::warning(file, d.message)),
+            ("error", Some(line)) => Ok(Diagnostic::error_with_line(file, line, d.message)),
+            ("error", None) => Ok(Diagnostic::error(file, d.message)),
+            (other, _) => Err(FrontendError::Failed(format!(
+                "{file}: error: model reply used an unknown diagnostic severity `{other}` \
+                 (expected \"warning\" or \"error\")"
+            ))),
+        })
+        .collect()
 }
 
 /// Strips a leading/trailing markdown code fence (`` ```json ... ``` `` or
@@ -626,20 +658,7 @@ pub(crate) fn parse_envelope(text: &str, file: &str) -> Result<(Module, Vec<Diag
         ))
     })?;
 
-    let diagnostics = envelope
-        .diagnostics
-        .into_iter()
-        .map(|d| match (d.severity.as_str(), d.line) {
-            ("warning", Some(line)) => Ok(Diagnostic::warning_with_line(file, line, d.message)),
-            ("warning", None) => Ok(Diagnostic::warning(file, d.message)),
-            ("error", Some(line)) => Ok(Diagnostic::error_with_line(file, line, d.message)),
-            ("error", None) => Ok(Diagnostic::error(file, d.message)),
-            (other, _) => Err(FrontendError::Failed(format!(
-                "{file}: error: model reply used an unknown diagnostic severity `{other}` \
-                 (expected \"warning\" or \"error\")"
-            ))),
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+    let diagnostics = parse_envelope_diagnostics(envelope.diagnostics, file)?;
 
     let hir_text = serde_json::to_string(&envelope.hir).unwrap_or_default();
     let hir = hir::parse_module(&hir_text).map_err(|e| {
@@ -647,6 +666,35 @@ pub(crate) fn parse_envelope(text: &str, file: &str) -> Result<(Module, Vec<Diag
     })?;
 
     Ok((hir, diagnostics))
+}
+
+/// Pass 1's counterpart to [`parse_envelope`]: parses one model reply into
+/// a [`ModuleSkeleton`] and the [`Diagnostic`]s it carried. There is no
+/// per-skeleton semantic validation beyond what `serde`'s own
+/// `deny_unknown_fields`/type checking already enforces -- cross-module
+/// linkage is checked separately, once every file's skeleton has been
+/// collected (see [`hir::validate_skeleton_linkage`]), and anything a
+/// deeper single-skeleton check might have caught (e.g. a duplicate
+/// function name) is still caught by Pass 2's full `hir::validate`, just
+/// not as early. Pure and network-independent, no live API key needed.
+pub(crate) fn parse_skeleton_envelope(
+    text: &str,
+    file: &str,
+) -> Result<(ModuleSkeleton, Vec<Diagnostic>), FrontendError> {
+    let text = strip_markdown_fence(text);
+    let envelope: SkeletonResponseEnvelope = serde_json::from_str(text).map_err(|e| {
+        FrontendError::Failed(format!(
+            "{file}: error: model reply was not a valid {{diagnostics, skeleton}} envelope: {e}"
+        ))
+    })?;
+
+    let diagnostics = parse_envelope_diagnostics(envelope.diagnostics, file)?;
+
+    let skeleton: ModuleSkeleton = serde_json::from_value(envelope.skeleton).map_err(|e| {
+        FrontendError::Failed(format!("{file}: error: failed to parse HIR JSON: {e}"))
+    })?;
+
+    Ok((skeleton, diagnostics))
 }
 
 /// The `kind` string [`Ty`] serializes as. No wildcard arm: adding a `Ty`
@@ -1099,5 +1147,96 @@ mod tests {
 
         let err = parse_envelope(&text, "main.txt").expect_err("unknown HIR field should fail");
         assert!(err.to_string().contains("main.txt"));
+    }
+
+    #[test]
+    fn parses_a_well_formed_skeleton_envelope_with_a_warning() {
+        let text = serde_json::json!({
+            "diagnostics": [{"severity": "warning", "message": "assumed defaults"}],
+            "skeleton": {
+                "name": "main",
+                "exports": ["add_one"],
+                "imports": [],
+                "adts": [],
+                "functions": [{
+                    "name": "add_one",
+                    "params": [{"name": "x", "ty": "i64"}],
+                    "ret_ty": "i64"
+                }]
+            }
+        })
+        .to_string();
+
+        let (skeleton, diagnostics) =
+            parse_skeleton_envelope(&text, "main.txt").expect("should parse");
+        assert_eq!(skeleton.name, "main");
+        assert_eq!(skeleton.exports, vec!["add_one".to_string()]);
+        assert_eq!(skeleton.functions.len(), 1);
+        assert_eq!(diagnostics.len(), 1);
+        assert!(!diagnostics[0].is_error());
+    }
+
+    #[test]
+    fn skeleton_envelope_recovers_from_a_markdown_fenced_reply() {
+        let envelope = serde_json::json!({
+            "diagnostics": [],
+            "skeleton": {
+                "name": "main",
+                "exports": [],
+                "imports": [],
+                "adts": [],
+                "functions": []
+            }
+        })
+        .to_string();
+        let fenced = format!("```json\n{envelope}\n```");
+
+        let (skeleton, diagnostics) = parse_skeleton_envelope(&fenced, "main.txt")
+            .expect("a markdown-fenced skeleton envelope should still parse");
+        assert_eq!(skeleton.name, "main");
+        assert!(diagnostics.is_empty());
+    }
+
+    #[test]
+    fn a_skeleton_with_a_body_field_is_rejected() {
+        let text = serde_json::json!({
+            "diagnostics": [],
+            "skeleton": {
+                "name": "main",
+                "exports": [],
+                "imports": [],
+                "adts": [],
+                "functions": [{
+                    "name": "main",
+                    "params": [],
+                    "ret_ty": "i64",
+                    "body": [{"kind": "return", "value": {"kind": "int_lit", "value": 0, "ty": "i64"}}]
+                }]
+            }
+        })
+        .to_string();
+
+        let err = parse_skeleton_envelope(&text, "main.txt")
+            .expect_err("a body field on a skeleton function should be rejected");
+        assert!(err.to_string().contains("main.txt"));
+    }
+
+    #[test]
+    fn missing_skeleton_field_is_a_clear_error() {
+        let text = serde_json::json!({"diagnostics": []}).to_string();
+        let err = parse_skeleton_envelope(&text, "main.txt").expect_err("missing skeleton should fail");
+        assert!(err.to_string().contains("main.txt"));
+    }
+
+    #[test]
+    fn unknown_severity_is_rejected_in_a_skeleton_envelope() {
+        let text = serde_json::json!({
+            "diagnostics": [{"severity": "info", "message": "huh"}],
+            "skeleton": {"name": "main", "exports": [], "imports": [], "adts": [], "functions": []}
+        })
+        .to_string();
+
+        let err = parse_skeleton_envelope(&text, "main.txt").expect_err("unknown severity should fail");
+        assert!(err.to_string().contains("unknown diagnostic severity"));
     }
 }

@@ -249,7 +249,7 @@ bump). Details, acceptance criteria, and verification per task:
       `compile_to_hir` (L) -- depends on Task 50
 - [x] Task 52: `pipeline.rs` two-pass restructuring (L) -- depends on
       Task 51
-- [ ] Task 53: Real per-provider `compile_to_skeleton` (L) -- depends on
+- [x] Task 53: Real per-provider `compile_to_skeleton` (L) -- depends on
       Task 51
 - [ ] Task 54: `CachingFrontend` two-dimensional cache key (M) -- depends
       on Task 51

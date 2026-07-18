@@ -222,25 +222,10 @@ struct ApiError {
     message: String,
 }
 
-impl Frontend for GeminiFrontend {
-    /// Placeholder -- real skeleton generation (Pass 1 of the "Agentic
-    /// Frontend" two-stage generation) is Task 53's job.
-    fn compile_to_skeleton(&self, _source: &str, file: &str) -> Result<SkeletonOutput, FrontendError> {
-        Err(FrontendError::Failed(format!(
-            "{file}: error: compile_to_skeleton not yet implemented for this provider"
-        )))
-    }
-
-    /// `other_skeletons` is accepted but not yet threaded into the
-    /// request -- Task 53's job.
-    fn compile_to_hir(
-        &self,
-        source: &str,
-        file: &str,
-        _other_skeletons: &[ModuleSkeleton],
-    ) -> Result<FrontendOutput, FrontendError> {
+impl GeminiFrontend {
+    fn send(&self, user_message: &str, file: &str) -> Result<(u16, String), FrontendError> {
         let request = GenerateContentRequest {
-            contents: vec![Content { role: "user", parts: vec![Part { text: source }] }],
+            contents: vec![Content { role: "user", parts: vec![Part { text: user_message }] }],
             system_instruction: SystemInstruction { parts: vec![Part { text: SYSTEM_PROMPT }] },
             generation_config: GenerationConfig {
                 response_mime_type: "application/json",
@@ -256,15 +241,34 @@ impl Frontend for GeminiFrontend {
 
         let status = response.status().as_u16();
         let body_text = super::read_response_body(response, file)?;
+        Ok((status, body_text))
+    }
+}
 
+impl Frontend for GeminiFrontend {
+    fn compile_to_skeleton(&self, source: &str, file: &str) -> Result<SkeletonOutput, FrontendError> {
+        let message = super::skeleton_request_message(source);
+        let (status, body_text) = self.send(&message, file)?;
+        handle_skeleton_response(status, &body_text, file)
+    }
+
+    fn compile_to_hir(
+        &self,
+        source: &str,
+        file: &str,
+        other_skeletons: &[ModuleSkeleton],
+    ) -> Result<FrontendOutput, FrontendError> {
+        let message = super::body_request_message(source, other_skeletons);
+        let (status, body_text) = self.send(&message, file)?;
         handle_response(status, &body_text, file)
     }
 }
 
-/// Interpret one Gemini response as either a compiled [`FrontendOutput`] or
-/// a [`FrontendError`]. Pure and network-independent -- see the
-/// module-level doc comment.
-fn handle_response(status: u16, body_json: &str, file: &str) -> Result<FrontendOutput, FrontendError> {
+/// Status/finishReason handling shared by [`handle_response`] and
+/// [`handle_skeleton_response`] -- they differ only in which
+/// envelope-parsing function turns the returned text into a
+/// [`FrontendOutput`] vs a [`SkeletonOutput`].
+fn extract_text(status: u16, body_json: &str, file: &str) -> Result<(String, Option<TokenUsage>), FrontendError> {
     let body: GenerateContentResponse = serde_json::from_str(body_json).map_err(|e| {
         FrontendError::Failed(format!("{file}: error: failed to parse Gemini API response: {e}"))
     })?;
@@ -284,7 +288,7 @@ fn handle_response(status: u16, body_json: &str, file: &str) -> Result<FrontendO
         )));
     }
 
-    let candidate = body.candidates.first().ok_or_else(|| {
+    let candidate = body.candidates.into_iter().next().ok_or_else(|| {
         FrontendError::Failed(format!("{file}: error: Gemini API response had no candidates"))
     })?;
 
@@ -297,23 +301,38 @@ fn handle_response(status: u16, body_json: &str, file: &str) -> Result<FrontendO
 
     let text = candidate
         .content
-        .as_ref()
-        .and_then(|c| c.parts.first())
-        .and_then(|p| p.text.as_deref())
+        .and_then(|c| c.parts.into_iter().next())
+        .and_then(|p| p.text)
         .ok_or_else(|| {
             FrontendError::Failed(format!(
                 "{file}: error: Gemini API response had no text content"
             ))
         })?;
 
-    let (hir, diagnostics) = super::parse_envelope(text, file)?;
-
     let usage = body.usage_metadata.map(|u| TokenUsage {
         input_tokens: u.prompt_token_count,
         output_tokens: u.candidates_token_count,
     });
 
+    Ok((text, usage))
+}
+
+/// Interpret one Gemini response as either a compiled [`FrontendOutput`] or
+/// a [`FrontendError`]. Pure and network-independent -- see the
+/// module-level doc comment.
+fn handle_response(status: u16, body_json: &str, file: &str) -> Result<FrontendOutput, FrontendError> {
+    let (text, usage) = extract_text(status, body_json, file)?;
+    let (hir, diagnostics) = super::parse_envelope(&text, file)?;
     Ok(FrontendOutput { hir, diagnostics, usage })
+}
+
+/// Pass 1's counterpart to [`handle_response`]: same status/finishReason
+/// handling, parses the reply into a [`ModuleSkeleton`] instead of a full
+/// [`Module`].
+fn handle_skeleton_response(status: u16, body_json: &str, file: &str) -> Result<SkeletonOutput, FrontendError> {
+    let (text, usage) = extract_text(status, body_json, file)?;
+    let (skeleton, diagnostics) = super::parse_skeleton_envelope(&text, file)?;
+    Ok(SkeletonOutput { skeleton, diagnostics, usage })
 }
 
 #[cfg(test)]
@@ -598,6 +617,99 @@ mod tests {
     #[test]
     fn malformed_response_body_is_a_clear_parse_error() {
         let err = handle_response(200, "not even json", "main.txt")
+            .expect_err("malformed body should fail");
+        assert!(err.to_string().contains("failed to parse"));
+    }
+
+    fn skeleton_envelope_json(diagnostics: serde_json::Value) -> String {
+        serde_json::json!({
+            "diagnostics": diagnostics,
+            "skeleton": {
+                "name": "main",
+                "exports": ["add_one"],
+                "imports": [],
+                "adts": [],
+                "functions": [{
+                    "name": "add_one",
+                    "params": [{"name": "x", "ty": "i64"}],
+                    "ret_ty": "i64"
+                }]
+            }
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn successful_skeleton_response_extracts_the_skeleton_from_the_first_part() {
+        let envelope = skeleton_envelope_json(serde_json::json!([]));
+        let body = serde_json::json!({
+            "candidates": [{
+                "content": {"parts": [{"text": envelope}], "role": "model"},
+                "finishReason": "STOP",
+            }],
+            "usageMetadata": {"promptTokenCount": 50, "candidatesTokenCount": 15},
+        })
+        .to_string();
+
+        let output = handle_skeleton_response(200, &body, "main.txt").expect("should succeed");
+        assert_eq!(output.skeleton.name, "main");
+        assert_eq!(output.skeleton.functions.len(), 1);
+        assert!(output.diagnostics.is_empty());
+        let usage = output.usage.expect("usage should be extracted");
+        assert_eq!(usage.input_tokens, 50);
+        assert_eq!(usage.output_tokens, 15);
+    }
+
+    #[test]
+    fn skeleton_response_http_error_status_surfaces_the_api_error_message() {
+        let body = serde_json::json!({
+            "error": {"code": 400, "message": "API key not valid", "status": "INVALID_ARGUMENT"},
+        })
+        .to_string();
+
+        let err = handle_skeleton_response(400, &body, "main.txt").expect_err("400 should fail");
+        assert!(err.to_string().contains("API key not valid"));
+    }
+
+    #[test]
+    fn skeleton_response_max_tokens_finish_reason_is_treated_as_a_failure() {
+        let body = serde_json::json!({
+            "candidates": [{
+                "content": {"parts": [{"text": "{\"truncated"}], "role": "model"},
+                "finishReason": "MAX_TOKENS",
+            }],
+        })
+        .to_string();
+
+        let err = handle_skeleton_response(200, &body, "main.txt").expect_err("truncation should fail");
+        assert!(err.to_string().contains("MAX_TOKENS"));
+    }
+
+    #[test]
+    fn skeleton_response_with_no_candidates_is_an_error() {
+        let body = serde_json::json!({ "candidates": [] }).to_string();
+
+        let err = handle_skeleton_response(200, &body, "main.txt").expect_err("no candidates should fail");
+        assert!(err.to_string().contains("no candidates"));
+    }
+
+    #[test]
+    fn skeleton_text_containing_invalid_json_is_wrapped_as_an_error() {
+        let body = serde_json::json!({
+            "candidates": [{
+                "content": {"parts": [{"text": "not valid json"}], "role": "model"},
+                "finishReason": "STOP",
+            }],
+        })
+        .to_string();
+
+        let err = handle_skeleton_response(200, &body, "main.txt").expect_err("invalid skeleton should fail");
+        assert!(err.to_string().contains("main.txt"));
+    }
+
+    #[test]
+    fn skeleton_malformed_response_body_is_a_clear_parse_error() {
+        let err = handle_skeleton_response(200, "not even json", "main.txt")
             .expect_err("malformed body should fail");
         assert!(err.to_string().contains("failed to parse"));
     }

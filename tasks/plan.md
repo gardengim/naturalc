@@ -237,7 +237,7 @@ wire-format open question resolved first — see SPEC Open Question 4).
 - [x] Task 50: `ModuleSkeleton` + `validate_skeleton_linkage`
 - [x] Task 51: `Frontend` trait -- `compile_to_skeleton` + widened `compile_to_hir`
 - [x] Task 52: `pipeline.rs` two-pass restructuring
-- [ ] Task 53: Real per-provider `compile_to_skeleton`
+- [x] Task 53: Real per-provider `compile_to_skeleton`
 - [ ] Task 54: `CachingFrontend` two-dimensional cache key
 - [ ] Checkpoint W: backend complete
 - [ ] Task 55: `SYSTEM_PROMPT` update for skeleton-then-body generation
@@ -2753,16 +2753,16 @@ network-independent functions taking `(status, body_json, file)`,
 unit-testable with canned JSON, no live key needed.
 
 **Acceptance criteria:**
-- [ ] `GenericFrontend::compile_to_skeleton` (both OpenAI-compatible and
+- [x] `GenericFrontend::compile_to_skeleton` (both OpenAI-compatible and
       Anthropic-compatible branches) and `GeminiFrontend::
       compile_to_skeleton` build real requests and parse real responses,
       mirroring the existing `compile_to_hir` request/response pattern
-- [ ] `compile_to_hir` actually serializes `other_skeletons` into the
+- [x] `compile_to_hir` actually serializes `other_skeletons` into the
       request body for all three provider shapes
-- [ ] Every new response-parsing function is pure and unit-tested against
+- [x] Every new response-parsing function is pure and unit-tested against
       canned JSON (malformed response, missing candidates/choices, HTTP
       error codes)
-- [ ] `cargo test` offline-green; clippy clean; no live API key needed
+- [x] `cargo test` offline-green; clippy clean; no live API key needed
       anywhere in the test suite
 
 **Dependencies:** Task 51.
@@ -2770,6 +2770,27 @@ unit-testable with canned JSON, no live key needed.
 `src/frontend/gemini.rs`
 **Estimated scope:** L (three request/response shapes: OpenAI-compatible,
 Anthropic-compatible, Gemini)
+
+**Implementation note:** `compile_to_skeleton`/`compile_to_hir` for both
+`GenericFrontend` branches and `GeminiFrontend` now share a `send_*`
+helper (request-building + HTTP send + status/body extraction) between
+the skeleton and body call variants, and each provider's response
+handling is itself split into a shared `extract_*_text` helper (status
+code, choice/candidate/content-block extraction, truncation check) plus
+two thin callers (`handle_response_*` / `handle_skeleton_response_*`)
+that differ only in which envelope-parsing function
+(`parse_envelope`/`parse_skeleton_envelope`) turns the text into a
+`FrontendOutput` vs `SkeletonOutput`. `other_skeletons` is threaded via
+`body_request_message` (added in Task 51/52's plumbing), which appends
+the other files' skeletons as JSON text alongside `source` in the single
+user-message field every provider's request shape has -- there is no
+separate structured field for it in any of the three wire formats, so
+embedding it in the message text is the correct fit, not a shortcut.
+Added dedicated unit tests (canned JSON, no live key) for every new
+skeleton response-parsing function across `generic.rs` (OpenAI- and
+Anthropic-compatible), `gemini.rs`, and `parse_skeleton_envelope` in
+`prompt.rs` (which previously had zero coverage since Task 50/51 didn't
+add any) -- 22 new tests total.
 
 ---
 

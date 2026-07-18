@@ -138,28 +138,26 @@ impl GenericFrontend {
 }
 
 impl Frontend for GenericFrontend {
-    /// Placeholder -- real skeleton generation (Pass 1 of the "Agentic
-    /// Frontend" two-stage generation) is Task 53's job. Returns `Failed`,
-    /// not `Retryable`: there is nothing a retry would fix about a method
-    /// that hasn't been implemented yet.
-    fn compile_to_skeleton(&self, _source: &str, file: &str) -> Result<SkeletonOutput, FrontendError> {
-        Err(FrontendError::Failed(format!(
-            "{file}: error: compile_to_skeleton not yet implemented for this provider"
-        )))
+    fn compile_to_skeleton(&self, source: &str, file: &str) -> Result<SkeletonOutput, FrontendError> {
+        match self.spec.api_style {
+            ApiStyle::OpenAiCompatible => self.compile_to_skeleton_openai_compatible(source, file),
+            ApiStyle::AnthropicCompatible => self.compile_to_skeleton_anthropic_compatible(source, file),
+        }
     }
 
-    /// `other_skeletons` is accepted but not yet threaded into the
-    /// request -- Task 53's job, once `compile_to_skeleton` is real and
-    /// there is something meaningful to pass here.
     fn compile_to_hir(
         &self,
         source: &str,
         file: &str,
-        _other_skeletons: &[ModuleSkeleton],
+        other_skeletons: &[ModuleSkeleton],
     ) -> Result<FrontendOutput, FrontendError> {
         match self.spec.api_style {
-            ApiStyle::OpenAiCompatible => self.compile_to_hir_openai_compatible(source, file),
-            ApiStyle::AnthropicCompatible => self.compile_to_hir_anthropic_compatible(source, file),
+            ApiStyle::OpenAiCompatible => {
+                self.compile_to_hir_openai_compatible(source, file, other_skeletons)
+            }
+            ApiStyle::AnthropicCompatible => {
+                self.compile_to_hir_anthropic_compatible(source, file, other_skeletons)
+            }
         }
     }
 }
@@ -234,16 +232,22 @@ struct ApiError {
 }
 
 impl GenericFrontend {
-    fn compile_to_hir_openai_compatible(
+    /// Sends one OpenAI-compatible chat-completions request with
+    /// `user_message` as the sole user turn, returning the raw
+    /// `(status, body_text)` -- shared by both
+    /// `compile_to_skeleton_openai_compatible` and
+    /// `compile_to_hir_openai_compatible`, which differ only in what
+    /// message they send and how they interpret the response.
+    fn send_openai_compatible(
         &self,
-        source: &str,
+        user_message: &str,
         file: &str,
-    ) -> Result<FrontendOutput, FrontendError> {
+    ) -> Result<(u16, String), FrontendError> {
         let request = ChatCompletionsRequest {
             model: &self.model,
             messages: vec![
                 ChatMessage { role: "system", content: SYSTEM_PROMPT },
-                ChatMessage { role: "user", content: source },
+                ChatMessage { role: "user", content: user_message },
             ],
             response_format: ResponseFormat { kind: "json_object" },
             reasoning: self.effort.and_then(|effort| match effort_wire_shape(self.spec, &self.model) {
@@ -264,19 +268,41 @@ impl GenericFrontend {
 
         let status = response.status().as_u16();
         let body_text = super::read_response_body(response, file)?;
+        Ok((status, body_text))
+    }
 
+    fn compile_to_skeleton_openai_compatible(
+        &self,
+        source: &str,
+        file: &str,
+    ) -> Result<SkeletonOutput, FrontendError> {
+        let message = super::skeleton_request_message(source);
+        let (status, body_text) = self.send_openai_compatible(&message, file)?;
+        handle_skeleton_response_openai_compatible(status, &body_text, file)
+    }
+
+    fn compile_to_hir_openai_compatible(
+        &self,
+        source: &str,
+        file: &str,
+        other_skeletons: &[ModuleSkeleton],
+    ) -> Result<FrontendOutput, FrontendError> {
+        let message = super::body_request_message(source, other_skeletons);
+        let (status, body_text) = self.send_openai_compatible(&message, file)?;
         handle_response_openai_compatible(status, &body_text, file)
     }
 }
 
-/// Interpret one OpenAI-compatible response as either a compiled
-/// [`FrontendOutput`] or a [`FrontendError`]. Pure and network-independent,
-/// same shape as every other provider's `handle_response`.
-pub(super) fn handle_response_openai_compatible(
+/// Status/choice/truncation handling shared by
+/// `handle_response_openai_compatible` and
+/// `handle_skeleton_response_openai_compatible` -- they differ only in
+/// which envelope-parsing function turns the returned text into a
+/// [`FrontendOutput`] vs a [`SkeletonOutput`].
+fn extract_openai_compatible_text(
     status: u16,
     body_json: &str,
     file: &str,
-) -> Result<FrontendOutput, FrontendError> {
+) -> Result<(String, Option<TokenUsage>), FrontendError> {
     let body: ChatCompletionsResponse = serde_json::from_str(body_json).map_err(|e| {
         FrontendError::Failed(format!("{file}: error: failed to parse OpenAI API response: {e}"))
     })?;
@@ -296,7 +322,7 @@ pub(super) fn handle_response_openai_compatible(
         )));
     }
 
-    let choice = body.choices.first().ok_or_else(|| {
+    let choice = body.choices.into_iter().next().ok_or_else(|| {
         FrontendError::Failed(format!("{file}: error: OpenAI API response had no choices"))
     })?;
 
@@ -307,20 +333,44 @@ pub(super) fn handle_response_openai_compatible(
         )));
     }
 
-    let text = choice.message.content.as_deref().ok_or_else(|| {
+    let text = choice.message.content.ok_or_else(|| {
         FrontendError::Failed(format!(
             "{file}: error: OpenAI API response had no text content"
         ))
     })?;
-
-    let (hir, diagnostics) = super::parse_envelope(text, file)?;
 
     let usage = body.usage.map(|u| TokenUsage {
         input_tokens: u.prompt_tokens,
         output_tokens: u.completion_tokens,
     });
 
+    Ok((text, usage))
+}
+
+/// Interpret one OpenAI-compatible response as either a compiled
+/// [`FrontendOutput`] or a [`FrontendError`]. Pure and network-independent,
+/// same shape as every other provider's `handle_response`.
+pub(super) fn handle_response_openai_compatible(
+    status: u16,
+    body_json: &str,
+    file: &str,
+) -> Result<FrontendOutput, FrontendError> {
+    let (text, usage) = extract_openai_compatible_text(status, body_json, file)?;
+    let (hir, diagnostics) = super::parse_envelope(&text, file)?;
     Ok(FrontendOutput { hir, diagnostics, usage })
+}
+
+/// Pass 1's counterpart to [`handle_response_openai_compatible`]: same
+/// status/choice/truncation handling, parses the reply into a
+/// [`ModuleSkeleton`] instead of a full [`Module`].
+pub(super) fn handle_skeleton_response_openai_compatible(
+    status: u16,
+    body_json: &str,
+    file: &str,
+) -> Result<SkeletonOutput, FrontendError> {
+    let (text, usage) = extract_openai_compatible_text(status, body_json, file)?;
+    let (skeleton, diagnostics) = super::parse_skeleton_envelope(&text, file)?;
+    Ok(SkeletonOutput { skeleton, diagnostics, usage })
 }
 
 const ANTHROPIC_VERSION: &str = "2023-06-01";
@@ -420,11 +470,11 @@ fn anthropic_thinking_and_output_config(
 }
 
 impl GenericFrontend {
-    fn compile_to_hir_anthropic_compatible(
+    fn send_anthropic_compatible(
         &self,
-        source: &str,
+        user_message: &str,
         file: &str,
-    ) -> Result<FrontendOutput, FrontendError> {
+    ) -> Result<(u16, String), FrontendError> {
         let (thinking, output_config) = anthropic_thinking_and_output_config(
             self.effort,
             effort_wire_shape(self.spec, &self.model),
@@ -435,7 +485,7 @@ impl GenericFrontend {
             system: SYSTEM_PROMPT,
             thinking,
             output_config,
-            messages: vec![MessageParam { role: "user", content: source }],
+            messages: vec![MessageParam { role: "user", content: user_message }],
         };
 
         let response = self
@@ -451,20 +501,40 @@ impl GenericFrontend {
 
         let status = response.status().as_u16();
         let body_text = super::read_response_body(response, file)?;
+        Ok((status, body_text))
+    }
 
+    fn compile_to_skeleton_anthropic_compatible(
+        &self,
+        source: &str,
+        file: &str,
+    ) -> Result<SkeletonOutput, FrontendError> {
+        let message = super::skeleton_request_message(source);
+        let (status, body_text) = self.send_anthropic_compatible(&message, file)?;
+        handle_skeleton_response_anthropic_compatible(status, &body_text, file)
+    }
+
+    fn compile_to_hir_anthropic_compatible(
+        &self,
+        source: &str,
+        file: &str,
+        other_skeletons: &[ModuleSkeleton],
+    ) -> Result<FrontendOutput, FrontendError> {
+        let message = super::body_request_message(source, other_skeletons);
+        let (status, body_text) = self.send_anthropic_compatible(&message, file)?;
         handle_response_anthropic_compatible(status, &body_text, file)
     }
 }
 
-/// Interpret one Anthropic-compatible response (HTTP status + raw JSON
-/// body) as either a compiled [`FrontendOutput`] or a [`FrontendError`].
-/// Pure and network-independent, same shape as every other provider's
-/// `handle_response`.
-pub(super) fn handle_response_anthropic_compatible(
+/// Status/stop_reason handling shared by `handle_response_anthropic_compatible`
+/// and `handle_skeleton_response_anthropic_compatible` -- they differ only in
+/// which envelope-parsing function turns the returned text into a
+/// [`FrontendOutput`] vs a [`SkeletonOutput`].
+fn extract_anthropic_compatible_text(
     status: u16,
     body_json: &str,
     file: &str,
-) -> Result<FrontendOutput, FrontendError> {
+) -> Result<(String, Option<TokenUsage>), FrontendError> {
     let body: MessagesResponse = serde_json::from_str(body_json).map_err(|e| {
         FrontendError::Failed(format!("{file}: error: failed to parse Claude API response: {e}"))
     })?;
@@ -493,23 +563,48 @@ pub(super) fn handle_response_anthropic_compatible(
 
     let text = body
         .content
-        .iter()
+        .into_iter()
         .find(|b| b.kind == "text")
-        .and_then(|b| b.text.as_deref())
+        .and_then(|b| b.text)
         .ok_or_else(|| {
             FrontendError::Failed(format!(
                 "{file}: error: Claude API response had no text content"
             ))
         })?;
 
-    let (hir, diagnostics) = super::parse_envelope(text, file)?;
-
     let usage = body.usage.map(|u| TokenUsage {
         input_tokens: u.input_tokens,
         output_tokens: u.output_tokens,
     });
 
+    Ok((text, usage))
+}
+
+/// Interpret one Anthropic-compatible response (HTTP status + raw JSON
+/// body) as either a compiled [`FrontendOutput`] or a [`FrontendError`].
+/// Pure and network-independent, same shape as every other provider's
+/// `handle_response`.
+pub(super) fn handle_response_anthropic_compatible(
+    status: u16,
+    body_json: &str,
+    file: &str,
+) -> Result<FrontendOutput, FrontendError> {
+    let (text, usage) = extract_anthropic_compatible_text(status, body_json, file)?;
+    let (hir, diagnostics) = super::parse_envelope(&text, file)?;
     Ok(FrontendOutput { hir, diagnostics, usage })
+}
+
+/// Pass 1's counterpart to [`handle_response_anthropic_compatible`]: same
+/// status/stop_reason handling, parses the reply into a [`ModuleSkeleton`]
+/// instead of a full [`Module`].
+pub(super) fn handle_skeleton_response_anthropic_compatible(
+    status: u16,
+    body_json: &str,
+    file: &str,
+) -> Result<SkeletonOutput, FrontendError> {
+    let (text, usage) = extract_anthropic_compatible_text(status, body_json, file)?;
+    let (skeleton, diagnostics) = super::parse_skeleton_envelope(&text, file)?;
+    Ok(SkeletonOutput { skeleton, diagnostics, usage })
 }
 
 #[cfg(test)]
@@ -708,6 +803,95 @@ mod tests {
     #[test]
     fn malformed_response_body_is_a_clear_parse_error() {
         let err = handle_response_openai_compatible(200, "not even json", "main.txt")
+            .expect_err("malformed body should fail");
+        assert!(err.to_string().contains("failed to parse"));
+    }
+
+    fn skeleton_envelope_json(diagnostics: serde_json::Value) -> String {
+        serde_json::json!({
+            "diagnostics": diagnostics,
+            "skeleton": {
+                "name": "main",
+                "exports": ["add_one"],
+                "imports": [],
+                "adts": [],
+                "functions": [{
+                    "name": "add_one",
+                    "params": [{"name": "x", "ty": "i64"}],
+                    "ret_ty": "i64"
+                }]
+            }
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn successful_skeleton_response_extracts_the_skeleton_from_the_message_content() {
+        let envelope = skeleton_envelope_json(serde_json::json!([]));
+        let body = serde_json::json!({
+            "choices": [{"message": {"role": "assistant", "content": envelope}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 120, "completion_tokens": 40},
+        })
+        .to_string();
+
+        let output = handle_skeleton_response_openai_compatible(200, &body, "main.txt")
+            .expect("should succeed");
+        assert_eq!(output.skeleton.name, "main");
+        assert_eq!(output.skeleton.functions.len(), 1);
+        assert!(output.diagnostics.is_empty());
+        let usage = output.usage.expect("usage should be extracted");
+        assert_eq!(usage.input_tokens, 120);
+        assert_eq!(usage.output_tokens, 40);
+    }
+
+    #[test]
+    fn skeleton_response_with_no_choices_is_an_error() {
+        let body = serde_json::json!({ "choices": [] }).to_string();
+
+        let err = handle_skeleton_response_openai_compatible(200, &body, "main.txt")
+            .expect_err("no choices should fail");
+        assert!(err.to_string().contains("no choices"));
+    }
+
+    #[test]
+    fn skeleton_response_http_error_status_surfaces_the_api_error_message() {
+        let body = serde_json::json!({
+            "error": {"message": "Incorrect API key provided", "type": "invalid_request_error"},
+        })
+        .to_string();
+
+        let err = handle_skeleton_response_openai_compatible(401, &body, "main.txt")
+            .expect_err("401 should fail");
+        assert!(err.to_string().contains("Incorrect API key provided"));
+    }
+
+    #[test]
+    fn skeleton_response_length_finish_reason_is_treated_as_a_failure() {
+        let body = serde_json::json!({
+            "choices": [{"message": {"role": "assistant", "content": "{\"truncated"}, "finish_reason": "length"}],
+        })
+        .to_string();
+
+        let err = handle_skeleton_response_openai_compatible(200, &body, "main.txt")
+            .expect_err("truncation should fail");
+        assert!(err.to_string().contains("length"));
+    }
+
+    #[test]
+    fn skeleton_response_content_containing_invalid_json_is_wrapped_as_an_error() {
+        let body = serde_json::json!({
+            "choices": [{"message": {"role": "assistant", "content": "not valid json"}, "finish_reason": "stop"}],
+        })
+        .to_string();
+
+        let err = handle_skeleton_response_openai_compatible(200, &body, "main.txt")
+            .expect_err("invalid skeleton should fail");
+        assert!(err.to_string().contains("main.txt"));
+    }
+
+    #[test]
+    fn skeleton_malformed_response_body_is_a_clear_parse_error() {
+        let err = handle_skeleton_response_openai_compatible(200, "not even json", "main.txt")
             .expect_err("malformed body should fail");
         assert!(err.to_string().contains("failed to parse"));
     }
@@ -989,6 +1173,71 @@ mod tests {
     #[test]
     fn anthropic_malformed_response_body_is_a_clear_parse_error() {
         let err = handle_response_anthropic_compatible(200, "not even json", "main.txt")
+            .expect_err("malformed body should fail");
+        assert!(err.to_string().contains("failed to parse"));
+    }
+
+    #[test]
+    fn anthropic_successful_skeleton_response_extracts_the_skeleton_from_the_first_text_block() {
+        let envelope = skeleton_envelope_json(serde_json::json!([]));
+        let body = serde_json::json!({
+            "content": [{"type": "text", "text": envelope}],
+            "stop_reason": "end_turn",
+            "usage": {"input_tokens": 90, "output_tokens": 20},
+        })
+        .to_string();
+
+        let output = handle_skeleton_response_anthropic_compatible(200, &body, "main.txt")
+            .expect("should succeed");
+        assert_eq!(output.skeleton.name, "main");
+        assert_eq!(output.skeleton.functions.len(), 1);
+        assert!(output.diagnostics.is_empty());
+        let usage = output.usage.expect("usage should be extracted");
+        assert_eq!(usage.input_tokens, 90);
+        assert_eq!(usage.output_tokens, 20);
+    }
+
+    #[test]
+    fn anthropic_skeleton_response_max_tokens_stop_reason_is_treated_as_a_failure() {
+        let body = serde_json::json!({
+            "content": [{"type": "text", "text": "{\"truncated"}],
+            "stop_reason": "max_tokens",
+        })
+        .to_string();
+
+        let err = handle_skeleton_response_anthropic_compatible(200, &body, "main.txt")
+            .expect_err("truncation should fail");
+        assert!(err.to_string().contains("max_tokens"));
+    }
+
+    #[test]
+    fn anthropic_skeleton_response_http_error_status_surfaces_the_api_error_message() {
+        let body = serde_json::json!({
+            "error": {"message": "authentication_error"},
+        })
+        .to_string();
+
+        let err = handle_skeleton_response_anthropic_compatible(401, &body, "main.txt")
+            .expect_err("401 should fail");
+        assert!(err.to_string().contains("authentication_error"));
+    }
+
+    #[test]
+    fn anthropic_skeleton_response_with_no_text_block_is_an_error() {
+        let body = serde_json::json!({
+            "content": [{"type": "thinking", "thinking": "just thinking", "signature": "abc"}],
+            "stop_reason": "end_turn",
+        })
+        .to_string();
+
+        let err = handle_skeleton_response_anthropic_compatible(200, &body, "main.txt")
+            .expect_err("no text block should fail");
+        assert!(err.to_string().contains("no text content"));
+    }
+
+    #[test]
+    fn anthropic_skeleton_malformed_response_body_is_a_clear_parse_error() {
+        let err = handle_skeleton_response_anthropic_compatible(200, "not even json", "main.txt")
             .expect_err("malformed body should fail");
         assert!(err.to_string().contains("failed to parse"));
     }
