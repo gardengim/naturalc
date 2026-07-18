@@ -241,16 +241,11 @@ struct CachedDiagnostic {
     line: Option<u32>,
 }
 
-/// Decode one cache entry into a [`FrontendOutput`] attributed to `file`.
-/// Returns `None` for anything that doesn't fully validate -- malformed
-/// JSON, HIR that no longer passes semantic checks, or an unrecognized
-/// diagnostic severity -- so the caller can treat it as a plain miss.
-fn decode_entry(text: &str, file: &str) -> Option<FrontendOutput> {
-    let entry: CacheEntry = serde_json::from_str(text).ok()?;
-    let hir_text = serde_json::to_string(&entry.hir).ok()?;
-    let hir = hir::parse_module(&hir_text).ok()?;
-    let diagnostics = entry
-        .diagnostics
+/// Decodes cached diagnostics (re-attributed to `file`), shared by
+/// [`decode_entry`] and [`decode_skeleton_entry`]. Returns `None` on an
+/// unrecognized severity, so the caller can treat the whole entry as a miss.
+fn decode_cached_diagnostics(cached: Vec<CachedDiagnostic>, file: &str) -> Option<Vec<Diagnostic>> {
+    cached
         .into_iter()
         .map(|d| match (d.severity.as_str(), d.line) {
             ("warning", Some(line)) => Some(Diagnostic::warning_with_line(file, line, d.message)),
@@ -259,7 +254,31 @@ fn decode_entry(text: &str, file: &str) -> Option<FrontendOutput> {
             ("error", None) => Some(Diagnostic::error(file, d.message)),
             _ => None,
         })
-        .collect::<Option<Vec<_>>>()?;
+        .collect()
+}
+
+/// Encodes live diagnostics for on-disk storage, shared by [`write_entry`]
+/// and [`write_skeleton_entry`].
+fn cached_diagnostics(diagnostics: &[Diagnostic]) -> Vec<CachedDiagnostic> {
+    diagnostics
+        .iter()
+        .map(|d| CachedDiagnostic {
+            severity: if d.is_error() { "error" } else { "warning" }.to_string(),
+            message: d.message.clone(),
+            line: d.line,
+        })
+        .collect()
+}
+
+/// Decode one cache entry into a [`FrontendOutput`] attributed to `file`.
+/// Returns `None` for anything that doesn't fully validate -- malformed
+/// JSON, HIR that no longer passes semantic checks, or an unrecognized
+/// diagnostic severity -- so the caller can treat it as a plain miss.
+fn decode_entry(text: &str, file: &str) -> Option<FrontendOutput> {
+    let entry: CacheEntry = serde_json::from_str(text).ok()?;
+    let hir_text = serde_json::to_string(&entry.hir).ok()?;
+    let hir = hir::parse_module(&hir_text).ok()?;
+    let diagnostics = decode_cached_diagnostics(entry.diagnostics, file)?;
 
     Some(FrontendOutput {
         hir,
@@ -287,17 +306,7 @@ struct SkeletonCacheEntry {
 fn decode_skeleton_entry(text: &str, file: &str) -> Option<SkeletonOutput> {
     let entry: SkeletonCacheEntry = serde_json::from_str(text).ok()?;
     let skeleton: ModuleSkeleton = serde_json::from_value(entry.skeleton).ok()?;
-    let diagnostics = entry
-        .diagnostics
-        .into_iter()
-        .map(|d| match (d.severity.as_str(), d.line) {
-            ("warning", Some(line)) => Some(Diagnostic::warning_with_line(file, line, d.message)),
-            ("warning", None) => Some(Diagnostic::warning(file, d.message)),
-            ("error", Some(line)) => Some(Diagnostic::error_with_line(file, line, d.message)),
-            ("error", None) => Some(Diagnostic::error(file, d.message)),
-            _ => None,
-        })
-        .collect::<Option<Vec<_>>>()?;
+    let diagnostics = decode_cached_diagnostics(entry.diagnostics, file)?;
 
     Some(SkeletonOutput {
         skeleton,
@@ -306,7 +315,11 @@ fn decode_skeleton_entry(text: &str, file: &str) -> Option<SkeletonOutput> {
     })
 }
 
-fn write_skeleton_entry(path: &Path, output: &SkeletonOutput) -> std::io::Result<()> {
+/// Atomically writes `text` to `path` via a same-directory tempfile +
+/// rename, refusing to follow a symlink at either `path` or its parent
+/// directory -- shared by [`write_entry`] and [`write_skeleton_entry`],
+/// which differ only in how `text` is produced.
+fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
 
     if let Ok(meta) = std::fs::symlink_metadata(parent)
@@ -327,20 +340,6 @@ fn write_skeleton_entry(path: &Path, output: &SkeletonOutput) -> std::io::Result
             "cache entry path is a symlink",
         ));
     }
-
-    let skeleton = serde_json::to_value(&output.skeleton)
-        .map_err(|e| std::io::Error::other(e.to_string()))?;
-    let diagnostics = output
-        .diagnostics
-        .iter()
-        .map(|d| CachedDiagnostic {
-            severity: if d.is_error() { "error" } else { "warning" }.to_string(),
-            message: d.message.clone(),
-            line: d.line,
-        })
-        .collect();
-    let text = serde_json::to_string(&SkeletonCacheEntry { skeleton, diagnostics })
-        .map_err(|e| std::io::Error::other(e.to_string()))?;
 
     use std::io::Write;
     let mut temp = tempfile::Builder::new()
@@ -356,56 +355,22 @@ fn write_skeleton_entry(path: &Path, output: &SkeletonOutput) -> std::io::Result
     Ok(())
 }
 
+fn write_skeleton_entry(path: &Path, output: &SkeletonOutput) -> std::io::Result<()> {
+    let skeleton = serde_json::to_value(&output.skeleton)
+        .map_err(|e| std::io::Error::other(e.to_string()))?;
+    let diagnostics = cached_diagnostics(&output.diagnostics);
+    let text = serde_json::to_string(&SkeletonCacheEntry { skeleton, diagnostics })
+        .map_err(|e| std::io::Error::other(e.to_string()))?;
+    write_atomic(path, &text)
+}
+
 fn write_entry(path: &Path, output: &FrontendOutput) -> std::io::Result<()> {
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
-
-    // Reject if parent is a symlink
-    if let Ok(meta) = std::fs::symlink_metadata(parent)
-        && meta.is_symlink()
-    {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "cache directory is a symlink",
-        ));
-    }
-    std::fs::create_dir_all(parent)?;
-
-    // Reject if destination path is a symlink
-    if let Ok(meta) = std::fs::symlink_metadata(path)
-        && meta.is_symlink()
-    {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "cache entry path is a symlink",
-        ));
-    }
-
     let hir =
         serde_json::to_value(&output.hir).map_err(|e| std::io::Error::other(e.to_string()))?;
-    let diagnostics = output
-        .diagnostics
-        .iter()
-        .map(|d| CachedDiagnostic {
-            severity: if d.is_error() { "error" } else { "warning" }.to_string(),
-            message: d.message.clone(),
-            line: d.line,
-        })
-        .collect();
+    let diagnostics = cached_diagnostics(&output.diagnostics);
     let text = serde_json::to_string(&CacheEntry { hir, diagnostics })
         .map_err(|e| std::io::Error::other(e.to_string()))?;
-
-    use std::io::Write;
-    let mut temp = tempfile::Builder::new()
-        .prefix("entry-")
-        .suffix(".tmp")
-        .tempfile_in(parent)?;
-
-    temp.write_all(text.as_bytes())?;
-    temp.flush()?;
-
-    temp.persist(path).map_err(|e| e.error)?;
-
-    Ok(())
+    write_atomic(path, &text)
 }
 
 #[cfg(test)]
