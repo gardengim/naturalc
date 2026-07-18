@@ -1,4 +1,4 @@
-use naturalc::hir::{self, HirError, Module};
+use naturalc::hir::{self, FunctionSignature, HirError, Import, Module, ModuleSkeleton, Ty};
 
 fn fixture(name: &str) -> String {
     std::fs::read_to_string(format!("tests/fixtures/{name}")).expect("fixture should exist")
@@ -708,4 +708,58 @@ fn all_four_malformed_fixtures_produce_distinct_error_messages() {
             assert_ne!(messages[i], messages[j], "errors for {} and {} were identical", names[i], names[j]);
         }
     }
+}
+
+fn add_one_skeleton() -> ModuleSkeleton {
+    ModuleSkeleton {
+        name: "helper".to_string(),
+        exports: vec!["add_one".to_string()],
+        imports: vec![],
+        adts: vec![],
+        functions: vec![FunctionSignature {
+            name: "add_one".to_string(),
+            params: vec![naturalc::hir::Param { name: "n".to_string(), ty: Ty::I64 }],
+            ret_ty: Ty::I64,
+        }],
+    }
+}
+
+fn app_skeleton_importing_add_one() -> ModuleSkeleton {
+    ModuleSkeleton {
+        name: "app".to_string(),
+        exports: vec![],
+        imports: vec![Import { name: "add_one".to_string(), params: vec![Ty::I64], ret_ty: Ty::I64 }],
+        adts: vec![],
+        functions: vec![FunctionSignature { name: "main".to_string(), params: vec![], ret_ty: Ty::I64 }],
+    }
+}
+
+#[test]
+fn well_formed_skeletons_resolve_import_export_linkage() {
+    hir::validate_skeleton_linkage(&[app_skeleton_importing_add_one(), add_one_skeleton()])
+        .expect("matching import/export should link at the skeleton stage");
+}
+
+#[test]
+fn duplicate_export_across_skeletons_is_a_linkage_error() {
+    let mut second_exporter = add_one_skeleton();
+    second_exporter.name = "helper2".to_string();
+
+    let err = hir::validate_skeleton_linkage(&[add_one_skeleton(), second_exporter])
+        .expect_err("duplicate export across skeletons should fail linkage");
+
+    assert!(matches!(err, HirError::Semantic(_)));
+    assert!(err.to_string().contains("duplicate export"));
+}
+
+#[test]
+fn mismatched_import_signature_across_skeletons_is_a_linkage_error() {
+    let mut mismatched_importer = app_skeleton_importing_add_one();
+    mismatched_importer.imports[0].params = vec![Ty::F64];
+
+    let err = hir::validate_skeleton_linkage(&[mismatched_importer, add_one_skeleton()])
+        .expect_err("mismatched import signature across skeletons should fail linkage");
+
+    assert!(matches!(err, HirError::Semantic(_)));
+    assert!(err.to_string().contains("imports `add_one`"));
 }

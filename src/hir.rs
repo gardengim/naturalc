@@ -350,6 +350,42 @@ pub struct Module {
     pub functions: Vec<Function>,
 }
 
+/// A function's signature only -- name, params, return type -- with no
+/// `body` field anywhere on this type. Used by [`ModuleSkeleton`] (see
+/// SPEC.md's "Agentic Frontend" section): a signature-only response the
+/// LLM front end produces in a first pass, before any function body is
+/// generated. Deliberately not `Function` with an empty `body` -- that
+/// would make a skeleton look like a partially-valid `Module`, which it
+/// is not (it is never accepted by [`validate`], which assumes every
+/// function has a real, terminator-ending body).
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct FunctionSignature {
+    pub name: String,
+    #[serde(default)]
+    pub params: Vec<Param>,
+    pub ret_ty: Ty,
+}
+
+/// A module's signature-only shape: name, `exports`, `imports`, `adts`
+/// (unchanged from [`Module`] -- ADTs and imports have no bodies to
+/// omit), and every function's [`FunctionSignature`] only. Produced by
+/// the first of the two LLM calls the "Agentic Frontend" feature makes
+/// per module; see [`validate_skeleton_linkage`] for the cross-module
+/// check this type enables before any function body is ever generated.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModuleSkeleton {
+    pub name: String,
+    #[serde(default)]
+    pub exports: Vec<String>,
+    #[serde(default)]
+    pub imports: Vec<Import>,
+    #[serde(default)]
+    pub adts: Vec<AdtDef>,
+    pub functions: Vec<FunctionSignature>,
+}
+
 /// Parse and semantically validate a HIR module from its JSON text.
 pub fn parse_module(json: &str) -> Result<Module, HirError> {
     let module: Module =
@@ -434,6 +470,74 @@ pub fn validate_linkage(modules: &[Module]) -> Result<(), HirError> {
     Ok(())
 }
 
+/// The skeleton-stage equivalent of [`validate_linkage`]: the same
+/// duplicate-export and import-signature-mismatch checks, but reading
+/// [`FunctionSignature`]s off a set of [`ModuleSkeleton`]s instead of
+/// walking into [`Function`] bodies -- there are none yet at this stage.
+/// Deliberately kept parallel to, not unified with, `validate_linkage`:
+/// unifying them would mean `Function` gaining an `Option<body>`, exactly
+/// the kind of optional-field pattern this project has consistently
+/// avoided in favor of genuinely distinct types.
+pub fn validate_skeleton_linkage(skeletons: &[ModuleSkeleton]) -> Result<(), HirError> {
+    let mut exporters: HashMap<&str, ExportSig> = HashMap::new();
+
+    for skeleton in skeletons {
+        for export_name in &skeleton.exports {
+            let function = skeleton
+                .functions
+                .iter()
+                .find(|f| &f.name == export_name)
+                .ok_or_else(|| {
+                    HirError::Semantic(format!(
+                        "module `{}`: exports `{export_name}` but defines no function with that name",
+                        skeleton.name
+                    ))
+                })?;
+
+            if let Some(existing) = exporters.get(export_name.as_str()) {
+                return Err(HirError::Semantic(format!(
+                    "duplicate export `{export_name}`: defined in both module `{}` and module `{}`",
+                    existing.module, skeleton.name
+                )));
+            }
+
+            exporters.insert(
+                export_name.as_str(),
+                ExportSig {
+                    module: &skeleton.name,
+                    param_tys: function.params.iter().map(|p| p.ty.clone()).collect(),
+                    ret_ty: function.ret_ty.clone(),
+                },
+            );
+        }
+    }
+
+    for skeleton in skeletons {
+        for import in &skeleton.imports {
+            let export = exporters.get(import.name.as_str()).ok_or_else(|| {
+                HirError::Semantic(format!(
+                    "module `{}`: imports `{}` but no module exports a function with that name",
+                    skeleton.name, import.name
+                ))
+            })?;
+
+            if export.param_tys != import.params || export.ret_ty != import.ret_ty {
+                return Err(HirError::Semantic(format!(
+                    "module `{}`: imports `{}` as ({:?}) -> {:?}, but module `{}` exports it as ({:?}) -> {:?}",
+                    skeleton.name,
+                    import.name,
+                    import.params,
+                    import.ret_ty,
+                    export.module,
+                    export.param_tys,
+                    export.ret_ty
+                )));
+            }
+        }
+    }
+
+    Ok(())
+}
 
 /// HIR identifiers use a deliberately conservative subset shared by module,
 /// type, function, local, and label names. Keeping the grammar ASCII-only

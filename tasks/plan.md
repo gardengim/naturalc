@@ -234,7 +234,7 @@ wire-format open question resolved first — see SPEC Open Question 4).
 
 ### Phase 17: Agentic Frontend -- skeleton-then-body two-stage generation (post-MVP; SPEC "Agentic Frontend", confirmed 2026-07-18)
 
-- [ ] Task 50: `ModuleSkeleton` + `validate_skeleton_linkage`
+- [x] Task 50: `ModuleSkeleton` + `validate_skeleton_linkage`
 - [ ] Task 51: `Frontend` trait -- `compile_to_skeleton` + widened `compile_to_hir`
 - [ ] Task 52: `pipeline.rs` two-pass restructuring
 - [ ] Task 53: Real per-provider `compile_to_skeleton`
@@ -2601,25 +2601,31 @@ to, not unified with, `validate_linkage` -- unifying them would mean
 `Function` gaining an `Option<body>`, exactly the pattern this project has
 consistently avoided.
 
+Implementation note: skeleton test values are constructed directly in
+Rust (`tests/hir_validate.rs`) rather than loaded from new JSON fixture
+files -- more representative of how `ModuleSkeleton` will actually be
+produced (in-memory, from an LLM response, in Task 51+) than a
+hand-authored file on disk, and avoids inventing a new fixture-loading
+convention for what is, at this stage, internal plumbing with no CLI/file
+entry point yet.
+
 **Acceptance criteria:**
-- [ ] `ModuleSkeleton`/`FunctionSignature` parse/serialize; no `body`
+- [x] `ModuleSkeleton`/`FunctionSignature` parse/serialize; no `body`
       field exists anywhere in the type (compile-time guarantee, not a
       runtime check)
-- [ ] `hir::validate` (which takes `&Module`) does not compile against a
+- [x] `hir::validate` (which takes `&Module`) does not compile against a
       `ModuleSkeleton` -- proves the type distinction is real
-- [ ] `validate_skeleton_linkage` catches a duplicate export across two
+- [x] `validate_skeleton_linkage` catches a duplicate export across two
       skeletons, same message shape as `validate_linkage`'s equivalent
       case
-- [ ] `validate_skeleton_linkage` catches a mismatched import signature
+- [x] `validate_skeleton_linkage` catches a mismatched import signature
       (wrong param types/count, wrong `ret_ty`), same message shape as
       `validate_linkage`'s equivalent case
-- [ ] A well-formed multi-skeleton set (matching imports/exports) passes
-- [ ] `cargo test` offline-green; clippy clean
+- [x] A well-formed multi-skeleton set (matching imports/exports) passes
+- [x] `cargo test` offline-green (177 lib + 2 + 7 + 41 + 80); clippy clean
 
 **Dependencies:** none.
-**Files likely touched:** `src/hir.rs`, `tests/hir_validate.rs` (or a new
-`tests/hir_skeleton_validate.rs` if fixture-loading helpers don't fit
-skeletons cleanly)
+**Files likely touched:** `src/hir.rs`, `tests/hir_validate.rs`
 **Estimated scope:** M
 
 ---

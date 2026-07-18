@@ -244,7 +244,7 @@ compatible `CachingFrontend` cache-key change (`CACHE_FORMAT_VERSION`
 bump). Details, acceptance criteria, and verification per task:
 `tasks/plan.md`.
 
-- [ ] Task 50: `ModuleSkeleton` + `validate_skeleton_linkage` (M)
+- [x] Task 50: `ModuleSkeleton` + `validate_skeleton_linkage` (M)
 - [ ] Task 51: `Frontend` trait -- `compile_to_skeleton` + widened
       `compile_to_hir` (L) -- depends on Task 50
 - [ ] Task 52: `pipeline.rs` two-pass restructuring (L) -- depends on
