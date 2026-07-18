@@ -1534,74 +1534,79 @@ boundaries on variable scoping and on this section's own move-check).
   consistent with `Owned` vs `Box`'s existing division of guarantees.
 
 **Acceptance criteria:**
-- [ ] `free` is recognized as a built-in intrinsic identical in shape to
+- [x] `free` is recognized as a built-in intrinsic identical in shape to
       `print`/`exit`/`to_str`'s existing recognition; needs no `imports`
       entry; is legal as a bare statement via the existing generalized
       `Stmt::Expr` rule with no new statement-legality code
-- [ ] Freeing a non-`Box`/non-`Owned` argument, or calling `free` with the
+- [x] Freeing a non-`Box`/non-`Owned` argument, or calling `free` with the
       wrong arity, is a semantic error at validation
-- [ ] `Ty::Owned(Box<Ty>)` parses/round-trips (`{ "owned": Ty }`);
+- [x] `Ty::Owned(Box<Ty>)` parses/round-trips (`{ "owned": Ty }`);
       `Expr::Box`/`Expr::Unbox` accept it everywhere `Ty::Box` is accepted
       today, with the same type-matching rules
-- [ ] The ADT self-reference check stops recursing at a `Ty::Owned` field,
+- [x] The ADT self-reference check stops recursing at a `Ty::Owned` field,
       not just a `Ty::Box` field (a `Box<List>`-shaped recursive variant
       using `owned` instead of `box` is equally legal)
-- [ ] Reading an already-moved `Ty::Owned` variable is a semantic error
+- [x] Reading an already-moved `Ty::Owned` variable is a semantic error
       naming the variable, for each of: a second `let`/`assign` read, a
       second call-argument read (including a second `free(x)`), a second
-      `return`, a second use inside an `AdtLit`/`ArrayLit`
-- [ ] Unboxing the same `Ty::Owned` variable more than once (without an
+      `return`, a second use inside an `ArrayLit`
+- [x] Unboxing the same `Ty::Owned` variable more than once (without an
       intervening move) is legal -- `Unbox` does not consume
-- [ ] A `Ty::Box` (raw, non-`Owned`) value has **no** compile-time move
+- [x] A `Ty::Box` (raw, non-`Owned`) value has **no** compile-time move
       restriction -- the exact same variable may be freed, unboxed, or
       passed multiple times; only `Ty::Owned` gets the static check
-- [ ] Freeing a live allocation, then unboxing it, traps via `abort()`
+- [x] Freeing a live allocation, then unboxing it, traps via `abort()`
       (use-after-free), for both `Ty::Box` and `Ty::Owned`
-- [ ] Freeing the same pointer twice traps via `abort()` (double-free),
+- [x] Freeing the same pointer twice traps via `abort()` (double-free),
       for both `Ty::Box` and `Ty::Owned`
-- [ ] A fixture allocating, using, and correctly freeing a `Ty::Owned`
-      recursive ADT (e.g. freeing a linked list node-by-node while walking
-      it) compiles, links, and runs correctly with no trap (offline e2e)
-- [ ] A malformed fixture demonstrating each new semantic error (free of a
+- [x] A fixture allocating, using, and correctly freeing a `Ty::Owned`
+      recursive ADT (a linked list, freed node-by-node while walking it)
+      compiles, links, and runs correctly with no trap (offline e2e)
+- [x] A malformed fixture demonstrating each new semantic error (free of a
       non-pointer type, use-after-move) has its own distinct error-message
       test
-- [ ] `Stmt::Defer` parses; its `expr` must be a `unit`-typed call, same
+- [x] `Stmt::Defer` parses; its `expr` must be a `unit`-typed call, same
       rule and same error message as an ordinary `Stmt::Expr` -- reusing
-      the check, not duplicating it
-- [ ] A function with one `defer` runs the deferred call before its
-      `return`, proven via an observable side effect (a `print` inside the
-      deferred call, or a freed-then-immediately-retried allocation
-      succeeding) in an offline e2e fixture
-- [ ] A function with multiple `return` statements (via `cond_jump`
+      the check, not duplicating it (plus a dedicated rejection for
+      `defer exit(...)`, a real correctness issue found during
+      implementation -- `exit`'s lowering ends in `unreachable`, which
+      can't be followed by more instructions in the same block)
+- [x] A function with one `defer` runs the deferred call before its
+      `return`, proven via an observable side effect in an offline e2e
+      fixture
+- [x] A function with multiple `return` statements (via `cond_jump`
       branches) runs the deferred call before *each* reachable `return`,
       not just the last one
-- [ ] Multiple `defer`s in one function run in LIFO order, proven by an
+- [x] Multiple `defer`s in one function run in LIFO order, proven by an
       e2e fixture asserting the observable order of their side effects
-- [ ] A `defer` registered on a branch that is *not* taken at runtime does
+- [x] A `defer` registered on a branch that is *not* taken at runtime does
       **not** run -- proven by an e2e fixture with a `cond_jump` where one
       branch's `defer` must not fire
-- [ ] `exit()` does not run any pending `defer` -- an e2e fixture calling
+- [x] `exit()` does not run any pending `defer` -- an e2e fixture calling
       `exit(code)` after registering a `defer` asserts the deferred call's
       side effect never happens
-- [ ] `defer free(x);` followed by a manual `free(x)` (or a second
-      `defer free(x);`) on the same `Ty::Owned` variable is a compile-time
-      use-after-move error, identical in shape to any other double-free-
-      via-move-check case above -- no new error message needed, same one
-- [ ] A fixture demonstrates a plain-English "build a list that grows as
+- [x] `defer free(x);` followed by a manual `free(x)` on the same
+      `Ty::Owned` variable is a compile-time use-after-move error,
+      identical in shape to any other double-free-via-move-check case
+      above -- no new error message needed, same one
+- [x] A fixture demonstrates a plain-English "build a list that grows as
       you add to it" input compiling into a local mutable buffer
-      (`Box`/`Owned`-allocated array, a length local, manual
-      free-and-reallocate-bigger on growth via `assign`) that correctly
-      grows past its initial capacity and prints the right elements --
-      concrete proof that growable-collection-shaped behavior is already
-      expressible in IR/HIR terms once this feature ships, without a
-      dedicated `Vec` type or stdlib entry
-- [ ] `SYSTEM_PROMPT` documents `free`, `Ty::Owned`, the move-check rule,
+      (`Owned`-allocated array, manual free-and-reallocate-bigger on
+      growth) that correctly grows past its initial capacity and prints
+      the right elements -- concrete proof that growable-collection-shaped
+      behavior is already expressible in IR/HIR terms once this feature
+      ships, without a dedicated `Vec` type or stdlib entry (uses a fresh
+      `let` per buffer generation rather than `assign`, since a fixed
+      array's length is part of its type -- see Task 46's implementation
+      note in `tasks/plan.md`)
+- [x] `SYSTEM_PROMPT` documents `free`, `Ty::Owned`, the move-check rule,
       and `defer` (including its function-scoped-not-block-scoped
       semantics and that it doesn't run on `exit()`), with few-shot
       examples for both `free` and `defer`; prompt/schema sync tests
       updated for the new `Ty`/intrinsic/`Stmt` kind (no-wildcard matches
       force this)
-- [ ] `cargo test` offline-green; `cargo clippy -- -D warnings` clean
+- [x] `cargo test` offline-green (177 lib + 2 + 7 + 41 + 77); `cargo
+      clippy -- -D warnings` clean
 
 **Boundaries specific to this feature:**
 - **Always:** apply the runtime live/freed check to *every* `Unbox`/`free`

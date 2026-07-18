@@ -190,12 +190,14 @@ per task: `tasks/plan.md`.
 - [x] **Checkpoint T:** backend complete; `cargo test` offline-green (176
       lib + 2 + 7 + 41 + 77); clippy clean; every new node kind has a
       lowering test; human review before touching `SYSTEM_PROMPT`
-- [ ] Task 47: `SYSTEM_PROMPT` update for `free`/`Ty::Owned`/`defer` (M)
+- [x] Task 47: `SYSTEM_PROMPT` update for `free`/`Ty::Owned`/`defer` (M)
       -- depends on Tasks 43-46
-- [ ] **Checkpoint U:** all SPEC.md "Memory Control" acceptance criteria
-      met; `cargo test` offline-green; clippy clean; live check (user-run)
-      that plain-English allocation/freeing/deferred-cleanup input
-      produces correct HIR from a real provider
+- [~] **Checkpoint U:** all offline SPEC.md "Memory Control" acceptance
+      criteria met; `cargo test` offline-green (177 lib + 2 + 7 + 41 + 77);
+      clippy clean -- done. Live check (user-run) that plain-English
+      allocation/freeing/deferred-cleanup input produces correct HIR from
+      a real provider still pending, same protocol as every prior
+      checkpoint
 
 ## Phase 16: LLM Evaluation Harness (post-MVP; SPEC "LLM Evaluation Harness", confirmed 2026-07-17)
 

@@ -65,6 +65,8 @@ A seventh Ty form, naming an ADT declared in this module's "adts", is also a JSO
 
 An eighth Ty form, a heap pointer to a value of another Ty, is also a JSON object: { "box": Ty }, e.g. a pointer to a "List"-typed ADT value is { "box": { "adt": "List" } }. This is the ONLY indirection mechanism in the language, and exists specifically to let an ADT variant legally reference its own type (see VariantDef above) -- do not use it anywhere else unless the input specifically describes a recursive data structure.
 
+A ninth Ty form, { "owned": Ty }, is an opt-in variant of "box" -- identical in every way (allocate with "box", read with "unbox", release with "free", same self-reference rule for recursive ADTs) EXCEPT the compiler additionally tracks that the value has been "moved": reading an "owned"-typed variable anywhere except as the direct "value" of an "unbox" node consumes it, and reading that same variable again afterward is a compile error. Use "owned" instead of "box" when the input's phrasing emphasizes single, exclusive responsibility for releasing a resource (e.g. "the caller is responsible for freeing it", "ownership of the buffer transfers to..."); use plain "box" otherwise -- "box" is the default, unannotated pointer, "owned" is the stricter opt-in, not the other way around.
+
 Stmt is a tagged union on "kind":
   - { "kind": "expr", "expr": Expr } -- a bare statement whose "expr" MUST be a "call" whose own "ty" is "unit" ("print"/"exit" are the two built-in examples, but any local or "imports"-declared function that returns "unit" may be called this way too -- not just "print"/"exit"). A call to a function that returns a value (e.g. "i64") may NOT appear as a bare statement this way; capture it with "let" (or otherwise use it) instead of discarding it.
   - { "kind": "return", "value": Expr | omitted } -- omit "value" entirely for a function returning "unit".
@@ -73,6 +75,7 @@ Stmt is a tagged union on "kind":
   - { "kind": "label", "name": string } -- marks a jump target. Names must be unique within a function.
   - { "kind": "jump", "target": string } -- unconditionally jumps to a "label" in the same function (forward or backward).
   - { "kind": "cond_jump", "cond": Expr, "if_true": string, "if_false": string } -- "cond" must have type "bool"; "if_true"/"if_false" must each name a "label" in the same function. There is no "if"/"while" -- express all control flow (branches, loops) with "label"/"jump"/"cond_jump", the way you would with labeled goto statements. A function's "body" is a single flat list of statements; every "return"/"jump"/"cond_jump" must be immediately followed by a "label" or be the last statement in "body" -- never followed directly by another ordinary statement.
+  - { "kind": "defer", "expr": Expr } -- schedules "expr" (same "unit"-typed-call rule as "kind": "expr" above) to run automatically, exactly once, immediately before EVERY "return" in this function -- not just the next one, every one, however many the function has. This is function-scoped, not block-scoped -- there is no narrower scope, since this language has no nested blocks. Multiple "defer"s in one function run in reverse order of how they're written (the last "defer" written runs first). A "defer" does NOT run if the function ends via "exit" instead of "return" (exit terminates the whole process immediately, it does not unwind). Use "defer" for cleanup described as happening "no matter how this function returns" or "before returning, always..." -- most commonly `{ "kind": "defer", "expr": { "kind": "call", "callee": "free", "args": [...], "ty": "unit" } }` right after allocating something with "box"/"owned", so the release is written once, next to the allocation, instead of duplicated before every "return".
 
 Expr is a tagged union on "kind", and every variant carries "ty":
   - { "kind": "int_lit", "value": <integer>, "ty": "i64" }
@@ -80,7 +83,7 @@ Expr is a tagged union on "kind", and every variant carries "ty":
   - { "kind": "bool_lit", "value": <true|false>, "ty": "bool" }
   - { "kind": "str_lit", "value": <string>, "ty": "str" }
   - { "kind": "var", "name": <string>, "ty": Ty } -- a reference to a local, parameter, or (see below) nothing else.
-  - { "kind": "call", "callee": <string>, "args": [Expr], "ty": Ty } -- calls a function defined in this module, imported via "imports", or a built-in intrinsic ("print", "to_str", or "exit", below).
+  - { "kind": "call", "callee": <string>, "args": [Expr], "ty": Ty } -- calls a function defined in this module, imported via "imports", or a built-in intrinsic ("print", "to_str", "exit", or "free", below).
   - { "kind": "binary", "op": BinOp, "lhs": Expr, "rhs": Expr, "ty": Ty }
   - { "kind": "unary", "op": "neg" | "not", "value": Expr, "ty": Ty } -- a unary operator. "neg" (arithmetic negation) requires "value" to be "i64" or "f64" and produces that same type -- e.g. write "-5" as { "kind": "unary", "op": "neg", "value": { "kind": "int_lit", "value": 5, "ty": "i64" }, "ty": "i64" }. "not" (boolean negation/"opposite of") requires "value" to be "bool" and produces "bool". Unlike "concat"/"to_str" below, "unary" has no placement restriction -- use it anywhere an ordinary expression fits (a "let" value, a function argument, nested inside another expression, a "cond_jump" condition).
   - { "kind": "array_lit", "elements": [Expr], "ty": Ty } -- a fixed-size array value. "ty" must be an array Ty (see above); "elements" must have exactly "len" items, each with type "elem".
@@ -88,8 +91,8 @@ Expr is a tagged union on "kind", and every variant carries "ty":
   - { "kind": "adt_lit", "adt": string, "variant": string, "fields": [{ "name": string, "value": Expr }], "ty": Ty } -- constructs a value of the named "variant" of the ADT named "adt" (must equal { "adt": adt } for "ty"). "fields" must supply every field that VariantDef declares, each exactly once, with a value of that field's declared type.
   - { "kind": "adt_tag", "value": Expr, "ty": "i64" } -- reads which variant "value" (an ADT-typed expression) actually holds, as a 0-indexed integer matching the AdtDef's "variants" declaration order. This is how you implement "pattern matching"/"switch on kind": read the tag, compare it with an "int_lit" via a "binary" "eq", then "cond_jump" on the result -- once per variant you need to distinguish.
   - { "kind": "adt_field", "value": Expr, "variant": string, "field": string, "ty": Ty } -- reads one field out of "value", ASSUMING its runtime variant is "variant" (only use this after an "adt_tag" check has confirmed that, or when the input guarantees it structurally). "value" must be ADT-typed; "variant" must be declared on that ADT; "field" must exist on that variant; "ty" must equal that field's declared type.
-  - { "kind": "box", "value": Expr, "ty": Ty } -- heap-allocates space for "value", stores it, and produces a pointer. "ty" must be { "box": <value's Ty> }. Only use this for a field typed "box" in a VariantDef (see AdtDef above).
-  - { "kind": "unbox", "value": Expr, "ty": Ty } -- dereferences a "box"-typed "value", reading the pointee. "ty" must equal the inner Ty of "value"'s { "box": ... } type.
+  - { "kind": "box", "value": Expr, "ty": Ty } -- heap-allocates space for "value", stores it, and produces a pointer. "ty" must be { "box": <value's Ty> } or { "owned": <value's Ty> } (caller's choice -- see the "owned" Ty form above). Use this for a field typed "box"/"owned" in a VariantDef (see AdtDef above), or any time the input describes allocating/heap-allocating a value directly.
+  - { "kind": "unbox", "value": Expr, "ty": Ty } -- dereferences a "box"- or "owned"-typed "value", reading the pointee. "ty" must equal the inner Ty of "value"'s type. Reading an "owned" value this way does NOT consume it -- unbox the same "owned" variable as many times as needed (e.g. repeatedly while walking a structure) before eventually freeing it.
 
 Arrays are read-only once built: there is no syntax for reassigning a single element (no "array[i] = x"). To change what an array holds, build and assign a whole new array value. ADTs are the same way: there is no syntax for reassigning a single field (no "base.field = x"); build and assign a whole new ADT value instead.
 
@@ -101,7 +104,9 @@ Built-in intrinsic: "to_str" converts a single "i64", "f64", or "bool" argument 
 
 Restriction: "concat" and "to_str" may ONLY appear as (part of) the direct argument expression of a "print" call -- nested "concat" pieces of that same argument are fine, but never in a "let", "assign", "return", or as an argument to any function other than "print" (this includes "to_str" itself being disallowed outside a "print" argument, even though "to_str"'s own argument does not need to satisfy this rule). There is no way to store or pass around a composed string value -- build it directly as the "print" argument every time.
 
-Built-in intrinsic: "exit" immediately terminates the whole process with the given exit code -- it takes exactly one "i64" argument and its call expression has "ty": "unit", like "print". Unlike "to_str"/"concat", it has NO position restriction: write it as an ordinary `{ "kind": "expr", "expr": { "kind": "call", "callee": "exit", "args": [...], "ty": "unit" } }` statement anywhere, in any function, not just "main" -- e.g. right after a "cond_jump" branch taken on invalid input, to stop the program early. Use it whenever the input describes exiting/terminating the program with a specific code from partway through a function, rather than via "main"'s own "return" value. It counts as a terminator exactly like "return"/"jump"/"cond_jump" -- it must be immediately followed by a "label" or be the last statement in "body".
+Built-in intrinsic: "exit" immediately terminates the whole process with the given exit code -- it takes exactly one "i64" argument and its call expression has "ty": "unit", like "print". Unlike "to_str"/"concat", it has NO position restriction: write it as an ordinary `{ "kind": "expr", "expr": { "kind": "call", "callee": "exit", "args": [...], "ty": "unit" } }` statement anywhere, in any function, not just "main" -- e.g. right after a "cond_jump" branch taken on invalid input, to stop the program early. Use it whenever the input describes exiting/terminating the program with a specific code from partway through a function, rather than via "main"'s own "return" value. It counts as a terminator exactly like "return"/"jump"/"cond_jump" -- it must be immediately followed by a "label" or be the last statement in "body". Because "exit" never returns, it can NEVER be the "expr" of a "defer" -- that is a compile error.
+
+Built-in intrinsic: "free" releases a heap allocation made with "box"/"owned". It takes exactly one argument, which must be "box"- or "owned"-typed, and its call expression has "ty": "unit" -- like every other "unit"-typed call, it's legal as a bare "expr" statement or as a "defer"'s "expr" with no special casing. Freeing something twice, or "unbox"-ing something after it's been freed, is caught at runtime (the program aborts rather than silently corrupting memory) -- but for an "owned"-typed value specifically, using the same variable again after it's been freed (or otherwise moved -- see the "owned" Ty form above) is instead caught at compile time, before the program ever runs. IMPORTANT ordering rule for "owned" values: `free` (whether called directly or via "defer") counts as a move of its argument the moment that "free"/"defer" statement is written, not when it actually runs -- so finish every "unbox" read of an "owned" variable BEFORE the statement that frees it (directly or via "defer"), never after. For the common "allocate, defer its release, then use it" shape, write the "unbox" read(s) first and put "defer free(...)" right after them, not immediately after the allocation.
 
 If this input describes the program's own top-level behavior (what happens when it runs), include exactly one "main" function with "ret_ty": "i64", returning 0 for a normal/successful exit unless the input specifies a different exit code. If instead this input ONLY defines reusable function(s) meant to be called from elsewhere -- no described "when this runs, do X" behavior of its own, e.g. a library/helper file in a multi-file program -- do NOT invent a "main": define the described function(s), list the ones other files may call in "exports", and leave "main" out of "functions" entirely. Never emit a "main" just because the schema mentions it -- only when the input itself describes what the program does when run. A non-"main" function that needs to end the whole program early (not just return to its own caller) uses "exit", not "return".
 
@@ -503,6 +508,35 @@ Example -- input: "A list is either empty, or a number followed by the rest of t
   }
 }
 
+Example -- input: "Allocate a number on the heap and square it, but always free the allocation before returning, however the function exits -- if the number is negative, return 0 immediately without squaring it." (shows "owned" + "defer free(...)" -- one release, written once, that correctly fires before EITHER reachable "return")
+{
+  "diagnostics": [],
+  "hir": {
+    "name": "main",
+    "exports": [],
+    "imports": [],
+    "functions": [
+      {
+        "name": "main",
+        "params": [],
+        "ret_ty": "i64",
+        "body": [
+          { "kind": "let", "name": "n", "ty": { "owned": "i64" }, "value": { "kind": "box", "value": { "kind": "int_lit", "value": -5, "ty": "i64" }, "ty": { "owned": "i64" } } },
+          { "kind": "let", "name": "v", "ty": "i64", "value": { "kind": "unbox", "value": { "kind": "var", "name": "n", "ty": { "owned": "i64" } }, "ty": "i64" } },
+          { "kind": "defer", "expr": { "kind": "call", "callee": "free", "args": [ { "kind": "var", "name": "n", "ty": { "owned": "i64" } } ], "ty": "unit" } },
+          { "kind": "cond_jump", "cond": { "kind": "binary", "op": "lt", "lhs": { "kind": "var", "name": "v", "ty": "i64" }, "rhs": { "kind": "int_lit", "value": 0, "ty": "i64" }, "ty": "bool" }, "if_true": "negative", "if_false": "positive" },
+          { "kind": "label", "name": "negative" },
+          { "kind": "return", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } },
+          { "kind": "label", "name": "positive" },
+          { "kind": "let", "name": "squared", "ty": "i64", "value": { "kind": "binary", "op": "mul", "lhs": { "kind": "var", "name": "v", "ty": "i64" }, "rhs": { "kind": "var", "name": "v", "ty": "i64" }, "ty": "i64" } },
+          { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "var", "name": "squared", "ty": "i64" } ], "ty": "unit" } },
+          { "kind": "return", "value": { "kind": "var", "name": "squared", "ty": "i64" } }
+        ]
+      }
+    ]
+  }
+}
+
 Example -- input: "asdkfj qwer 1234 blah blah" (incomprehensible)
 {
   "diagnostics": [ { "severity": "error", "message": "Input does not describe a program -- no recognizable action, computation, or output was stated." } ],
@@ -711,6 +745,7 @@ mod tests {
             Ty::Array { elem: Box::new(Ty::I64), len: 1 },
             Ty::Adt("Point".to_string()),
             Ty::Box(Box::new(Ty::Adt("Point".to_string()))),
+            Ty::Owned(Box::new(Ty::Adt("Point".to_string()))),
         ]
     }
 
@@ -803,6 +838,7 @@ mod tests {
                 if_true: "l0".to_string(),
                 if_false: "l0".to_string(),
             },
+            Stmt::Defer { expr: Expr::Call { callee: "f".to_string(), args: vec![], ty: Ty::Unit } },
         ]
     }
 
@@ -855,6 +891,11 @@ mod tests {
     #[test]
     fn prompt_mentions_the_exit_intrinsic() {
         assert!(SYSTEM_PROMPT.contains(hir::EXIT_INTRINSIC));
+    }
+
+    #[test]
+    fn prompt_mentions_the_free_intrinsic() {
+        assert!(SYSTEM_PROMPT.contains(hir::FREE_INTRINSIC));
     }
 
     #[test]

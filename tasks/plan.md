@@ -223,8 +223,8 @@ wire-format open question resolved first — see SPEC Open Question 4).
 - [x] Task 45: `Stmt::Defer`
 - [x] Task 46: Growable-buffer composability proof
 - [x] Checkpoint T: backend complete
-- [ ] Task 47: `SYSTEM_PROMPT` update for `free`/`Ty::Owned`/`defer`
-- [ ] Checkpoint U: feature complete
+- [x] Task 47: `SYSTEM_PROMPT` update for `free`/`Ty::Owned`/`defer`
+- [~] Checkpoint U: feature complete (offline criteria met; live check pending)
 
 ### Phase 16: LLM Evaluation Harness (post-MVP; SPEC "LLM Evaluation Harness", confirmed 2026-07-17)
 
@@ -2430,13 +2430,26 @@ function-scoped-not-block-scoped semantics and that it doesn't run on
 the new `Ty`/`Stmt` kinds -- compile-time enforced, per the existing
 pattern.
 
+Implementation note (found during implementation, not in the original
+plan): the first version of the "owned"+"defer" few-shot example unboxed
+`n` *after* `defer free(n)`, which the existing move-check (correctly)
+rejected as use-after-move -- `free`/`defer free` count as consuming their
+argument at the point they're *written*, not when the deferred call
+actually runs, so any `unbox` reads must come *before* the statement that
+frees the value. Fixed by reordering the example and adding an explicit
+"IMPORTANT ordering rule" paragraph to `SYSTEM_PROMPT`'s "free" docs, so
+the model doesn't learn the (invalid) allocate-then-immediately-defer-then-
+use pattern that's idiomatic in Zig but not valid here.
+
 **Acceptance criteria:**
-- [ ] `SYSTEM_PROMPT` documents `free`, `Ty::Owned`, the move-check rule,
-      and `defer`'s exact semantics
-- [ ] Few-shot examples demonstrate both `free` and `defer`
-- [ ] Prompt/schema sync tests updated and exhaustive for the new
-      `Ty`/`Stmt` kinds
-- [ ] `cargo test` offline-green; clippy clean
+- [x] `SYSTEM_PROMPT` documents `free`, `Ty::Owned`, the move-check rule,
+      and `defer`'s exact semantics (plus the ordering rule found above)
+- [x] Few-shot examples demonstrate both `free` and `defer`
+- [x] Prompt/schema sync tests updated and exhaustive for the new
+      `Ty`/`Stmt` kinds (`every_ty()`/`every_stmt()`), plus a dedicated
+      `prompt_mentions_the_free_intrinsic` test mirroring the existing
+      `exit` one
+- [x] `cargo test` offline-green (177 lib + 2 + 7 + 41 + 77); clippy clean
 
 **Dependencies:** Tasks 43-46.
 **Files likely touched:** `src/frontend/prompt.rs`
@@ -2447,8 +2460,9 @@ typical single-concept prompt task like Task 40/42)
 
 ## Checkpoint U: Memory Control feature complete
 
-- [ ] All `SPEC.md` "Memory Control" acceptance criteria checked off
-- [ ] `cargo test` offline-green; clippy clean
+- [x] All offline `SPEC.md` "Memory Control" acceptance criteria checked
+      off
+- [x] `cargo test` offline-green; clippy clean
 - [ ] Live check (user-run, same protocol as every prior checkpoint):
       plain-English input describing allocation/freeing/deferred-cleanup
       produces correct HIR from a real provider
