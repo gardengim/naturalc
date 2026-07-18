@@ -97,6 +97,34 @@ fn a_raw_box_value_has_no_move_restriction() {
 }
 
 #[test]
+fn defer_with_a_non_unit_call_is_a_semantic_error() {
+    let json = fixture("malformed_defer_non_unit_call.json");
+    let err = hir::parse_module(&json).expect_err("deferring an i64-returning call should fail validation");
+
+    assert!(matches!(err, HirError::Semantic(_)));
+    assert!(err.to_string().contains("defer must be a call to a function that returns unit"));
+}
+
+#[test]
+fn deferring_exit_is_a_semantic_error() {
+    let json = fixture("malformed_defer_exit.json");
+    let err = hir::parse_module(&json).expect_err("deferring exit() should fail validation");
+
+    assert!(matches!(err, HirError::Semantic(_)));
+    assert!(err.to_string().contains("cannot be deferred"));
+}
+
+#[test]
+fn defer_free_then_manual_free_on_the_same_owned_value_is_a_semantic_error() {
+    let json = fixture("malformed_defer_free_then_manual_free.json");
+    let err = hir::parse_module(&json)
+        .expect_err("a manual free() after `defer free(x)` should fail the existing move-check, no new logic needed");
+
+    assert!(matches!(err, HirError::Semantic(_)));
+    assert!(err.to_string().contains("use of already-moved value `p`"));
+}
+
+#[test]
 fn freeing_a_non_box_argument_is_a_semantic_error() {
     let json = fixture("malformed_free_non_box.json");
     let err = hir::parse_module(&json).expect_err("freeing an i64 should fail validation");

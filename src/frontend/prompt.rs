@@ -694,6 +694,7 @@ fn stmt_kind_name(stmt: &Stmt) -> &'static str {
         Stmt::Label { .. } => "label",
         Stmt::Jump { .. } => "jump",
         Stmt::CondJump { .. } => "cond_jump",
+        Stmt::Defer { .. } => "defer",
     }
 }
 

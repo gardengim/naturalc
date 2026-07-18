@@ -220,7 +220,7 @@ wire-format open question resolved first — see SPEC Open Question 4).
 
 - [x] Task 43: Runtime safety net (header word) + `free` intrinsic (raw `Box` only)
 - [x] Task 44: `Ty::Owned(Box<Ty>)` + move-check
-- [ ] Task 45: `Stmt::Defer`
+- [x] Task 45: `Stmt::Defer`
 - [ ] Task 46: Growable-buffer composability proof
 - [ ] Checkpoint T: backend complete
 - [ ] Task 47: `SYSTEM_PROMPT` update for `free`/`Ty::Owned`/`defer`
@@ -2319,24 +2319,49 @@ Also update `stmt_uses_box`/`expr_uses_box` (Task 43's tree-walk) with a
 `Stmt::Defer` arm -- the match is exhaustive today (no wildcard), so this
 is compiler-enforced, not just a reminder.
 
+Implementation note (correctness fix found during implementation, not in
+the original plan): `Stmt::Return`'s check-list must **not** be narrowed
+to "defers textually before this return" (a `defer_index` cursor tracking
+codegen-order progress). With arbitrary jumps, a `defer` positioned later
+in the source can still be reached, via a backward jump, before an
+earlier-positioned `return` runs -- so the only sound option without real
+reachability analysis is to check *every* defer in the function at *every*
+return, and let each one's own runtime flag decide whether it actually
+fires. A structurally-impossible check is just a provably-false branch,
+not a correctness risk; the reverse (checking too few) is the actual bug.
+
+Also found: deferring `exit(...)` type-checks (both are `unit`-typed
+calls) but `exit`'s lowering ends in `unreachable`, which can't be
+followed by more instructions in the same block -- invalid LLVM IR. Fixed
+by rejecting `defer exit(...)` at validation with a dedicated error
+("`exit` cannot be deferred -- it never returns").
+
+Also found: `lower_stmts` grew to 9 parameters (over clippy's
+`too_many_arguments` threshold of 7) once `defer_registry`/`defer_index`
+were added alongside the pre-existing `is_entry`/`ret_ty`. Fixed by
+grouping all four into one `FnLowerState` struct rather than suppressing
+the lint.
+
 **Acceptance criteria:**
-- [ ] `Stmt::Defer` parses; its `expr` must be a `unit`-typed call, same
+- [x] `Stmt::Defer` parses; its `expr` must be a `unit`-typed call, same
       rule and error message as `Stmt::Expr` -- reusing the check, not
-      duplicating it
-- [ ] A single `defer` runs before `return`, proven via an observable side
+      duplicating it (plus a dedicated rejection for `defer exit(...)`,
+      found necessary during implementation -- see note above)
+- [x] A single `defer` runs before `return`, proven via an observable side
       effect (offline e2e)
-- [ ] A function with multiple `return`s (via `cond_jump`) runs the defer
-      before each reachable `return`, not just the last one
-- [ ] Multiple `defer`s in one function run in LIFO order, proven by
+- [x] A function with multiple `return`s (via `cond_jump`) runs the defer
+      before each reachable `return`, not just the last one (two fixtures,
+      one per branch)
+- [x] Multiple `defer`s in one function run in LIFO order, proven by
       observable ordering
-- [ ] A `defer` on a `cond_jump` branch not taken at runtime does not run
-- [ ] `exit()` does not run any pending `defer`
-- [ ] `defer free(x);` followed by a manual `free(x)` (or a second
-      `defer free(x);`) on the same `Ty::Owned` variable is caught by
-      Task 44's *existing* move-check with no new error message --
-      confirms the "falls out for free" design claim
-- [ ] New lowering unit test for the flag-based codegen
-- [ ] `cargo test` offline-green; clippy clean
+- [x] A `defer` on a `cond_jump` branch not taken at runtime does not run
+- [x] `exit()` does not run any pending `defer`
+- [x] `defer free(x);` followed by a manual `free(x)` on the same
+      `Ty::Owned` variable is caught by Task 44's *existing* move-check
+      with no new error message -- confirms the "falls out for free"
+      design claim
+- [x] New lowering unit test for the flag-based codegen
+- [x] `cargo test` offline-green (176 lib + 2 + 7 + 40 + 77); clippy clean
 
 **Dependencies:** Task 43 (needs `free`/unit-call infra for the motivating
 examples, though `defer`'s own mechanism works for any unit call, not

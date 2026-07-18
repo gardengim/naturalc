@@ -375,6 +375,60 @@ fn owned_linked_list_fixture_walks_and_frees_each_node_correctly() {
 }
 
 #[test]
+fn a_single_defer_runs_before_return() {
+    let Some((stdout, code)) = compile_and_run("defer_runs_before_return.json") else {
+        return;
+    };
+    assert_eq!(stdout, "before\ndeferred\n");
+    assert_eq!(code, 0);
+}
+
+#[test]
+fn a_defer_runs_before_the_first_of_two_reachable_returns() {
+    let Some((stdout, code)) = compile_and_run("defer_runs_before_branch_a_return.json") else {
+        return;
+    };
+    assert_eq!(stdout, "A\ncleanup\n");
+    assert_eq!(code, 0);
+}
+
+#[test]
+fn a_defer_runs_before_the_second_of_two_reachable_returns() {
+    let Some((stdout, code)) = compile_and_run("defer_runs_before_branch_b_return.json") else {
+        return;
+    };
+    assert_eq!(stdout, "B\ncleanup\n");
+    assert_eq!(code, 0);
+}
+
+#[test]
+fn multiple_defers_run_in_lifo_order() {
+    let Some((stdout, code)) = compile_and_run("defer_multiple_run_in_lifo_order.json") else {
+        return;
+    };
+    assert_eq!(stdout, "third\nsecond\nfirst\n");
+    assert_eq!(code, 0);
+}
+
+#[test]
+fn a_defer_on_an_untaken_branch_does_not_run() {
+    let Some((stdout, code)) = compile_and_run("defer_on_untaken_branch_does_not_run.json") else {
+        return;
+    };
+    assert_eq!(stdout, "B\n");
+    assert_eq!(code, 0);
+}
+
+#[test]
+fn a_pending_defer_does_not_run_on_exit() {
+    let Some((stdout, code)) = compile_and_run("defer_does_not_run_on_exit.json") else {
+        return;
+    };
+    assert_eq!(stdout, "before exit\n");
+    assert_eq!(code, 7);
+}
+
+#[test]
 fn a_runtime_out_of_range_index_traps_instead_of_reading_out_of_bounds_memory() {
     let Some(output_path) = compile_fixture("array_index_runtime_out_of_range.json") else {
         return;

@@ -233,14 +233,38 @@ fn lower_function(
             .join(", ")
     };
 
+    // One hidden `i1` "reached" flag per `defer`, allocated up front and
+    // initialized `false` -- set `true` when its `Stmt::Defer` actually
+    // executes (see `lower_stmts`'s `Stmt::Defer` arm), checked before
+    // every `return` (see its `Stmt::Return` arm). This is what lets a
+    // defer run correctly regardless of how convoluted the label/jump
+    // graph is, without any reachability analysis: "was this defer
+    // reached" is answered by an actual runtime write, not a static
+    // approximation.
+    let mut defer_registry: Vec<(String, Expr)> = Vec::new();
+    for stmt in &function.body {
+        if let Stmt::Defer { expr } = stmt {
+            let flag = next_reg(&mut reg);
+            instructions.push(format!("  {flag} = alloca i1"));
+            instructions.push(format!("  store i1 0, ptr {flag}"));
+            defer_registry.push((flag, expr.clone()));
+        }
+    }
+
+    let mut defer_index = 0usize;
+    let mut fn_state = FnLowerState {
+        is_entry,
+        ret_ty: &function.ret_ty,
+        defer_registry: &defer_registry,
+        defer_index: &mut defer_index,
+    };
     let terminated = lower_stmts(
         &function.body,
         ctx,
         &mut instructions,
         &mut reg,
         &mut locals,
-        is_entry,
-        &function.ret_ty,
+        &mut fn_state,
     )?;
 
     if !terminated {
@@ -466,14 +490,25 @@ fn lower_cli_parse_check(
 /// clone; `hir::validate`'s scoping rules are its own concern, not
 /// re-derived here (the same division of responsibility already used for
 /// type-checking).
+/// Per-function bookkeeping threaded through `lower_stmts` -- grouped into
+/// one struct purely to keep `lower_stmts`'s own argument count small;
+/// `is_entry`/`ret_ty` govern `Stmt::Return`'s lowering, `defer_registry`/
+/// `defer_index` govern `Stmt::Defer`'s (see `lower_function`, which
+/// builds `defer_registry` via a pre-scan before `lower_stmts` runs).
+struct FnLowerState<'a> {
+    is_entry: bool,
+    ret_ty: &'a Ty,
+    defer_registry: &'a [(String, Expr)],
+    defer_index: &'a mut usize,
+}
+
 fn lower_stmts(
     stmts: &[Stmt],
     ctx: &mut LowerCtx,
     instructions: &mut Vec<String>,
     reg: &mut usize,
     locals: &mut Locals,
-    is_entry: bool,
-    ret_ty: &Ty,
+    fn_state: &mut FnLowerState,
 ) -> Result<bool, LowerError> {
     let mut block_open = true;
 
@@ -507,8 +542,48 @@ fn lower_stmts(
                 }
             }
             Stmt::Return { value } => {
-                instructions.push(lower_return(value, is_entry, ret_ty, ctx, reg, locals)?);
+                // Check every defer in the function, in reverse (LIFO)
+                // order of textual registration, before the actual
+                // return -- each guarded by its own runtime flag, so a
+                // defer whose statement was never reached on the path
+                // actually taken correctly does not fire. Deliberately
+                // *not* narrowed to "defers textually before this
+                // return": with arbitrary jumps, a defer positioned later
+                // in the source can still be reached (via a backward
+                // jump) before an earlier-positioned return runs, so the
+                // only sound option -- without doing real reachability
+                // analysis, which this project has repeatedly declined to
+                // build -- is to check all of them and let each flag
+                // decide. A structurally-impossible check is just a
+                // provably-false runtime branch, not a correctness risk.
+                for (flag, deferred_expr) in fn_state.defer_registry.iter().rev() {
+                    let flag_val = next_reg(reg);
+                    instructions.push(format!("  {flag_val} = load i1, ptr {flag}"));
+                    let id = next_id(reg);
+                    let run_label = format!("defer.run.{id}");
+                    let skip_label = format!("defer.skip.{id}");
+                    instructions.push(format!(
+                        "  br i1 {flag_val}, label %{run_label}, label %{skip_label}"
+                    ));
+                    instructions.push(format!("{run_label}:"));
+                    lower_stmt_expr(deferred_expr, ctx, instructions, reg, locals)?;
+                    instructions.push(format!("  br label %{skip_label}"));
+                    instructions.push(format!("{skip_label}:"));
+                }
+                instructions.push(lower_return(
+                    value,
+                    fn_state.is_entry,
+                    fn_state.ret_ty,
+                    ctx,
+                    reg,
+                    locals,
+                )?);
                 block_open = false;
+            }
+            Stmt::Defer { .. } => {
+                let (flag, _) = &fn_state.defer_registry[*fn_state.defer_index];
+                instructions.push(format!("  store i1 1, ptr {flag}"));
+                *fn_state.defer_index += 1;
             }
             Stmt::Let { name, ty, value } => {
                 let operand = lower_expr(value, ctx, instructions, reg, locals)?;
@@ -1306,6 +1381,7 @@ fn stmt_uses_free(stmt: &Stmt) -> bool {
         Stmt::Expr { expr } | Stmt::Let { value: expr, .. } | Stmt::Assign { value: expr, .. } => {
             expr_uses_free(expr)
         }
+        Stmt::Defer { expr } => expr_uses_free(expr),
         Stmt::Return { value: Some(expr) } => expr_uses_free(expr),
         Stmt::Return { value: None } | Stmt::Label { .. } | Stmt::Jump { .. } => false,
         Stmt::CondJump { cond, .. } => expr_uses_free(cond),
@@ -1339,6 +1415,7 @@ fn stmt_uses_box(stmt: &Stmt) -> bool {
         Stmt::Expr { expr } | Stmt::Let { value: expr, .. } | Stmt::Assign { value: expr, .. } => {
             expr_uses_box(expr)
         }
+        Stmt::Defer { expr } => expr_uses_box(expr),
         Stmt::Return { value: Some(expr) } => expr_uses_box(expr),
         Stmt::Return { value: None } | Stmt::Label { .. } | Stmt::Jump { .. } => false,
         Stmt::CondJump { cond, .. } => expr_uses_box(cond),
@@ -1579,6 +1656,22 @@ mod tests {
         let ir = lower_module(&module).expect("should lower");
 
         assert!(!ir.contains("@free"));
+    }
+
+    #[test]
+    fn lowered_ir_uses_a_flag_per_defer_checked_before_each_return() {
+        let module = fixture_module("defer_multiple_run_in_lifo_order.json");
+        let ir = lower_module(&module).expect("should lower");
+
+        // One alloca'd i1 flag per defer, initialized false.
+        assert_eq!(ir.matches("= alloca i1").count(), 3);
+        assert_eq!(ir.matches("store i1 0, ptr").count(), 3);
+        // Each `Stmt::Defer` sets its own flag true when reached.
+        assert_eq!(ir.matches("store i1 1, ptr").count(), 3);
+        // The single `return` checks all three flags.
+        assert_eq!(ir.matches("= load i1, ptr").count(), 3);
+        assert!(ir.contains("defer.run."));
+        assert!(ir.contains("defer.skip."));
     }
 
     #[test]

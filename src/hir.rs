@@ -298,6 +298,16 @@ pub enum Stmt {
         if_true: String,
         if_false: String,
     },
+    /// Zig-style RAII: schedules `expr` (must be a `unit`-typed call, same
+    /// rule as `Stmt::Expr`) to run exactly once, automatically, before
+    /// every `Return` in this function -- function-scoped, not
+    /// block-scoped, since this language has no nested block structure
+    /// for a narrower scope to attach to. Does not run if the function
+    /// exits via the `exit` intrinsic. Multiple `Defer`s in one function
+    /// run in reverse (LIFO) order of their textual position.
+    Defer {
+        expr: Expr,
+    },
 }
 
 /// A function definition. Whether it's externally visible to other modules
@@ -868,6 +878,23 @@ fn validate_function_body<'a>(
                     _ => {
                         return Err(HirError::Semantic(format!(
                             "in function `{in_function}`: expression statement must be a call to a function that returns unit"
+                        )));
+                    }
+                }
+            }
+            Stmt::Defer { expr } => {
+                validate_expr(expr, scope, local_sigs, import_sigs, adt_sigs, in_function, false)?;
+                check_owned_moves(expr, &mut moved, in_function, true)?;
+                match expr {
+                    Expr::Call { callee, ty, .. } if *ty == Ty::Unit && callee != EXIT_INTRINSIC => {}
+                    Expr::Call { callee, .. } if callee == EXIT_INTRINSIC => {
+                        return Err(HirError::Semantic(format!(
+                            "in function `{in_function}`: `{EXIT_INTRINSIC}` cannot be deferred -- it never returns, so it can never run \"before a return\""
+                        )));
+                    }
+                    _ => {
+                        return Err(HirError::Semantic(format!(
+                            "in function `{in_function}`: defer must be a call to a function that returns unit"
                         )));
                     }
                 }
