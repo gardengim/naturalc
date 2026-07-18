@@ -1,0 +1,25 @@
+{
+  "name": "main",
+  "exports": [],
+  "imports": [],
+  "functions": [
+    {
+      "name": "helper",
+      "params": [],
+      "ret_ty": { "owned": "i64" },
+      "body": [
+        { "kind": "let", "name": "p", "ty": { "owned": "i64" }, "value": { "kind": "box", "value": { "kind": "int_lit", "value": 42, "ty": "i64" }, "ty": { "owned": "i64" } } },
+        {
+          "kind": "cond_jump",
+          "cond": { "kind": "bool_lit", "value": true, "ty": "bool" },
+          "if_true": "branch_a",
+          "if_false": "branch_b"
+        },
+        { "kind": "label", "name": "branch_a" },
+        { "kind": "return", "value": { "kind": "var", "name": "p", "ty": { "owned": "i64" } } },
+        { "kind": "label", "name": "branch_b" },
+        { "kind": "return", "value": { "kind": "var", "name": "p", "ty": { "owned": "i64" } } }
+      ]
+    }
+  ]
+}

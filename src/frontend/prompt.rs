@@ -631,6 +631,7 @@ fn ty_kind_name(ty: &Ty) -> &'static str {
         Ty::Array { .. } => "array",
         Ty::Adt(_) => "adt",
         Ty::Box(_) => "box",
+        Ty::Owned(_) => "owned",
     }
 }
 

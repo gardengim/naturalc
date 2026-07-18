@@ -183,7 +183,7 @@ per task: `tasks/plan.md`.
 
 - [x] Task 43: Runtime safety net (header word) + `free` intrinsic (raw
       `Box` only) (M)
-- [ ] Task 44: `Ty::Owned(Box<Ty>)` + move-check (L) -- depends on Task 43
+- [x] Task 44: `Ty::Owned(Box<Ty>)` + move-check (L) -- depends on Task 43
 - [ ] Task 45: `Stmt::Defer` (M) -- depends on Task 43
 - [ ] Task 46: Growable-buffer composability proof (S) -- depends on
       Tasks 43-45

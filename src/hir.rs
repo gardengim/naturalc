@@ -89,6 +89,13 @@ pub enum Ty {
     /// infinite size, since a pointer is always the same size regardless
     /// of what it points to.
     Box(Box<Ty>),
+    /// An opt-in ownership-tracked variant of [`Ty::Box`] -- identical in
+    /// representation, allocation, and `free`-ability, but reading an
+    /// `Owned`-typed variable anywhere except as `Expr::Unbox`'s direct
+    /// operand consumes it (a compile-time move-check; see `validate`'s
+    /// `check_owned_moves`). Raw `Ty::Box` has no such restriction --
+    /// ownership is opt-in, not the default.
+    Owned(Box<Ty>),
 }
 
 /// A binary operator. Arithmetic operators (`Add`..`Rem`) require operands
@@ -455,7 +462,7 @@ fn check_value_ty(ty: &Ty, context: &str) -> Result<(), HirError> {
     }
     match ty {
         Ty::Array { elem, .. } => check_value_ty(elem, context),
-        Ty::Box(inner) => check_value_ty(inner, context),
+        Ty::Box(inner) | Ty::Owned(inner) => check_value_ty(inner, context),
         _ => Ok(())
     }
 }
@@ -637,7 +644,7 @@ fn check_ty_resolves(
             format!("{context}: unresolved ADT type `{name}`"),
         )),
         Ty::Array { elem, .. } => check_ty_resolves(elem, adt_sigs, context),
-        Ty::Box(inner) => check_ty_resolves(inner, adt_sigs, context),
+        Ty::Box(inner) | Ty::Owned(inner) => check_ty_resolves(inner, adt_sigs, context),
         _ => Ok(()),
     }
 }
@@ -701,6 +708,72 @@ fn check_no_self_reference(
     visit(start, start, adt_sigs, &mut visited)
 }
 
+/// Walks `expr`, checking that every `Ty::Owned`-typed [`Expr::Var`] it
+/// reads has not already been moved (SPEC.md "Memory Control"'s
+/// move-check). Runs as a second, narrowly-scoped pass over each
+/// statement's expressions, separate from `validate_expr`'s type-checking
+/// walk -- `Ty::Owned`'s move state doesn't depend on anything
+/// `validate_expr` computes, so this avoids threading a new mutable
+/// parameter through that entire (much larger) recursive call graph.
+///
+/// `consuming` is `true` at every call site except the one place a read
+/// doesn't move the value: `Expr::Unbox`'s own direct operand (see the
+/// `Expr::Unbox` arm below, which flips it to `false` for its `value`
+/// before recursing) -- dereferencing a pointer multiple times (e.g.
+/// walking a linked list) must stay legal. A raw `Ty::Box` variable is
+/// untouched by this check entirely (only `Var` nodes whose `ty` is
+/// `Ty::Owned` are inspected) -- ownership tracking is opt-in.
+///
+/// This is a single flat pass in program order, the same "no dominance
+/// analysis" honesty already applied to variable scoping elsewhere in
+/// this file -- it does not attempt to prove an `Owned` value is freed on
+/// every path, only that a variable already known to be moved isn't read
+/// again.
+fn check_owned_moves<'a>(
+    expr: &'a Expr,
+    moved: &mut HashSet<&'a str>,
+    in_function: &str,
+    consuming: bool,
+) -> Result<(), HirError> {
+    match expr {
+        Expr::Var { name, ty } => {
+            if matches!(ty, Ty::Owned(_)) {
+                if moved.contains(name.as_str()) {
+                    return Err(HirError::Semantic(format!(
+                        "in function `{in_function}`: use of already-moved value `{name}`"
+                    )));
+                }
+                if consuming {
+                    moved.insert(name.as_str());
+                }
+            }
+            Ok(())
+        }
+        Expr::IntLit { .. } | Expr::FloatLit { .. } | Expr::BoolLit { .. } | Expr::StrLit { .. } => {
+            Ok(())
+        }
+        Expr::Unbox { value, .. } => check_owned_moves(value, moved, in_function, false),
+        Expr::Call { args, .. } | Expr::ArrayLit { elements: args, .. } => args
+            .iter()
+            .try_for_each(|arg| check_owned_moves(arg, moved, in_function, true)),
+        Expr::Binary { lhs, rhs, .. } => {
+            check_owned_moves(lhs, moved, in_function, true)?;
+            check_owned_moves(rhs, moved, in_function, true)
+        }
+        Expr::Unary { value, .. } => check_owned_moves(value, moved, in_function, true),
+        Expr::Index { array, index, .. } => {
+            check_owned_moves(array, moved, in_function, true)?;
+            check_owned_moves(index, moved, in_function, true)
+        }
+        Expr::AdtLit { fields, .. } => fields
+            .iter()
+            .try_for_each(|f| check_owned_moves(&f.value, moved, in_function, true)),
+        Expr::AdtTag { value, .. } | Expr::AdtField { value, .. } | Expr::Box { value, .. } => {
+            check_owned_moves(value, moved, in_function, true)
+        }
+    }
+}
+
 /// A statement that unconditionally ends control flow within the current
 /// block: `Return`/`Jump`/`CondJump`, or a bare `exit(...)` call. `exit`
 /// is a terminator in exactly the sense `lower.rs` already treats it as
@@ -756,6 +829,10 @@ fn validate_function_body<'a>(
         }
     }
 
+    // Tracks which `Ty::Owned` locals have already been moved, in flat
+    // program order across the whole function -- see `check_owned_moves`.
+    let mut moved: HashSet<&str> = HashSet::new();
+
     for (i, stmt) in body.iter().enumerate() {
         match stmt {
             Stmt::Label { .. } => {}
@@ -768,6 +845,7 @@ fn validate_function_body<'a>(
             }
             Stmt::CondJump { cond, if_true, if_false } => {
                 validate_expr(cond, scope, local_sigs, import_sigs, adt_sigs, in_function, false)?;
+                check_owned_moves(cond, &mut moved, in_function, true)?;
                 if cond.ty() != Ty::Bool {
                     return Err(HirError::Semantic(format!(
                         "in function `{in_function}`: cond_jump condition must be bool, got {:?}",
@@ -784,6 +862,7 @@ fn validate_function_body<'a>(
             }
             Stmt::Expr { expr } => {
                 validate_expr(expr, scope, local_sigs, import_sigs, adt_sigs, in_function, false)?;
+                check_owned_moves(expr, &mut moved, in_function, true)?;
                 match expr {
                     Expr::Call { ty, .. } if *ty == Ty::Unit => {}
                     _ => {
@@ -800,6 +879,7 @@ fn validate_function_body<'a>(
                     )));
                 }
                 validate_expr(expr, scope, local_sigs, import_sigs, adt_sigs, in_function, false)?;
+                check_owned_moves(expr, &mut moved, in_function, true)?;
                 if expr.ty() != *ret_ty_ctx {
                     return Err(HirError::Semantic(format!(
                         "in function `{in_function}`: returned value of type {:?} does not match function return type {:?}",
@@ -825,6 +905,7 @@ fn validate_function_body<'a>(
                 check_value_ty(ty, &format!("in function `{in_function}`: let `{name}`"))?;
                 check_ty_resolves(ty, adt_sigs, &format!("in function `{in_function}`: let `{name}`"))?;
                 validate_expr(value, scope, local_sigs, import_sigs, adt_sigs, in_function, false)?;
+                check_owned_moves(value, &mut moved, in_function, true)?;
                 if *ty == Ty::Unit {
                     return Err(HirError::Semantic(format!(
                         "in function `{in_function}`: let `{name}` cannot have type unit"
@@ -841,6 +922,7 @@ fn validate_function_body<'a>(
             }
             Stmt::Assign { name, value } => {
                 validate_expr(value, scope, local_sigs, import_sigs, adt_sigs, in_function, false)?;
+                check_owned_moves(value, &mut moved, in_function, true)?;
                 let declared_ty = scope.get(name.as_str()).cloned().ok_or_else(|| {
                     HirError::Semantic(format!(
                         "in function `{in_function}`: assignment to undeclared variable `{name}`"
@@ -853,6 +935,11 @@ fn validate_function_body<'a>(
                         declared_ty
                     )));
                 }
+                // `name` now holds a completely fresh value -- if it was
+                // previously moved, that's no longer true (matches the
+                // same "reassigning a moved-from binding makes it usable
+                // again" behavior real ownership systems have).
+                moved.remove(name.as_str());
             }
         }
 
@@ -1005,7 +1092,7 @@ fn validate_expr(
                     )));
                 }
                 validate_expr(&args[0], scope, local_sigs, import_sigs, adt_sigs, in_function, false)?;
-                if !matches!(args[0].ty(), Ty::Box(_)) {
+                if !matches!(args[0].ty(), Ty::Box(_) | Ty::Owned(_)) {
                     return Err(HirError::Semantic(format!(
                         "in function `{in_function}`: `{FREE_INTRINSIC}` does not support arguments of type {:?}",
                         args[0].ty()
@@ -1317,21 +1404,24 @@ fn validate_expr(
         Expr::Box { value, ty } => {
             validate_expr(value, scope, local_sigs, import_sigs, adt_sigs, in_function, false)?;
             check_value_ty(&value.ty(), &format!("in function `{in_function}`: boxed value"))?;
-            let expected_ty = Ty::Box(Box::new(value.ty()));
-            if *ty != expected_ty {
+            let raw = Ty::Box(Box::new(value.ty()));
+            let owned = Ty::Owned(Box::new(value.ty()));
+            if *ty != raw && *ty != owned {
                 return Err(HirError::Semantic(format!(
-                    "in function `{in_function}`: box declared as {ty:?}, expected {expected_ty:?}"
+                    "in function `{in_function}`: box declared as {ty:?}, expected {raw:?} or {owned:?}"
                 )));
             }
             Ok(())
         }
         Expr::Unbox { value, ty } => {
             validate_expr(value, scope, local_sigs, import_sigs, adt_sigs, in_function, false)?;
-            let Ty::Box(inner) = value.ty() else {
-                return Err(HirError::Semantic(format!(
-                    "in function `{in_function}`: cannot unbox non-box type {:?}",
-                    value.ty()
-                )));
+            let inner = match value.ty() {
+                Ty::Box(inner) | Ty::Owned(inner) => inner,
+                other => {
+                    return Err(HirError::Semantic(format!(
+                        "in function `{in_function}`: cannot unbox non-box type {other:?}"
+                    )));
+                }
             };
             if *ty != *inner {
                 return Err(HirError::Semantic(format!(

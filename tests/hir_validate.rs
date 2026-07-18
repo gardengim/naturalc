@@ -46,6 +46,57 @@ fn bad_arity_is_rejected_with_a_semantic_error() {
 }
 
 #[test]
+fn use_of_an_owned_value_after_a_second_let_read_is_a_semantic_error() {
+    let json = fixture("malformed_owned_use_after_move_let.json");
+    let err = hir::parse_module(&json).expect_err("reading a moved-from owned value should fail validation");
+
+    assert!(matches!(err, HirError::Semantic(_)));
+    assert!(err.to_string().contains("use of already-moved value `p`"));
+}
+
+#[test]
+fn use_of_an_owned_value_after_a_second_assign_read_is_a_semantic_error() {
+    let json = fixture("malformed_owned_use_after_move_assign.json");
+    let err = hir::parse_module(&json).expect_err("reading a moved-from owned value should fail validation");
+
+    assert!(matches!(err, HirError::Semantic(_)));
+    assert!(err.to_string().contains("use of already-moved value `p`"));
+}
+
+#[test]
+fn use_of_an_owned_value_after_a_second_call_argument_read_is_a_semantic_error() {
+    let json = fixture("malformed_owned_use_after_move_call_arg.json");
+    let err = hir::parse_module(&json).expect_err("a second free() on the same owned value should fail validation");
+
+    assert!(matches!(err, HirError::Semantic(_)));
+    assert!(err.to_string().contains("use of already-moved value `p`"));
+}
+
+#[test]
+fn use_of_an_owned_value_after_a_second_return_read_is_a_semantic_error() {
+    let json = fixture("malformed_owned_use_after_move_return.json");
+    let err = hir::parse_module(&json).expect_err("returning a moved-from owned value should fail validation");
+
+    assert!(matches!(err, HirError::Semantic(_)));
+    assert!(err.to_string().contains("use of already-moved value `p`"));
+}
+
+#[test]
+fn use_of_an_owned_value_twice_inside_an_array_lit_is_a_semantic_error() {
+    let json = fixture("malformed_owned_use_after_move_array_lit.json");
+    let err = hir::parse_module(&json).expect_err("using an owned value twice in one array_lit should fail validation");
+
+    assert!(matches!(err, HirError::Semantic(_)));
+    assert!(err.to_string().contains("use of already-moved value `p`"));
+}
+
+#[test]
+fn a_raw_box_value_has_no_move_restriction() {
+    let json = fixture("box_raw_has_no_move_restriction.json");
+    hir::parse_module(&json).expect("a raw box value should be freely reusable, no move-check");
+}
+
+#[test]
 fn freeing_a_non_box_argument_is_a_semantic_error() {
     let json = fixture("malformed_free_non_box.json");
     let err = hir::parse_module(&json).expect_err("freeing an i64 should fail validation");
@@ -363,6 +414,12 @@ fn adt_shapes_fixture_parses_and_validates() {
 fn linked_list_fixture_parses_and_validates() {
     let json = fixture("linked_list.json");
     hir::parse_module(&json).expect("linked_list fixture should parse and validate");
+}
+
+#[test]
+fn owned_linked_list_fixture_parses_and_validates() {
+    let json = fixture("owned_linked_list.json");
+    hir::parse_module(&json).expect("owned_linked_list fixture should parse and validate");
 }
 
 #[test]

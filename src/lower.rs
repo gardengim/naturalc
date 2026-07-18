@@ -1069,7 +1069,7 @@ fn lower_expr(
             Ok(dest)
         }
         Expr::Box { value, ty } => {
-            let Ty::Box(inner_ty) = ty else {
+            let (Ty::Box(inner_ty) | Ty::Owned(inner_ty)) = ty else {
                 return Err(LowerError::Unsupported(
                     "box declared as a non-box type during lowering".to_string(),
                 ));
@@ -1377,7 +1377,7 @@ fn expr_uses_box(expr: &Expr) -> bool {
 /// unboxed cycle before lowering ever runs.
 fn ty_byte_size(ty: &Ty, adt_defs: &HashMap<String, AdtDef>) -> Result<u32, LowerError> {
     match ty {
-        Ty::I64 | Ty::F64 | Ty::Str | Ty::Box(_) => Ok(8),
+        Ty::I64 | Ty::F64 | Ty::Str | Ty::Box(_) | Ty::Owned(_) => Ok(8),
         Ty::Bool => Ok(1),
         Ty::Unit => Ok(0),
         Ty::Array { elem, len } => checked_layout_mul(
@@ -1478,7 +1478,7 @@ fn map_ty(ty: &Ty) -> Result<String, LowerError> {
         // lowering; this is a forward reference to what that task will
         // declare (`%adt.<Name> = type { i32, [N x i8] }`).
         Ty::Adt(name) => Ok(format!("%adt.{name}")),
-        Ty::Box(_) => Ok("ptr".to_string()),
+        Ty::Box(_) | Ty::Owned(_) => Ok("ptr".to_string()),
     }
 }
 

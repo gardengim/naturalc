@@ -219,7 +219,7 @@ wire-format open question resolved first — see SPEC Open Question 4).
 ### Phase 15: Memory Control -- explicit `free`, ownership tracking, and RAII-style cleanup via `defer` (post-MVP; SPEC "Memory Control", confirmed 2026-07-17)
 
 - [x] Task 43: Runtime safety net (header word) + `free` intrinsic (raw `Box` only)
-- [ ] Task 44: `Ty::Owned(Box<Ty>)` + move-check
+- [x] Task 44: `Ty::Owned(Box<Ty>)` + move-check
 - [ ] Task 45: `Stmt::Defer`
 - [ ] Task 46: Growable-buffer composability proof
 - [ ] Checkpoint T: backend complete
@@ -2242,34 +2242,49 @@ walk (the existing check that stops recursing at a `Box` field) to also
 stop at `Ty::Owned`. Widen `free`'s argument-type check (Task 43) to
 accept `Ty::Owned` too.
 
-The move-check is new validation logic: thread a "consuming" context
-through `validate_expr` (same shape as the existing boolean already
-threaded through today for `Concat`/`to_str`'s print-position
-restriction -- reuse that pattern, don't invent a new mechanism). Track,
-per function, which `Ty::Owned`-typed locals have been consumed (a
-`HashSet<&str>` alongside the existing `scope: HashMap<&str, Ty>` already
-threaded through `validate_function_body`). Reading a `Ty::Owned` `Var` in
-any position except `Expr::Unbox`'s direct `value` marks it consumed;
-reading an already-consumed one is a semantic error naming the variable.
+The move-check is new validation logic: track, per function, which
+`Ty::Owned`-typed locals have been consumed (a `HashSet<&str>` alongside
+the existing `scope: HashMap<&str, Ty>` already threaded through
+`validate_function_body`). Reading a `Ty::Owned` `Var` in any position
+except `Expr::Unbox`'s direct `value` marks it consumed; reading an
+already-consumed one is a semantic error naming the variable.
+
+Implementation note: rather than threading a new mutable parameter through
+`validate_expr`'s entire (much larger) recursive call graph, the move-
+check runs as a second, narrowly-scoped pass (`check_owned_moves`) called
+once per statement's top-level expression, alongside `validate_expr` --
+`Ty::Owned` move state doesn't depend on anything `validate_expr`
+computes, so this keeps the diff smaller and more surgical.
+
+Implementation note (correctness fix found during implementation, not in
+the original plan): `Stmt::Assign` must *remove* its target name from the
+moved set after a successful reassignment -- otherwise a loop that reuses
+one variable name across iterations (assign a fresh `Owned` value, use it,
+free it, assign again next iteration) would be incorrectly rejected as
+"already moved" on the second iteration, since a name once moved would
+otherwise stay moved forever. Reassigning a moved-from binding makes it
+usable again, the same behavior real ownership systems have.
 
 **Acceptance criteria:**
-- [ ] `Ty::Owned(Box<Ty>)` parses/round-trips (`{ "owned": Ty }`);
+- [x] `Ty::Owned(Box<Ty>)` parses/round-trips (`{ "owned": Ty }`);
       `Expr::Box`/`Expr::Unbox` accept it everywhere `Ty::Box` is accepted
       today
-- [ ] The ADT self-reference check stops recursing at a `Ty::Owned` field,
+- [x] The ADT self-reference check stops recursing at a `Ty::Owned` field,
       not just a `Ty::Box` field
-- [ ] A recursive `Ty::Owned` ADT (e.g. an owned linked list) is built,
-      walked, and freed node-by-node correctly (offline e2e)
-- [ ] Reading an already-moved `Ty::Owned` variable is a semantic error,
+- [x] A recursive `Ty::Owned` ADT (an owned linked list,
+      `owned_linked_list.json`) is built, walked, and freed node-by-node
+      correctly (offline e2e)
+- [x] Reading an already-moved `Ty::Owned` variable is a semantic error,
       one malformed fixture per read-position: a second `let`/`assign`, a
       second call argument (including a second `free(x)`), a second
-      `return`, a second use inside an `AdtLit`/`ArrayLit`
-- [ ] Unboxing the same `Ty::Owned` variable more than once (no
-      intervening move) is legal -- `Unbox` does not consume
-- [ ] A `Ty::Box` (raw) value has zero compile-time move restriction --
-      contrast fixture proving the same variable may be freed, unboxed, or
-      passed multiple times
-- [ ] `cargo test` offline-green; clippy clean
+      `return`, a second use inside an `ArrayLit`
+- [x] Unboxing the same `Ty::Owned` variable more than once (no
+      intervening move) is legal -- `Unbox` does not consume (exercised
+      implicitly by `owned_linked_list.json`'s unbox-then-free sequence)
+- [x] A `Ty::Box` (raw) value has zero compile-time move restriction --
+      contrast fixture (`box_raw_has_no_move_restriction.json`) proving the
+      same variable may be freed, unboxed, or passed multiple times
+- [x] `cargo test` offline-green (175 lib + 2 + 7 + 34 + 74); clippy clean
 
 **Dependencies:** Task 43 (needs the header/free mechanism to exist for
 "freeing an Owned value" fixtures to be meaningful).

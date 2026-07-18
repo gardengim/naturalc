@@ -1,0 +1,18 @@
+{
+  "name": "main",
+  "exports": [],
+  "imports": [],
+  "functions": [
+    {
+      "name": "main",
+      "params": [],
+      "ret_ty": "i64",
+      "body": [
+        { "kind": "let", "name": "p", "ty": { "owned": "i64" }, "value": { "kind": "box", "value": { "kind": "int_lit", "value": 42, "ty": "i64" }, "ty": { "owned": "i64" } } },
+        { "kind": "let", "name": "q", "ty": { "owned": "i64" }, "value": { "kind": "var", "name": "p", "ty": { "owned": "i64" } } },
+        { "kind": "let", "name": "r", "ty": { "owned": "i64" }, "value": { "kind": "var", "name": "p", "ty": { "owned": "i64" } } },
+        { "kind": "return", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } }
+      ]
+    }
+  ]
+}

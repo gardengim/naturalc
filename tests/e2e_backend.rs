@@ -361,6 +361,20 @@ fn linked_list_fixture_builds_walks_and_sums_a_recursive_adt() {
 }
 
 #[test]
+fn owned_linked_list_fixture_walks_and_frees_each_node_correctly() {
+    // Same shape as `linked_list_fixture_builds_walks_and_sums_a_recursive_adt`
+    // but with Ty::Owned instead of Ty::Box on the recursive `tail` field,
+    // explicitly freeing each node's tail pointer while walking -- the
+    // concrete proof that an owned recursive structure can be correctly
+    // allocated, walked, and torn down without a trap.
+    let Some((stdout, code)) = compile_and_run("owned_linked_list.json") else {
+        return;
+    };
+    assert_eq!(stdout, "6");
+    assert_eq!(code, 0);
+}
+
+#[test]
 fn a_runtime_out_of_range_index_traps_instead_of_reading_out_of_bounds_memory() {
     let Some(output_path) = compile_fixture("array_index_runtime_out_of_range.json") else {
         return;
