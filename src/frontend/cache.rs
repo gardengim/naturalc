@@ -25,8 +25,12 @@ use crate::hir::ModuleSkeleton;
 
 /// Bumped whenever the on-disk entry format changes -- folded into the
 /// cache key so a format change invalidates every existing entry instead of
-/// misparsing it under the old shape.
-const CACHE_FORMAT_VERSION: u32 = 1;
+/// misparsing it under the old shape. Bumped to 2 for the "Agentic
+/// Frontend" two-stage generation (SPEC.md): entries are now tagged by
+/// pass (`"skeleton"` vs `"body"`), and body entries additionally key on
+/// `other_skeletons` -- neither dimension existed in version 1, so every
+/// v1 entry is correctly treated as a miss (not misparsed) under v2.
+const CACHE_FORMAT_VERSION: u32 = 2;
 
 /// Whether the most recent `compile_to_hir` call for a given file was
 /// served from the cache or required a live frontend call. Recorded per
@@ -52,6 +56,11 @@ pub struct CachingFrontend<F: Frontend> {
     /// *and* clang. A response that never gets `commit`ted (the pipeline
     /// fails downstream) is simply dropped, never touching disk.
     pending: RefCell<HashMap<String, (PathBuf, FrontendOutput)>>,
+    /// Same staging role as `pending`, for Pass 1's `compile_to_skeleton`
+    /// -- kept as a separate map (rather than folded into `pending`) since
+    /// a file's skeleton and body entries have different on-disk shapes
+    /// and different cache keys.
+    pending_skeleton: RefCell<HashMap<String, (PathBuf, SkeletonOutput)>>,
 }
 
 impl<F: Frontend> CachingFrontend<F> {
@@ -76,6 +85,7 @@ impl<F: Frontend> CachingFrontend<F> {
             verbose,
             log: RefCell::new(HashMap::new()),
             pending: RefCell::new(HashMap::new()),
+            pending_skeleton: RefCell::new(HashMap::new()),
         }
     }
 
@@ -85,9 +95,26 @@ impl<F: Frontend> CachingFrontend<F> {
         self.log.borrow().get(file).copied()
     }
 
-    fn entry_path(&self, source: &str, prompt: &str) -> PathBuf {
+    /// Pass 1's cache key depends only on `source` and the prompt -- it has
+    /// no `other_skeletons` dimension, since a skeleton is generated before
+    /// any other file's skeleton is known.
+    fn skeleton_entry_path(&self, source: &str, prompt: &str) -> PathBuf {
         self.cache_dir
-            .join(format!("{:016x}.json", cache_key(source, prompt)))
+            .join(format!("{:016x}.json", cache_key("skeleton", source, prompt, None)))
+    }
+
+    /// Pass 2's cache key additionally folds in `other_skeletons`, so
+    /// changing *another* file's confirmed skeleton invalidates only the
+    /// bodies that were actually generated against it.
+    fn entry_path(&self, source: &str, prompt: &str, other_skeletons: &[ModuleSkeleton]) -> PathBuf {
+        // `serde_json` preserves struct field declaration order, so hashing
+        // the serialized bytes is a sufficient deterministic key -- no
+        // custom ordering logic needed (SPEC.md's "Agentic Frontend").
+        let other_skeletons_json = serde_json::to_string(other_skeletons).unwrap_or_default();
+        self.cache_dir.join(format!(
+            "{:016x}.json",
+            cache_key("body", source, prompt, Some(&other_skeletons_json))
+        ))
     }
 
     fn record(&self, file: &str, outcome: CacheOutcome) {
@@ -96,13 +123,27 @@ impl<F: Frontend> CachingFrontend<F> {
 }
 
 impl<F: Frontend> Frontend for CachingFrontend<F> {
-    /// No caching yet -- straight pass-through to `self.inner`. A second
-    /// cache-key dimension covering both this method and `compile_to_hir`'s
-    /// new `other_skeletons` parameter is Task 54's job (SPEC.md's
-    /// "Agentic Frontend" section); this method exists here only to keep
-    /// `CachingFrontend` compiling against the widened trait.
     fn compile_to_skeleton(&self, source: &str, file: &str) -> Result<SkeletonOutput, FrontendError> {
-        self.inner.compile_to_skeleton(source, file)
+        let path = self.skeleton_entry_path(source, self.prompt);
+
+        let cached = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|text| decode_skeleton_entry(&text, file));
+        if let Some(output) = cached {
+            return Ok(output);
+        }
+        // Missing, corrupt, or stale-format entry -- fall through and treat
+        // this exactly like a miss rather than surfacing an error.
+
+        let output = self.inner.compile_to_skeleton(source, file)?;
+        // Staged, not written -- see `commit`. A later `compile_to_skeleton`
+        // for the same file (a frontend retry) simply overwrites this
+        // entry; only the eventually-successful attempt's output should
+        // ever be eligible to persist.
+        self.pending_skeleton
+            .borrow_mut()
+            .insert(file.to_string(), (path, output.clone()));
+        Ok(output)
     }
 
     fn compile_to_hir(
@@ -111,7 +152,7 @@ impl<F: Frontend> Frontend for CachingFrontend<F> {
         file: &str,
         other_skeletons: &[ModuleSkeleton],
     ) -> Result<FrontendOutput, FrontendError> {
-        let path = self.entry_path(source, self.prompt);
+        let path = self.entry_path(source, self.prompt, other_skeletons);
 
         let cached = std::fs::read_to_string(&path)
             .ok()
@@ -140,24 +181,34 @@ impl<F: Frontend> Frontend for CachingFrontend<F> {
     }
 
     fn commit(&self, file: &str) {
-        if let Some((path, output)) = self.pending.borrow_mut().remove(file) {
-            // Best-effort: a cache write failure (permissions, disk full)
-            // must never fail the compile that just succeeded.
-            if let Err(e) = write_entry(&path, &output)
-                && self.verbose
-            {
-                eprintln!("naturalc: cache write failed for `{}`: {e}", path.display());
-            }
+        // Best-effort: a cache write failure (permissions, disk full) must
+        // never fail the compile that just succeeded.
+        if let Some((path, output)) = self.pending_skeleton.borrow_mut().remove(file)
+            && let Err(e) = write_skeleton_entry(&path, &output)
+            && self.verbose
+        {
+            eprintln!("naturalc: cache write failed for `{}`: {e}", path.display());
+        }
+        if let Some((path, output)) = self.pending.borrow_mut().remove(file)
+            && let Err(e) = write_entry(&path, &output)
+            && self.verbose
+        {
+            eprintln!("naturalc: cache write failed for `{}`: {e}", path.display());
         }
     }
 }
 
-fn cache_key(source: &str, prompt: &str) -> u64 {
+/// `kind` ("skeleton" vs "body") and `other_skeletons_json` (Pass 2 only,
+/// `None` for Pass 1) keep the two passes' cache entries from ever
+/// colliding, even when `source` and `prompt` happen to match.
+fn cache_key(kind: &str, source: &str, prompt: &str, other_skeletons_json: Option<&str>) -> u64 {
     use std::collections::hash_map::DefaultHasher;
     let mut hasher = DefaultHasher::new();
     CACHE_FORMAT_VERSION.hash(&mut hasher);
+    kind.hash(&mut hasher);
     source.hash(&mut hasher);
     prompt.hash(&mut hasher);
+    other_skeletons_json.hash(&mut hasher);
     hasher.finish()
 }
 
@@ -215,6 +266,94 @@ fn decode_entry(text: &str, file: &str) -> Option<FrontendOutput> {
         diagnostics,
         usage: None,
     })
+}
+
+/// On-disk representation of one cached [`SkeletonOutput`] -- same shape
+/// and rationale as [`CacheEntry`], just keyed on `skeleton` instead of
+/// `hir`. There is no equivalent to `hir::parse_module`'s semantic
+/// validation for a lone skeleton (cross-module linkage needs every
+/// file's skeleton at once, and is re-checked by the pipeline regardless
+/// of whether any given skeleton was a cache hit), so a read only
+/// re-validates the shape via `serde`'s `deny_unknown_fields`.
+#[derive(Serialize, Deserialize)]
+struct SkeletonCacheEntry {
+    skeleton: serde_json::Value,
+    diagnostics: Vec<CachedDiagnostic>,
+}
+
+/// Decode one skeleton cache entry into a [`SkeletonOutput`] attributed to
+/// `file`. Returns `None` for anything that doesn't fully validate --
+/// mirrors [`decode_entry`] exactly, differing only in the target type.
+fn decode_skeleton_entry(text: &str, file: &str) -> Option<SkeletonOutput> {
+    let entry: SkeletonCacheEntry = serde_json::from_str(text).ok()?;
+    let skeleton: ModuleSkeleton = serde_json::from_value(entry.skeleton).ok()?;
+    let diagnostics = entry
+        .diagnostics
+        .into_iter()
+        .map(|d| match (d.severity.as_str(), d.line) {
+            ("warning", Some(line)) => Some(Diagnostic::warning_with_line(file, line, d.message)),
+            ("warning", None) => Some(Diagnostic::warning(file, d.message)),
+            ("error", Some(line)) => Some(Diagnostic::error_with_line(file, line, d.message)),
+            ("error", None) => Some(Diagnostic::error(file, d.message)),
+            _ => None,
+        })
+        .collect::<Option<Vec<_>>>()?;
+
+    Some(SkeletonOutput {
+        skeleton,
+        diagnostics,
+        usage: None,
+    })
+}
+
+fn write_skeleton_entry(path: &Path, output: &SkeletonOutput) -> std::io::Result<()> {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+
+    if let Ok(meta) = std::fs::symlink_metadata(parent)
+        && meta.is_symlink()
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "cache directory is a symlink",
+        ));
+    }
+    std::fs::create_dir_all(parent)?;
+
+    if let Ok(meta) = std::fs::symlink_metadata(path)
+        && meta.is_symlink()
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "cache entry path is a symlink",
+        ));
+    }
+
+    let skeleton = serde_json::to_value(&output.skeleton)
+        .map_err(|e| std::io::Error::other(e.to_string()))?;
+    let diagnostics = output
+        .diagnostics
+        .iter()
+        .map(|d| CachedDiagnostic {
+            severity: if d.is_error() { "error" } else { "warning" }.to_string(),
+            message: d.message.clone(),
+            line: d.line,
+        })
+        .collect();
+    let text = serde_json::to_string(&SkeletonCacheEntry { skeleton, diagnostics })
+        .map_err(|e| std::io::Error::other(e.to_string()))?;
+
+    use std::io::Write;
+    let mut temp = tempfile::Builder::new()
+        .prefix("entry-")
+        .suffix(".tmp")
+        .tempfile_in(parent)?;
+
+    temp.write_all(text.as_bytes())?;
+    temp.flush()?;
+
+    temp.persist(path).map_err(|e| e.error)?;
+
+    Ok(())
 }
 
 fn write_entry(path: &Path, output: &FrontendOutput) -> std::io::Result<()> {
@@ -345,6 +484,11 @@ mod tests {
             _source: &str,
             file: &str,
         ) -> Result<SkeletonOutput, FrontendError> {
+            // Shares `calls` with `compile_to_hir` -- no existing test
+            // calls `compile_to_skeleton`, so this doesn't change any
+            // existing assertion; new Task 54 tests rely on it counting
+            // Pass 1 calls specifically.
+            self.calls.set(self.calls.get() + 1);
             match &self.hir {
                 Some(hir) => Ok(SkeletonOutput {
                     skeleton: hir.to_skeleton(),
@@ -442,7 +586,7 @@ mod tests {
         // No `commit` call -- the pipeline never reached one, as if
         // lowering or clang had failed downstream.
 
-        let path = cached.entry_path("some source", SYSTEM_PROMPT);
+        let path = cached.entry_path("some source", SYSTEM_PROMPT, &[]);
         assert!(
             !path.exists(),
             "an uncommitted response should never be written to disk"
@@ -517,6 +661,83 @@ mod tests {
         );
     }
 
+    fn add_one_skeleton() -> ModuleSkeleton {
+        ModuleSkeleton {
+            name: "helpers".to_string(),
+            exports: vec!["add_one".to_string()],
+            imports: vec![],
+            adts: vec![],
+            functions: vec![crate::hir::FunctionSignature {
+                name: "add_one".to_string(),
+                params: vec![crate::hir::Param { name: "x".to_string(), ty: crate::hir::Ty::I64 }],
+                ret_ty: crate::hir::Ty::I64,
+            }],
+        }
+    }
+
+    #[test]
+    fn pass_1_skeleton_cache_key_depends_only_on_source_not_on_other_skeletons() {
+        // Pass 1 has no `other_skeletons` parameter at all, but this proves
+        // the *cache key* specifically ignores it -- i.e. two files with
+        // identical source never miss each other's skeleton cache entry
+        // just because they're compiled in a different multi-file context.
+        let dir = ScratchCacheDir::new("skeleton-source-only");
+        let calls = Rc::new(Cell::new(0));
+        let cached = CachingFrontend::new(
+            CountingFrontend::succeeding(calls.clone(), hello_world_module()),
+            &dir.0,
+            false,
+        );
+
+        cached
+            .compile_to_skeleton("some source", "a.txt")
+            .expect("first call should succeed");
+        assert_eq!(calls.get(), 1);
+        cached.commit("a.txt");
+
+        cached
+            .compile_to_skeleton("some source", "b.txt")
+            .expect("second call (different file, same source) should hit the cache");
+        assert_eq!(
+            calls.get(),
+            1,
+            "identical source should be a skeleton cache hit regardless of which file it's attributed to"
+        );
+    }
+
+    #[test]
+    fn pass_2_cache_key_changes_when_other_skeletons_changes_with_source_held_identical() {
+        let dir = ScratchCacheDir::new("body-other-skeletons");
+        let calls = Rc::new(Cell::new(0));
+        let cached = CachingFrontend::new(
+            CountingFrontend::succeeding(calls.clone(), hello_world_module()),
+            &dir.0,
+            false,
+        );
+
+        cached
+            .compile_to_hir("some source", "main.txt", &[])
+            .expect("first call should succeed");
+        assert_eq!(calls.get(), 1);
+        cached.commit("main.txt");
+
+        cached
+            .compile_to_hir("some source", "main.txt", &[])
+            .expect("second call, same empty other_skeletons, should hit the cache");
+        assert_eq!(calls.get(), 1, "identical other_skeletons should be a cache hit");
+
+        let other_skeletons = vec![add_one_skeleton()];
+        cached
+            .compile_to_hir("some source", "main.txt", &other_skeletons)
+            .expect("third call should succeed");
+        assert_eq!(
+            calls.get(),
+            2,
+            "a changed other_skeletons, even with identical source, must be a cache miss -- \
+             compiling this file alongside a different other file invalidates its body cache"
+        );
+    }
+
     #[test]
     fn two_different_inner_frontends_sharing_a_cache_dir_reuse_each_others_entries() {
         let dir = ScratchCacheDir::new("provider-agnostic");
@@ -560,7 +781,7 @@ mod tests {
             false,
         );
 
-        let path = cached.entry_path("some source", SYSTEM_PROMPT);
+        let path = cached.entry_path("some source", SYSTEM_PROMPT, &[]);
         std::fs::create_dir_all(&dir.0).expect("scratch dir should be creatable");
         std::fs::write(&path, b"not valid json at all").expect("should write the corrupt entry");
 
@@ -590,7 +811,7 @@ mod tests {
         let result = cached.compile_to_hir("some source", "main.txt", &[]);
         assert!(result.is_err());
 
-        let path = cached.entry_path("some source", SYSTEM_PROMPT);
+        let path = cached.entry_path("some source", SYSTEM_PROMPT, &[]);
         assert!(
             !path.exists(),
             "a frontend failure should never be written to the cache"
@@ -690,7 +911,7 @@ mod tests {
             false,
         );
 
-        let path = cached.entry_path("some source", SYSTEM_PROMPT);
+        let path = cached.entry_path("some source", SYSTEM_PROMPT, &[]);
         std::fs::create_dir_all(&dir.0).expect("scratch dir should be creatable");
         let old_shape_entry = serde_json::json!({
             "hir": serde_json::to_value(hello_world_module()).unwrap(),

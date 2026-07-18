@@ -238,7 +238,7 @@ wire-format open question resolved first — see SPEC Open Question 4).
 - [x] Task 51: `Frontend` trait -- `compile_to_skeleton` + widened `compile_to_hir`
 - [x] Task 52: `pipeline.rs` two-pass restructuring
 - [x] Task 53: Real per-provider `compile_to_skeleton`
-- [ ] Task 54: `CachingFrontend` two-dimensional cache key
+- [x] Task 54: `CachingFrontend` two-dimensional cache key
 - [ ] Checkpoint W: backend complete
 - [ ] Task 55: `SYSTEM_PROMPT` update for skeleton-then-body generation
 - [ ] Checkpoint X: feature complete
@@ -2809,18 +2809,37 @@ become unreadable (cache misses, not corrupt reads), same mechanism
 already used for prior incompatible schema changes.
 
 **Acceptance criteria:**
-- [ ] A cache hit/miss test proves Pass 1's cache key depends only on
+- [x] A cache hit/miss test proves Pass 1's cache key depends only on
       `source`
-- [ ] A cache hit/miss test proves Pass 2's cache key changes when
+- [x] A cache hit/miss test proves Pass 2's cache key changes when
       `other_skeletons` changes, even with `source` held identical
-- [ ] `CACHE_FORMAT_VERSION` bumped; an old-format cache entry on disk is
+- [x] `CACHE_FORMAT_VERSION` bumped; an old-format cache entry on disk is
       correctly treated as a miss, not a parse error that aborts the
       compile
-- [ ] `cargo test` offline-green; clippy clean
+- [x] `cargo test` offline-green; clippy clean
 
 **Dependencies:** Task 51.
 **Files likely touched:** `src/frontend/cache.rs`
 **Estimated scope:** M
+
+**Implementation note:** `entry_path` split into `skeleton_entry_path`
+(Pass 1, keyed on `source`+`prompt` only) and a widened `entry_path`
+(Pass 2, additionally hashes `other_skeletons`'s serialized JSON). Both
+route through a shared `cache_key(kind, source, prompt,
+other_skeletons_json)` that folds in a `"skeleton"`/`"body"` tag so the
+two passes' entries can never collide even when `source`/`prompt` match
+-- this tag is the reason `CACHE_FORMAT_VERSION` needed bumping (v1 keys
+had no such dimension, so a v1-era entry hashes to a different path
+under v2 and is simply never found, i.e. a clean miss, not a corrupt
+read). `compile_to_skeleton`'s cache-miss response is staged in a new
+`pending_skeleton` map (parallel to the existing `pending` map for
+bodies) and only written to disk on `commit`, matching the existing
+"never cache a response that fails downstream" design for bodies. Two
+new tests added: one proving a skeleton cache hit is keyed on `source`
+alone (a second file with identical source but a different name still
+hits), and one proving a body cache key changes when `other_skeletons`
+changes with `source` held fixed. `cargo test`: 336 passed (up from 312
+at the start of Task 53); clippy clean.
 
 ---
 
