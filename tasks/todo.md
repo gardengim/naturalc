@@ -158,10 +158,11 @@ and verification per task: `tasks/plan.md`.
       lib + 2 + 7 + 30 + 65); clippy clean; new fixture's e2e passes; every
       new lowering arm has a lowering test; human review before touching
       `SYSTEM_PROMPT`
-- [ ] Task 42: `SYSTEM_PROMPT` update for the generalized statement rule
+- [x] Task 42: `SYSTEM_PROMPT` update for the generalized statement rule
       (S) -- depends on Task 41
-- [ ] **Checkpoint S:** all SPEC.md "Void Function Calls as Statements"
-      acceptance criteria met; `cargo test` offline-green; clippy clean;
-      live check (user-run) that plain-English input describing a void
-      helper produces a statement-position call to it, not a validation
-      error
+- [~] **Checkpoint S:** all offline SPEC.md "Void Function Calls as
+      Statements" acceptance criteria met; `cargo test` offline-green (173
+      lib + 2 + 7 + 30 + 65); clippy clean -- done. Live check (user-run)
+      that plain-English input describing a void helper produces a
+      statement-position call to it, not a validation error, still
+      pending, same protocol as every prior checkpoint

@@ -66,7 +66,7 @@ A seventh Ty form, naming an ADT declared in this module's "adts", is also a JSO
 An eighth Ty form, a heap pointer to a value of another Ty, is also a JSON object: { "box": Ty }, e.g. a pointer to a "List"-typed ADT value is { "box": { "adt": "List" } }. This is the ONLY indirection mechanism in the language, and exists specifically to let an ADT variant legally reference its own type (see VariantDef above) -- do not use it anywhere else unless the input specifically describes a recursive data structure.
 
 Stmt is a tagged union on "kind":
-  - { "kind": "expr", "expr": Expr } -- evaluate an expression for its side effect (e.g. a call to "print").
+  - { "kind": "expr", "expr": Expr } -- a bare statement whose "expr" MUST be a "call" whose own "ty" is "unit" ("print"/"exit" are the two built-in examples, but any local or "imports"-declared function that returns "unit" may be called this way too -- not just "print"/"exit"). A call to a function that returns a value (e.g. "i64") may NOT appear as a bare statement this way; capture it with "let" (or otherwise use it) instead of discarding it.
   - { "kind": "return", "value": Expr | omitted } -- omit "value" entirely for a function returning "unit".
   - { "kind": "let", "name": string, "ty": Ty, "value": Expr } -- declares a new local variable; "ty" must exactly match "value"'s type.
   - { "kind": "assign", "name": string, "value": Expr } -- reassigns an already-declared local or parameter; "value"'s type must match the variable's declared type.
@@ -853,6 +853,13 @@ mod tests {
     #[test]
     fn prompt_mentions_the_exit_intrinsic() {
         assert!(SYSTEM_PROMPT.contains(hir::EXIT_INTRINSIC));
+    }
+
+    #[test]
+    fn prompt_documents_the_generalized_bare_statement_rule() {
+        assert!(SYSTEM_PROMPT.contains("\"ty\": \"unit\""));
+        assert!(SYSTEM_PROMPT.contains("returns \"unit\""));
+        assert!(SYSTEM_PROMPT.contains("not just"));
     }
 
     #[test]

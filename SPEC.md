@@ -1359,7 +1359,7 @@ never invoked.
 - [x] A two-module e2e fixture (an imported `unit`-returning helper,
       called as a bare statement from `main`) compiles, links, and runs
       correctly
-- [ ] `SYSTEM_PROMPT` updated to state the generalized rule (any
+- [x] `SYSTEM_PROMPT` updated to state the generalized rule (any
       `unit`-typed call, not just `print`/`exit`, may appear as a bare
       statement); prompt/schema sync tests unaffected (no new `Expr`/`Ty`
       variant, just a widened validation rule)

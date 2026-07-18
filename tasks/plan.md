@@ -2135,12 +2135,16 @@ prose-only plus, if it reads more clearly, a small few-shot example using
 an imported void helper called as a statement.
 
 **Acceptance criteria:**
-- [ ] `SYSTEM_PROMPT` states the generalized bare-statement rule, not the
+- [x] `SYSTEM_PROMPT` states the generalized bare-statement rule, not the
       old `print`/`exit`-only wording
 - [ ] (Optional) a few-shot example demonstrates a non-intrinsic
-      `unit`-returning call used as a bare statement
-- [ ] `cargo test` offline-green; clippy clean (no schema/prompt sync test
-      regressions, since no new `Expr`/`Ty` variant was added)
+      `unit`-returning call used as a bare statement -- skipped: the
+      generalized rule's prose is unambiguous on its own, and no existing
+      few-shot example uses a second module to hang an imported-helper
+      example off without added complexity disproportionate to an S-scope task
+- [x] `cargo test` offline-green (173 lib + 2 + 7 + 30 + 65); clippy clean
+      (no schema/prompt sync test regressions, since no new `Expr`/`Ty`
+      variant was added)
 
 **Dependencies:** Task 41.
 **Files likely touched:** `src/frontend/prompt.rs`
@@ -2150,9 +2154,9 @@ an imported void helper called as a statement.
 
 ## Checkpoint S: Void function calls feature complete
 
-- [ ] All acceptance criteria in SPEC.md's "Void Function Calls as
+- [x] All offline acceptance criteria in SPEC.md's "Void Function Calls as
       Statements" section checked off
-- [ ] `cargo test` offline-green; clippy clean
+- [x] `cargo test` offline-green; clippy clean
 - [ ] Live check (user-run, same protocol as every prior checkpoint): a
       plain-English input describing a void helper (e.g. "log a message,
       then compute and print the result") produces a statement-position
