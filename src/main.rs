@@ -4,8 +4,10 @@ use std::time::Instant;
 use clap::Parser;
 use naturalc::cli::{Args, EmitKind};
 use naturalc::frontend::{
-    self, CacheOutcome, CachingFrontend, Frontend, FrontendError, FrontendOutput, TokenUsage,
+    self, CacheOutcome, CachingFrontend, Frontend, FrontendError, FrontendOutput, SkeletonOutput,
+    TokenUsage,
 };
+use naturalc::hir::ModuleSkeleton;
 use naturalc::{hir, link, pipeline};
 
 /// Where `CachingFrontend` reads/writes cache entries, relative to the
@@ -135,7 +137,25 @@ fn is_hir_json(path: &Path) -> bool {
 struct HirJsonFrontend;
 
 impl Frontend for HirJsonFrontend {
-    fn compile_to_hir(&self, source: &str, file: &str) -> Result<FrontendOutput, FrontendError> {
+    /// Never calls an LLM, so there's nothing to actually generate in two
+    /// passes -- derives the skeleton directly from the already-parsed
+    /// `Module` via [`hir::Module::to_skeleton`].
+    fn compile_to_skeleton(&self, source: &str, file: &str) -> Result<SkeletonOutput, FrontendError> {
+        hir::parse_module(source)
+            .map(|hir| SkeletonOutput {
+                skeleton: hir.to_skeleton(),
+                diagnostics: Vec::new(),
+                usage: None,
+            })
+            .map_err(|e| FrontendError::Failed(format!("{file}: error: {e}")))
+    }
+
+    fn compile_to_hir(
+        &self,
+        source: &str,
+        file: &str,
+        _other_skeletons: &[ModuleSkeleton],
+    ) -> Result<FrontendOutput, FrontendError> {
         hir::parse_module(source)
             .map(|hir| FrontendOutput {
                 hir,

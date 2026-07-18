@@ -28,7 +28,7 @@ use clap::ValueEnum;
 use thiserror::Error;
 
 use crate::diag::Diagnostic;
-use crate::hir::Module;
+use crate::hir::{Module, ModuleSkeleton};
 
 /// Which LLM provider's [`Frontend`] to use.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
@@ -238,6 +238,17 @@ pub struct FrontendOutput {
     pub usage: Option<TokenUsage>,
 }
 
+/// The result of one frontend skeleton-generation attempt (Pass 1 of the
+/// "Agentic Frontend" two-stage generation, see SPEC.md) -- the same
+/// shape as [`FrontendOutput`], but carrying a [`ModuleSkeleton`] instead
+/// of a full [`Module`], since no function body exists yet at this stage.
+#[derive(Clone, Debug)]
+pub struct SkeletonOutput {
+    pub skeleton: ModuleSkeleton,
+    pub diagnostics: Vec<Diagnostic>,
+    pub usage: Option<TokenUsage>,
+}
+
 /// Token counts for one frontend call, as reported by the provider.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TokenUsage {
@@ -259,7 +270,24 @@ pub enum FrontendError {
 
 /// Translates program-shaped source text into HIR.
 pub trait Frontend {
-    fn compile_to_hir(&self, source: &str, file: &str) -> Result<FrontendOutput, FrontendError>;
+    /// Pass 1 of the "Agentic Frontend" two-stage generation: produces a
+    /// signature-only [`ModuleSkeleton`] for `source`, with no function
+    /// bodies. See SPEC.md's "Agentic Frontend" section.
+    fn compile_to_skeleton(&self, source: &str, file: &str) -> Result<SkeletonOutput, FrontendError>;
+
+    /// Pass 2: produces the full HIR for `source`, given every *other*
+    /// file's already-confirmed [`ModuleSkeleton`] (from this compile's
+    /// own Pass 1, across every input file) as additional context -- so
+    /// this file's generation can be consistent with signatures already
+    /// committed elsewhere in the compile, rather than guessing at them.
+    /// Empty when there is only one file, or when the caller has no
+    /// skeletons to offer yet.
+    fn compile_to_hir(
+        &self,
+        source: &str,
+        file: &str,
+        other_skeletons: &[ModuleSkeleton],
+    ) -> Result<FrontendOutput, FrontendError>;
 
     /// Whether the most recent `compile_to_hir` call for `file` was served
     /// from a cache. `None` for frontends with no caching concept (every
@@ -289,8 +317,17 @@ pub trait Frontend {
 /// (always a no-op/`None`) instead of dispatching to whatever the boxed
 /// frontend actually implements.
 impl Frontend for Box<dyn Frontend> {
-    fn compile_to_hir(&self, source: &str, file: &str) -> Result<FrontendOutput, FrontendError> {
-        self.as_ref().compile_to_hir(source, file)
+    fn compile_to_skeleton(&self, source: &str, file: &str) -> Result<SkeletonOutput, FrontendError> {
+        self.as_ref().compile_to_skeleton(source, file)
+    }
+
+    fn compile_to_hir(
+        &self,
+        source: &str,
+        file: &str,
+        other_skeletons: &[ModuleSkeleton],
+    ) -> Result<FrontendOutput, FrontendError> {
+        self.as_ref().compile_to_hir(source, file, other_skeletons)
     }
 
     fn cache_outcome(&self, file: &str) -> Option<CacheOutcome> {
@@ -357,7 +394,32 @@ impl MockFrontend {
 }
 
 impl Frontend for MockFrontend {
-    fn compile_to_hir(&self, _source: &str, file: &str) -> Result<FrontendOutput, FrontendError> {
+    /// A simple success-only skeleton response derived from `success_hir`
+    /// (via [`Module::to_skeleton`]) -- does not consume `fail_until_call`/
+    /// `call_count`, which stay scoped to `compile_to_hir`'s own retry
+    /// behavior, unchanged from before this method existed. A mock with no
+    /// configured `success_hir` (`always_failing`) fails here too, rather
+    /// than panicking, so that configuration's contract holds for Pass 1
+    /// as well as Pass 2.
+    fn compile_to_skeleton(&self, _source: &str, file: &str) -> Result<SkeletonOutput, FrontendError> {
+        match &self.success_hir {
+            Some(hir) => Ok(SkeletonOutput {
+                skeleton: hir.to_skeleton(),
+                diagnostics: Vec::new(),
+                usage: None,
+            }),
+            None => Err(FrontendError::Retryable(format!(
+                "{file}: mock frontend has no configured skeleton"
+            ))),
+        }
+    }
+
+    fn compile_to_hir(
+        &self,
+        _source: &str,
+        file: &str,
+        _other_skeletons: &[ModuleSkeleton],
+    ) -> Result<FrontendOutput, FrontendError> {
         let attempt = self.call_count.get() + 1;
         self.call_count.set(attempt);
 
@@ -402,6 +464,42 @@ pub(crate) fn read_response_body(mut response: reqwest::blocking::Response, file
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mock_frontend_derives_a_skeleton_from_its_configured_hir() {
+        let module = Module {
+            name: "app".to_string(),
+            exports: vec!["helper".to_string()],
+            imports: vec![],
+            adts: vec![],
+            functions: vec![crate::hir::Function {
+                name: "helper".to_string(),
+                params: vec![crate::hir::Param { name: "n".to_string(), ty: crate::hir::Ty::I64 }],
+                ret_ty: crate::hir::Ty::I64,
+                body: vec![crate::hir::Stmt::Return {
+                    value: Some(crate::hir::Expr::Var { name: "n".to_string(), ty: crate::hir::Ty::I64 }),
+                }],
+            }],
+        };
+        let mock = MockFrontend::succeeding(module.clone());
+
+        let output = mock
+            .compile_to_skeleton("irrelevant source", "app.txt")
+            .expect("configured MockFrontend should produce a skeleton");
+
+        assert_eq!(output.skeleton, module.to_skeleton());
+    }
+
+    #[test]
+    fn mock_frontend_with_no_configured_hir_fails_to_produce_a_skeleton_too() {
+        let mock = MockFrontend::always_failing();
+
+        let err = mock
+            .compile_to_skeleton("irrelevant source", "app.txt")
+            .expect_err("an always-failing MockFrontend should fail Pass 1 too, not panic");
+
+        assert!(matches!(err, FrontendError::Retryable(_)));
+    }
 
     #[test]
     fn explicit_provider_always_wins_regardless_of_env() {

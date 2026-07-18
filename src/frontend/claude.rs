@@ -6,7 +6,8 @@
 //! provider.
 
 use super::generic::{ApiStyle, EffortWireShape, GenericFrontend, ProviderSpec};
-use super::{Effort, Frontend, FrontendError, FrontendOutput, ModelInfo};
+use super::{Effort, Frontend, FrontendError, FrontendOutput, ModelInfo, SkeletonOutput};
+use crate::hir::ModuleSkeleton;
 
 const API_URL: &str = "https://api.anthropic.com/v1/messages";
 /// Configurable via `CLAUDE_MODEL` -- Claude's model lineup moves faster
@@ -73,8 +74,17 @@ impl ClaudeFrontend {
 }
 
 impl Frontend for ClaudeFrontend {
-    fn compile_to_hir(&self, source: &str, file: &str) -> Result<FrontendOutput, FrontendError> {
-        self.0.compile_to_hir(source, file)
+    fn compile_to_skeleton(&self, source: &str, file: &str) -> Result<SkeletonOutput, FrontendError> {
+        self.0.compile_to_skeleton(source, file)
+    }
+
+    fn compile_to_hir(
+        &self,
+        source: &str,
+        file: &str,
+        other_skeletons: &[ModuleSkeleton],
+    ) -> Result<FrontendOutput, FrontendError> {
+        self.0.compile_to_hir(source, file, other_skeletons)
     }
 }
 

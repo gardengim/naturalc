@@ -10,7 +10,8 @@
 use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
 
-use super::{Effort, Frontend, FrontendError, FrontendOutput, TokenUsage, SYSTEM_PROMPT};
+use super::{Effort, Frontend, FrontendError, FrontendOutput, SkeletonOutput, TokenUsage, SYSTEM_PROMPT};
+use crate::hir::ModuleSkeleton;
 
 /// Which wire shape a [`ProviderSpec`] speaks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -137,7 +138,25 @@ impl GenericFrontend {
 }
 
 impl Frontend for GenericFrontend {
-    fn compile_to_hir(&self, source: &str, file: &str) -> Result<FrontendOutput, FrontendError> {
+    /// Placeholder -- real skeleton generation (Pass 1 of the "Agentic
+    /// Frontend" two-stage generation) is Task 53's job. Returns `Failed`,
+    /// not `Retryable`: there is nothing a retry would fix about a method
+    /// that hasn't been implemented yet.
+    fn compile_to_skeleton(&self, _source: &str, file: &str) -> Result<SkeletonOutput, FrontendError> {
+        Err(FrontendError::Failed(format!(
+            "{file}: error: compile_to_skeleton not yet implemented for this provider"
+        )))
+    }
+
+    /// `other_skeletons` is accepted but not yet threaded into the
+    /// request -- Task 53's job, once `compile_to_skeleton` is real and
+    /// there is something meaningful to pass here.
+    fn compile_to_hir(
+        &self,
+        source: &str,
+        file: &str,
+        _other_skeletons: &[ModuleSkeleton],
+    ) -> Result<FrontendOutput, FrontendError> {
         match self.spec.api_style {
             ApiStyle::OpenAiCompatible => self.compile_to_hir_openai_compatible(source, file),
             ApiStyle::AnthropicCompatible => self.compile_to_hir_anthropic_compatible(source, file),

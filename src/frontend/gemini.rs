@@ -10,7 +10,11 @@
 use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
 
-use super::{Effort, Frontend, FrontendError, FrontendOutput, ModelInfo, TokenUsage, SYSTEM_PROMPT};
+use super::{
+    Effort, Frontend, FrontendError, FrontendOutput, ModelInfo, SkeletonOutput, TokenUsage,
+    SYSTEM_PROMPT,
+};
+use crate::hir::ModuleSkeleton;
 
 const DEFAULT_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1beta";
 /// Configurable via `GEMINI_MODEL` -- Gemini's model lineup moves faster
@@ -219,7 +223,22 @@ struct ApiError {
 }
 
 impl Frontend for GeminiFrontend {
-    fn compile_to_hir(&self, source: &str, file: &str) -> Result<FrontendOutput, FrontendError> {
+    /// Placeholder -- real skeleton generation (Pass 1 of the "Agentic
+    /// Frontend" two-stage generation) is Task 53's job.
+    fn compile_to_skeleton(&self, _source: &str, file: &str) -> Result<SkeletonOutput, FrontendError> {
+        Err(FrontendError::Failed(format!(
+            "{file}: error: compile_to_skeleton not yet implemented for this provider"
+        )))
+    }
+
+    /// `other_skeletons` is accepted but not yet threaded into the
+    /// request -- Task 53's job.
+    fn compile_to_hir(
+        &self,
+        source: &str,
+        file: &str,
+        _other_skeletons: &[ModuleSkeleton],
+    ) -> Result<FrontendOutput, FrontendError> {
         let request = GenerateContentRequest {
             contents: vec![Content { role: "user", parts: vec![Part { text: source }] }],
             system_instruction: SystemInstruction { parts: vec![Part { text: SYSTEM_PROMPT }] },

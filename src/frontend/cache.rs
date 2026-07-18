@@ -18,9 +18,10 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use super::{Frontend, FrontendError, FrontendOutput, SYSTEM_PROMPT};
+use super::{Frontend, FrontendError, FrontendOutput, SkeletonOutput, SYSTEM_PROMPT};
 use crate::diag::Diagnostic;
 use crate::hir;
+use crate::hir::ModuleSkeleton;
 
 /// Bumped whenever the on-disk entry format changes -- folded into the
 /// cache key so a format change invalidates every existing entry instead of
@@ -95,7 +96,21 @@ impl<F: Frontend> CachingFrontend<F> {
 }
 
 impl<F: Frontend> Frontend for CachingFrontend<F> {
-    fn compile_to_hir(&self, source: &str, file: &str) -> Result<FrontendOutput, FrontendError> {
+    /// No caching yet -- straight pass-through to `self.inner`. A second
+    /// cache-key dimension covering both this method and `compile_to_hir`'s
+    /// new `other_skeletons` parameter is Task 54's job (SPEC.md's
+    /// "Agentic Frontend" section); this method exists here only to keep
+    /// `CachingFrontend` compiling against the widened trait.
+    fn compile_to_skeleton(&self, source: &str, file: &str) -> Result<SkeletonOutput, FrontendError> {
+        self.inner.compile_to_skeleton(source, file)
+    }
+
+    fn compile_to_hir(
+        &self,
+        source: &str,
+        file: &str,
+        other_skeletons: &[ModuleSkeleton],
+    ) -> Result<FrontendOutput, FrontendError> {
         let path = self.entry_path(source, self.prompt);
 
         let cached = std::fs::read_to_string(&path)
@@ -109,7 +124,7 @@ impl<F: Frontend> Frontend for CachingFrontend<F> {
         // this exactly like a miss rather than surfacing an error.
 
         self.record(file, CacheOutcome::Miss);
-        let output = self.inner.compile_to_hir(source, file)?;
+        let output = self.inner.compile_to_hir(source, file, other_skeletons)?;
         // Staged, not written -- see `commit`. A later `compile_to_hir` for
         // the same file (a frontend retry) simply overwrites this entry;
         // only the eventually-successful attempt's output should ever be
@@ -325,10 +340,26 @@ mod tests {
     }
 
     impl Frontend for CountingFrontend {
+        fn compile_to_skeleton(
+            &self,
+            _source: &str,
+            file: &str,
+        ) -> Result<SkeletonOutput, FrontendError> {
+            match &self.hir {
+                Some(hir) => Ok(SkeletonOutput {
+                    skeleton: hir.to_skeleton(),
+                    diagnostics: self.diagnostics.clone(),
+                    usage: self.usage,
+                }),
+                None => Err(FrontendError::Failed(format!("{file}: always fails"))),
+            }
+        }
+
         fn compile_to_hir(
             &self,
             _source: &str,
             file: &str,
+            _other_skeletons: &[ModuleSkeleton],
         ) -> Result<FrontendOutput, FrontendError> {
             self.calls.set(self.calls.get() + 1);
             match &self.hir {
@@ -373,13 +404,13 @@ mod tests {
         );
 
         cached
-            .compile_to_hir("some source", "main.txt")
+            .compile_to_hir("some source", "main.txt", &[])
             .expect("first call should succeed");
         assert_eq!(cached.outcome_for("main.txt"), Some(CacheOutcome::Miss));
         cached.commit("main.txt");
 
         cached
-            .compile_to_hir("some source", "main.txt")
+            .compile_to_hir("some source", "main.txt", &[])
             .expect("second call should succeed");
         assert_eq!(cached.outcome_for("main.txt"), Some(CacheOutcome::Hit));
 
@@ -405,7 +436,7 @@ mod tests {
         );
 
         cached
-            .compile_to_hir("some source", "main.txt")
+            .compile_to_hir("some source", "main.txt", &[])
             .expect("first call should succeed");
         assert_eq!(cached.outcome_for("main.txt"), Some(CacheOutcome::Miss));
         // No `commit` call -- the pipeline never reached one, as if
@@ -418,7 +449,7 @@ mod tests {
         );
 
         cached
-            .compile_to_hir("some source", "main.txt")
+            .compile_to_hir("some source", "main.txt", &[])
             .expect("second call should succeed");
         assert_eq!(
             cached.outcome_for("main.txt"),
@@ -442,13 +473,13 @@ mod tests {
         let as_dyn: &dyn Frontend = &cached;
 
         as_dyn
-            .compile_to_hir("some source", "main.txt")
+            .compile_to_hir("some source", "main.txt", &[])
             .expect("first call should succeed");
         assert_eq!(as_dyn.cache_outcome("main.txt"), Some(CacheOutcome::Miss));
         as_dyn.commit("main.txt");
 
         as_dyn
-            .compile_to_hir("some source", "main.txt")
+            .compile_to_hir("some source", "main.txt", &[])
             .expect("second call should succeed");
         assert_eq!(as_dyn.cache_outcome("main.txt"), Some(CacheOutcome::Hit));
     }
@@ -465,7 +496,7 @@ mod tests {
             false,
         );
         cached_v1
-            .compile_to_hir("some source", "main.txt")
+            .compile_to_hir("some source", "main.txt", &[])
             .expect("first call should succeed");
         assert_eq!(calls.get(), 1);
 
@@ -476,7 +507,7 @@ mod tests {
             false,
         );
         cached_v2
-            .compile_to_hir("some source", "main.txt")
+            .compile_to_hir("some source", "main.txt", &[])
             .expect("second call should succeed");
 
         assert_eq!(
@@ -498,7 +529,7 @@ mod tests {
             false,
         );
         frontend_a
-            .compile_to_hir("some source", "main.txt")
+            .compile_to_hir("some source", "main.txt", &[])
             .expect("first provider should succeed");
         frontend_a.commit("main.txt");
 
@@ -508,7 +539,7 @@ mod tests {
             false,
         );
         frontend_b
-            .compile_to_hir("some source", "main.txt")
+            .compile_to_hir("some source", "main.txt", &[])
             .expect("second provider should succeed");
 
         assert_eq!(calls_a.get(), 1);
@@ -533,7 +564,7 @@ mod tests {
         std::fs::create_dir_all(&dir.0).expect("scratch dir should be creatable");
         std::fs::write(&path, b"not valid json at all").expect("should write the corrupt entry");
 
-        let result = cached.compile_to_hir("some source", "main.txt");
+        let result = cached.compile_to_hir("some source", "main.txt", &[]);
         assert!(
             result.is_ok(),
             "a corrupt entry should fall back to the inner frontend, not error: {result:?}"
@@ -556,7 +587,7 @@ mod tests {
             false,
         );
 
-        let result = cached.compile_to_hir("some source", "main.txt");
+        let result = cached.compile_to_hir("some source", "main.txt", &[]);
         assert!(result.is_err());
 
         let path = cached.entry_path("some source", SYSTEM_PROMPT);
@@ -578,11 +609,11 @@ mod tests {
         let cached = CachingFrontend::new(inner, &dir.0, false);
 
         cached
-            .compile_to_hir("some source", "main.txt")
+            .compile_to_hir("some source", "main.txt", &[])
             .expect("an error diagnostic doesn't fail the call itself");
         cached.commit("main.txt");
         cached
-            .compile_to_hir("some source", "main.txt")
+            .compile_to_hir("some source", "main.txt", &[])
             .expect("second call should hit the cache");
 
         assert_eq!(
@@ -604,11 +635,11 @@ mod tests {
         let cached = CachingFrontend::new(inner, &dir.0, false);
 
         cached
-            .compile_to_hir("some source", "main.txt")
+            .compile_to_hir("some source", "main.txt", &[])
             .expect("first call should succeed");
         cached.commit("main.txt");
         let second = cached
-            .compile_to_hir("some source", "main.txt")
+            .compile_to_hir("some source", "main.txt", &[])
             .expect("second call should hit the cache");
 
         assert_eq!(second.diagnostics.len(), 1);
@@ -636,11 +667,11 @@ mod tests {
         let cached = CachingFrontend::new(inner, &dir.0, false);
 
         cached
-            .compile_to_hir("some source", "main.txt")
+            .compile_to_hir("some source", "main.txt", &[])
             .expect("first call should succeed");
         cached.commit("main.txt");
         let second = cached
-            .compile_to_hir("some source", "main.txt")
+            .compile_to_hir("some source", "main.txt", &[])
             .expect("second call should hit the cache");
 
         assert_eq!(second.diagnostics[0].line, Some(5));
@@ -669,7 +700,7 @@ mod tests {
             .expect("should write the old-shape entry");
 
         let output = cached
-            .compile_to_hir("some source", "main.txt")
+            .compile_to_hir("some source", "main.txt", &[])
             .expect("an old-shape entry (no line field) should still parse as a hit");
         assert_eq!(cached.outcome_for("main.txt"), Some(CacheOutcome::Hit));
         assert_eq!(
@@ -695,7 +726,7 @@ mod tests {
         let cached = CachingFrontend::new(inner, &dir.0, false);
 
         let first = cached
-            .compile_to_hir("some source", "main.txt")
+            .compile_to_hir("some source", "main.txt", &[])
             .expect("first call should succeed");
         assert_eq!(
             first.usage,
@@ -707,7 +738,7 @@ mod tests {
         cached.commit("main.txt");
 
         let second = cached
-            .compile_to_hir("some source", "main.txt")
+            .compile_to_hir("some source", "main.txt", &[])
             .expect("second call should hit the cache");
         assert_eq!(
             second.usage, None,

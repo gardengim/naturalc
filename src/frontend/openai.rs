@@ -8,7 +8,8 @@
 //! lives there, shared with any other `ApiStyle::OpenAiCompatible` provider.
 
 use super::generic::{ApiStyle, EffortWireShape, GenericFrontend, ProviderSpec};
-use super::{Effort, Frontend, FrontendError, FrontendOutput, ModelInfo};
+use super::{Effort, Frontend, FrontendError, FrontendOutput, ModelInfo, SkeletonOutput};
+use crate::hir::ModuleSkeleton;
 
 const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
 /// Configurable via `OPENAI_MODEL` -- OpenAI's model lineup moves faster
@@ -75,8 +76,17 @@ impl OpenAIFrontend {
 }
 
 impl Frontend for OpenAIFrontend {
-    fn compile_to_hir(&self, source: &str, file: &str) -> Result<FrontendOutput, FrontendError> {
-        self.0.compile_to_hir(source, file)
+    fn compile_to_skeleton(&self, source: &str, file: &str) -> Result<SkeletonOutput, FrontendError> {
+        self.0.compile_to_skeleton(source, file)
+    }
+
+    fn compile_to_hir(
+        &self,
+        source: &str,
+        file: &str,
+        other_skeletons: &[ModuleSkeleton],
+    ) -> Result<FrontendOutput, FrontendError> {
+        self.0.compile_to_hir(source, file, other_skeletons)
     }
 }
 

@@ -235,7 +235,7 @@ wire-format open question resolved first — see SPEC Open Question 4).
 ### Phase 17: Agentic Frontend -- skeleton-then-body two-stage generation (post-MVP; SPEC "Agentic Frontend", confirmed 2026-07-18)
 
 - [x] Task 50: `ModuleSkeleton` + `validate_skeleton_linkage`
-- [ ] Task 51: `Frontend` trait -- `compile_to_skeleton` + widened `compile_to_hir`
+- [x] Task 51: `Frontend` trait -- `compile_to_skeleton` + widened `compile_to_hir`
 - [ ] Task 52: `pipeline.rs` two-pass restructuring
 - [ ] Task 53: Real per-provider `compile_to_skeleton`
 - [ ] Task 54: `CachingFrontend` two-dimensional cache key
@@ -2661,18 +2661,30 @@ per-provider skeleton requests (Task 53's job):
   the already-parsed `Module` (strip bodies) since this path never calls
   a live LLM.
 
+Implementation note: added `Module::to_skeleton(&self) -> ModuleSkeleton`
+(`src/hir.rs`) as one shared place that knows how to strip a full
+`Module` down to its skeleton -- used by both `MockFrontend`'s default
+skeleton response and the CLI's JSON dev-path frontend
+(`HirJsonFrontend`), rather than duplicating the stripping logic in two
+places (not in the original plan text, but a natural consequence of both
+needing the identical conversion).
+
 **Acceptance criteria:**
-- [ ] `cargo build`/`cargo test` compile clean against the new trait
+- [x] `cargo build`/`cargo test` compile clean against the new trait
       shape across every implementor
-- [ ] `MockFrontend` supports a configurable skeleton response
-- [ ] Every existing `cache.rs`/`pipeline.rs` test using the old 2-arg
+- [x] `MockFrontend` supports a configurable skeleton response (via
+      `Module::to_skeleton`, derived from `success_hir`; an always-failing
+      mock fails Pass 1 too, rather than panicking)
+- [x] Every existing `cache.rs`/`pipeline.rs` test using the old 2-arg
       `compile_to_hir(source, file)` is updated to the new 3-arg shape
-- [ ] `cargo test` offline-green; clippy clean
+- [x] `cargo test` offline-green (179 lib + 2 + 7 + 41 + 80); clippy clean
 
 **Dependencies:** Task 50.
 **Files likely touched:** `src/frontend/mod.rs`, `src/frontend/cache.rs`,
 `src/frontend/claude.rs`, `src/frontend/openai.rs`,
-`src/frontend/generic.rs`, `src/frontend/gemini.rs`, `src/main.rs`
+`src/frontend/generic.rs`, `src/frontend/gemini.rs`, `src/main.rs`,
+`src/hir.rs` (`Module::to_skeleton`), `src/pipeline.rs` (mechanical
+signature update only -- Task 52 does the real restructuring)
 **Estimated scope:** L (mechanical but touches every frontend file)
 
 ---

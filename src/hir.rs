@@ -350,6 +350,33 @@ pub struct Module {
     pub functions: Vec<Function>,
 }
 
+impl Module {
+    /// Strips this module down to a [`ModuleSkeleton`] -- every function's
+    /// signature, no bodies. Used by the CLI's JSON dev-path frontend
+    /// (which never calls an LLM, so Pass 1 of the "Agentic Frontend"
+    /// two-stage generation has nothing to actually generate) and by
+    /// [`crate::frontend::MockFrontend`]'s default skeleton response, so
+    /// both share one place that knows how a `Module` maps onto its own
+    /// skeleton shape.
+    pub fn to_skeleton(&self) -> ModuleSkeleton {
+        ModuleSkeleton {
+            name: self.name.clone(),
+            exports: self.exports.clone(),
+            imports: self.imports.clone(),
+            adts: self.adts.clone(),
+            functions: self
+                .functions
+                .iter()
+                .map(|f| FunctionSignature {
+                    name: f.name.clone(),
+                    params: f.params.clone(),
+                    ret_ty: f.ret_ty.clone(),
+                })
+                .collect(),
+        }
+    }
+}
+
 /// A function's signature only -- name, params, return type -- with no
 /// `body` field anywhere on this type. Used by [`ModuleSkeleton`] (see
 /// SPEC.md's "Agentic Frontend" section): a signature-only response the

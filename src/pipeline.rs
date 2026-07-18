@@ -114,7 +114,9 @@ pub fn compile_modules_to_hir<F: Frontend + ?Sized>(
 
         let mut retry_delay = INITIAL_RETRY_DELAY;
         for attempt in 0..=MAX_FRONTEND_RETRIES {
-            match frontend.compile_to_hir(source, file) {
+            // TODO(Task 52): thread real other-module skeletons here once
+            // pipeline.rs gains its Pass-1/Pass-2 restructuring.
+            match frontend.compile_to_hir(source, file, &[]) {
                 Ok(out) => {
                     frontend_output = Some(out);
                     break;
@@ -238,10 +240,24 @@ mod tests {
     }
 
     impl Frontend for TwoModuleFrontend {
+        fn compile_to_skeleton(
+            &self,
+            _source: &str,
+            file: &str,
+        ) -> Result<crate::frontend::SkeletonOutput, FrontendError> {
+            let hir = if file.contains("helper") { self.helper.clone() } else { self.app.clone() };
+            Ok(crate::frontend::SkeletonOutput {
+                skeleton: hir.to_skeleton(),
+                diagnostics: Vec::new(),
+                usage: None,
+            })
+        }
+
         fn compile_to_hir(
             &self,
             _source: &str,
             file: &str,
+            _other_skeletons: &[crate::hir::ModuleSkeleton],
         ) -> Result<crate::frontend::FrontendOutput, FrontendError> {
             let hir = if file.contains("helper") { self.helper.clone() } else { self.app.clone() };
             Ok(crate::frontend::FrontendOutput { hir, diagnostics: Vec::new(), usage: None })
