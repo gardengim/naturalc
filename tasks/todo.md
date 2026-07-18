@@ -160,9 +160,9 @@ and verification per task: `tasks/plan.md`.
       `SYSTEM_PROMPT`
 - [x] Task 42: `SYSTEM_PROMPT` update for the generalized statement rule
       (S) -- depends on Task 41
-- [~] **Checkpoint S:** all offline SPEC.md "Void Function Calls as
+- [x] **Checkpoint S:** all offline SPEC.md "Void Function Calls as
       Statements" acceptance criteria met; `cargo test` offline-green (173
-      lib + 2 + 7 + 30 + 65); clippy clean -- done. Live check (user-run)
-      that plain-English input describing a void helper produces a
-      statement-position call to it, not a validation error, still
-      pending, same protocol as every prior checkpoint
+      lib + 2 + 7 + 30 + 65); clippy clean -- done. Live check (user-run,
+      `examples/void_call.md` via `gemini-2.5-flash`) confirmed: model
+      produced a bare-statement call to the void `log_greeting` helper,
+      execution continued past it, output was `Hello, world!\n42`

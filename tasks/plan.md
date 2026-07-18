@@ -214,7 +214,7 @@ wire-format open question resolved first — see SPEC Open Question 4).
 - [x] Task 41: Generalize `Stmt::Expr` validation + lowering for any `unit`-returning call
 - [x] Checkpoint R: backend complete
 - [ ] Task 42: `SYSTEM_PROMPT` update for the generalized statement rule
-- [ ] Checkpoint S: feature complete
+- [x] Checkpoint S: feature complete
 
 ## Task Details
 
@@ -2157,10 +2157,11 @@ an imported void helper called as a statement.
 - [x] All offline acceptance criteria in SPEC.md's "Void Function Calls as
       Statements" section checked off
 - [x] `cargo test` offline-green; clippy clean
-- [ ] Live check (user-run, same protocol as every prior checkpoint): a
-      plain-English input describing a void helper (e.g. "log a message,
-      then compute and print the result") produces a statement-position
-      call to it, not a validation error
+- [x] Live check (user-run): `examples/void_call.md` compiled via
+      `--provider gemini --model gemini-2.5-flash` -- the model produced a
+      bare-statement call to the void `log_greeting` helper (not a
+      validation error), and the binary ran correctly, printing
+      `Hello, world!` then `42`
 
 ---
 
