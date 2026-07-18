@@ -229,8 +229,8 @@ wire-format open question resolved first — see SPEC Open Question 4).
 ### Phase 16: LLM Evaluation Harness (post-MVP; SPEC "LLM Evaluation Harness", confirmed 2026-07-17)
 
 - [x] Task 48: `scripts/harness.sh` driver + expectation schema + representative cases
-- [ ] Task 49: Backfill cases + Task 33 regression case + README docs
-- [ ] Checkpoint V: harness usable
+- [x] Task 49: Backfill cases + Task 33 regression case + README docs
+- [~] Checkpoint V: harness usable (offline criteria met; live pass pending)
 
 ## Task Details
 
@@ -2520,10 +2520,34 @@ routing table, `expect_error_diagnostic: true`) as a permanent regression
 test. `readme.md`: document how to run the harness and which API keys it
 needs.
 
+Implementation note (scope narrowed during implementation, not in the
+original plan): `cli_args.md` and `calculator.md` are deliberately left
+without a case -- both require `main` to read CLI arguments, and the
+expectation schema (fixed in `SPEC.md`) has no field for passing runtime
+args to the compiled binary. Documented as a known gap in `readme.md`
+rather than silently skipped or worked around with an out-of-scope schema
+addition.
+
+The Task 33 regression case (`contradictory_routing.expect.json`) reuses
+`SYSTEM_PROMPT`'s own worked example verbatim ("If the operation is 'add',
+call add. If the operation is 'sub', call subtract. If the operation is
+'sub', call multiply.") rather than inventing a new one -- the model has
+already been shown this exact input should produce an `error` diagnostic,
+so this is the strongest-grounded regression check available.
+
+Float-formatting predictions (`shapes.expect.json`, `temperature.expect.json`,
+etc.) were cross-checked against the existing `adt_shapes.json` fixture's
+already-asserted e2e output (`"12.566360\n20.000000\n"`, `%f`'s 6-decimal
+default) rather than guessed, since a live LLM call wasn't available to
+verify them directly.
+
 **Acceptance criteria:**
-- [ ] Every example under `examples/` has at least one case
-- [ ] A case reproduces the Task 33 finding's shape
-- [ ] `readme.md` documents how to run the harness and required API keys
+- [x] Every example under `examples/` has at least one case, except
+      `cli_args.md`/`calculator.md` (documented gap, see note above)
+- [x] A case (`contradictory_routing.expect.json`) reproduces the Task 33
+      finding's shape
+- [x] `readme.md` documents how to run the harness, required API keys,
+      how to add a case, and the CLI-args gap
 
 **Dependencies:** Task 48.
 **Files likely touched:** `examples/*.expect.json`/`examples/multi/*/
@@ -2534,9 +2558,11 @@ expect.json` (new), `readme.md`
 
 ## Checkpoint V: LLM Evaluation Harness usable
 
-- [ ] `scripts/harness.sh` exists, self-tests pass (Task 48's stub-based
-      verification), every example has a case
-- [ ] Fulfills Task 12's `scripts/smoke.sh` acceptance criterion
+- [x] `scripts/harness.sh` exists, self-tests pass (Task 48's stub-based
+      verification), every example (bar the documented CLI-args gap) has
+      a case -- 18 cases total, discovery verified against the real
+      `examples/` tree
+- [x] Fulfills Task 12's `scripts/smoke.sh` acceptance criterion
 - [ ] Still needs a user-run live pass (the harness's actual purpose) to
       be meaningfully "proven" against real providers -- same live-check
       boundary as everything else

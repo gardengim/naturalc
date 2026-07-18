@@ -1,0 +1,5 @@
+{
+  "compiles": true,
+  "exit_code": 0,
+  "stdout_contains": ["1\n2\n3\n4\n5\n15"]
+}

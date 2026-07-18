@@ -215,10 +215,13 @@ requirement. Details, acceptance criteria, and verification per task:
 
 - [x] Task 48: `scripts/harness.sh` driver + expectation schema +
       representative cases (M)
-- [ ] Task 49: Backfill cases + Task 33 regression case + README docs (S)
+- [x] Task 49: Backfill cases + Task 33 regression case + README docs (S)
       -- depends on Task 48
-- [ ] **Checkpoint V:** `scripts/harness.sh` exists, self-tests pass
+- [~] **Checkpoint V:** `scripts/harness.sh` exists, self-tests pass
       (hermetic, stub-based -- no live call needed to verify the script's
-      own logic), every example has a case; fulfills Task 12's
-      `scripts/smoke.sh` acceptance criterion; a live pass against real
-      providers is the harness's actual purpose and remains user-run
+      own logic), every example (bar `cli_args.md`/`calculator.md`,
+      documented gap -- schema has no field for CLI args to the compiled
+      binary) has a case, 18 total; fulfills Task 12's
+      `scripts/smoke.sh` acceptance criterion -- done. A live pass against
+      real providers is the harness's actual purpose and remains user-run,
+      same protocol as every prior checkpoint

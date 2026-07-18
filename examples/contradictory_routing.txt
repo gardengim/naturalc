@@ -1,0 +1,1 @@
+If the operation is 'add', call add. If the operation is 'sub', call subtract. If the operation is 'sub', call multiply.

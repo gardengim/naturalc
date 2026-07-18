@@ -1721,25 +1721,29 @@ one narrow MVP gate to a repeatable harness over every example.
   itself is proven useful, not built speculatively now.
 
 **Acceptance criteria:**
-- [ ] `scripts/harness.sh` discovers every case under `examples/`
+- [x] `scripts/harness.sh` discovers every case under `examples/`
       (single-module and multi-module) with no case list hardcoded into
       the script itself -- adding a new `*.expect.json` file is sufficient
       to add a case
-- [ ] A `compiles: true` case correctly PASSes when the binary's exit code
+- [x] A `compiles: true` case correctly PASSes when the binary's exit code
       and captured stdout match, and FAILs (naming the mismatch) when
       either doesn't
-- [ ] A `compiles: false` case correctly PASSes when the CLI invocation
+- [x] A `compiles: false` case correctly PASSes when the CLI invocation
       exits non-zero, and additionally checks for `": error: "` in stderr
       when `expect_error_diagnostic` is set
-- [ ] A provider with no API key set in the environment is SKIPped, not
+- [x] A provider with no API key set in the environment is SKIPped, not
       FAILed, and does not affect the overall exit code
-- [ ] Every existing `examples/*` input (including the multi-module
-      directories) has at least one case authored against it
-- [ ] A regression case exists reproducing the Task 33 finding's shape (a
-      self-contradictory routing table, `expect_error_diagnostic: true`)
-- [ ] `scripts/harness.sh` exits non-zero if any case `FAIL`ed, zero
+- [x] Every existing `examples/*` input (including the multi-module
+      directories) has at least one case authored against it, except
+      `cli_args.md`/`calculator.md` -- both require `main` to read CLI
+      arguments, which this schema deliberately has no field for (documented
+      gap in `readme.md`, not a silent omission)
+- [x] A regression case exists reproducing the Task 33 finding's shape (a
+      self-contradictory routing table, `expect_error_diagnostic: true`) --
+      reuses `SYSTEM_PROMPT`'s own worked example verbatim
+- [x] `scripts/harness.sh` exits non-zero if any case `FAIL`ed, zero
       otherwise -- suitable as Task 12's `scripts/smoke.sh` gate
-- [ ] `readme.md` documents how to run the harness and what API keys it
+- [x] `readme.md` documents how to run the harness and what API keys it
       needs
 
 **Boundaries specific to this feature:**

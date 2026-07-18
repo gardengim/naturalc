@@ -1,0 +1,5 @@
+{
+  "compiles": true,
+  "exit_code": 1,
+  "stdout_contains": ["5", "after", "n must not be negative"]
+}

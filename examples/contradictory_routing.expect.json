@@ -1,0 +1,4 @@
+{
+  "compiles": false,
+  "expect_error_diagnostic": true
+}
