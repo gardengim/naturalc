@@ -213,7 +213,7 @@ changes. Supersedes Task 12's long-pending `scripts/smoke.sh`
 requirement. Details, acceptance criteria, and verification per task:
 `tasks/plan.md`.
 
-- [ ] Task 48: `scripts/harness.sh` driver + expectation schema +
+- [x] Task 48: `scripts/harness.sh` driver + expectation schema +
       representative cases (M)
 - [ ] Task 49: Backfill cases + Task 33 regression case + README docs (S)
       -- depends on Task 48

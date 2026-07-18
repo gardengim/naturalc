@@ -228,7 +228,7 @@ wire-format open question resolved first — see SPEC Open Question 4).
 
 ### Phase 16: LLM Evaluation Harness (post-MVP; SPEC "LLM Evaluation Harness", confirmed 2026-07-17)
 
-- [ ] Task 48: `scripts/harness.sh` driver + expectation schema + representative cases
+- [x] Task 48: `scripts/harness.sh` driver + expectation schema + representative cases
 - [ ] Task 49: Backfill cases + Task 33 regression case + README docs
 - [ ] Checkpoint V: harness usable
 
@@ -2487,23 +2487,26 @@ Write expectation files for 2-3 representative existing examples first
 backfilling everything in Task 49.
 
 **Acceptance criteria:**
-- [ ] `scripts/harness.sh` discovers cases with no case list hardcoded
+- [x] `scripts/harness.sh` discovers cases with no case list hardcoded
       into the script -- adding a new `*.expect.json` is sufficient
-- [ ] A `compiles: true` case PASSes/FAILs correctly based on exit
+- [x] A `compiles: true` case PASSes/FAILs correctly based on exit
       code/stdout match
-- [ ] A `compiles: false` case PASSes/FAILs correctly, including the
+- [x] A `compiles: false` case PASSes/FAILs correctly, including the
       `expect_error_diagnostic` stderr check
-- [ ] A provider with no API key set is SKIPped, not FAILed, and doesn't
+- [x] A provider with no API key set is SKIPped, not FAILed, and doesn't
       affect the overall exit code
-- [ ] A hermetic self-test of the script's own logic (PASS/FAIL/SKIP
-      computation, overall exit code) using a fake `naturalc`-shaped stub
-      executable in place of the real binary -- verifies script
-      correctness without a live API key or an agent tool call touching a
-      real provider (the harness-equivalent of `MockFrontend`)
+- [x] A hermetic self-test (`scripts/harness_selftest.sh`) of the script's
+      own logic (PASS/FAIL/SKIP computation, overall exit code) using a
+      fake `naturalc`-shaped stub executable in place of the real binary
+      -- verifies script correctness without a live API key or an agent
+      tool call touching a real provider (the harness-equivalent of
+      `MockFrontend`); 9 checks, all passing
 
 **Dependencies:** none.
-**Files likely touched:** `scripts/harness.sh` (new), 2-3
-`examples/*.expect.json` (new)
+**Files likely touched:** `scripts/harness.sh` (new),
+`scripts/harness_selftest.sh` (new), `examples/void_call.expect.json`,
+`examples/multi/add_one/expect.json`, `examples/gibberish.txt` +
+`.expect.json` (new -- no prior example demonstrated a compile failure)
 **Estimated scope:** M
 
 ---
