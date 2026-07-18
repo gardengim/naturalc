@@ -301,6 +301,52 @@ fn a_runtime_adt_field_variant_mismatch_traps_before_reading_the_payload() {
 }
 
 #[test]
+fn unboxing_a_freed_box_traps_instead_of_reading_freed_memory() {
+    let Some(output_path) = compile_fixture("box_free_then_unbox_traps.json") else {
+        return;
+    };
+    let run = Command::new(&output_path)
+        .output()
+        .expect("compiled binary should run");
+    let _ = std::fs::remove_file(&output_path);
+
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        "",
+        "nothing should print after unboxing a freed pointer"
+    );
+    assert!(
+        !run.status.success(),
+        "unboxing a freed pointer should abort, not exit 0"
+    );
+}
+
+#[test]
+fn freeing_a_box_twice_traps_instead_of_corrupting_memory() {
+    let Some(output_path) = compile_fixture("box_double_free_traps.json") else {
+        return;
+    };
+    let run = Command::new(&output_path)
+        .output()
+        .expect("compiled binary should run");
+    let _ = std::fs::remove_file(&output_path);
+
+    assert!(
+        !run.status.success(),
+        "freeing the same pointer twice should abort, not exit 0"
+    );
+}
+
+#[test]
+fn freeing_a_box_then_allocating_again_succeeds_cleanly() {
+    let Some((stdout, code)) = compile_and_run("box_free_then_realloc_succeeds.json") else {
+        return;
+    };
+    assert_eq!(stdout, "99");
+    assert_eq!(code, 0);
+}
+
+#[test]
 fn linked_list_fixture_builds_walks_and_sums_a_recursive_adt() {
     // The concrete Turing-completeness proof: `List = Nil | Cons { head:
     // i64, tail: Box<List> }` builds a 3-element list via nested

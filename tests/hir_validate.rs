@@ -46,6 +46,24 @@ fn bad_arity_is_rejected_with_a_semantic_error() {
 }
 
 #[test]
+fn freeing_a_non_box_argument_is_a_semantic_error() {
+    let json = fixture("malformed_free_non_box.json");
+    let err = hir::parse_module(&json).expect_err("freeing an i64 should fail validation");
+
+    assert!(matches!(err, HirError::Semantic(_)));
+    assert!(err.to_string().contains("does not support arguments of type"));
+}
+
+#[test]
+fn free_with_wrong_arity_is_a_semantic_error() {
+    let json = fixture("malformed_free_wrong_arity.json");
+    let err = hir::parse_module(&json).expect_err("free() with no arguments should fail validation");
+
+    assert!(matches!(err, HirError::Semantic(_)));
+    assert!(err.to_string().contains("expects 1 argument"));
+}
+
+#[test]
 fn a_non_call_expression_statement_is_a_semantic_error() {
     let json = fixture("malformed_void_call_non_call_statement.json");
     let err = hir::parse_module(&json).expect_err("bare non-call statement should fail validation");

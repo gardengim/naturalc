@@ -218,7 +218,7 @@ wire-format open question resolved first — see SPEC Open Question 4).
 
 ### Phase 15: Memory Control -- explicit `free`, ownership tracking, and RAII-style cleanup via `defer` (post-MVP; SPEC "Memory Control", confirmed 2026-07-17)
 
-- [ ] Task 43: Runtime safety net (header word) + `free` intrinsic (raw `Box` only)
+- [x] Task 43: Runtime safety net (header word) + `free` intrinsic (raw `Box` only)
 - [ ] Task 44: `Ty::Owned(Box<Ty>)` + move-check
 - [ ] Task 45: `Stmt::Defer`
 - [ ] Task 46: Growable-buffer composability proof
@@ -2209,20 +2209,20 @@ add a parallel `module_uses_free` walk) -- several existing tests assert
 heap-allocates, so this must stay conditional, not unconditional.
 
 **Acceptance criteria:**
-- [ ] `free` recognized as a built-in intrinsic, no `imports` entry
+- [x] `free` recognized as a built-in intrinsic, no `imports` entry
       needed, legal as a bare statement with zero new statement-legality
       code
-- [ ] Freeing a non-`Box` argument, or wrong arity, is a semantic error
-- [ ] Allocate+free+unbox-after-free traps via `abort()` (nonzero exit)
-- [ ] Free-twice traps via `abort()`
-- [ ] Allocate+free+allocate-again succeeds cleanly with no trap (proves
+- [x] Freeing a non-`Box` argument, or wrong arity, is a semantic error
+- [x] Allocate+free+unbox-after-free traps via `abort()` (nonzero exit)
+- [x] Free-twice traps via `abort()`
+- [x] Allocate+free+allocate-again succeeds cleanly with no trap (proves
       the header scheme doesn't leak/corrupt across reuse)
-- [ ] `declare void @free(ptr)` only appears in emitted `.ll` when the
+- [x] `declare void @free(ptr)` only appears in emitted `.ll` when the
       module actually calls `free` (mirrors the existing `malloc`
       gating); existing "no malloc anywhere" tests keep passing unmodified
-- [ ] New lowering unit test(s) for the header-check codegen (Checkpoint
+- [x] New lowering unit test(s) for the header-check codegen (Checkpoint
       B's invariant)
-- [ ] `cargo test` offline-green; clippy clean
+- [x] `cargo test` offline-green (175 lib + 2 + 7 + 33 + 67); clippy clean
 
 **Dependencies:** none (builds on existing `Ty::Box`/`Expr::Box`/
 `Expr::Unbox`).

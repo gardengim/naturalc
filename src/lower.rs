@@ -19,8 +19,8 @@ use std::collections::HashMap;
 use thiserror::Error;
 
 use crate::hir::{
-    AdtDef, BinOp, EXIT_INTRINSIC, Expr, Function, Module, PRINT_INTRINSIC, Stmt, TO_STR_INTRINSIC,
-    Ty, UnaryOp,
+    AdtDef, BinOp, EXIT_INTRINSIC, Expr, FREE_INTRINSIC, Function, Module, PRINT_INTRINSIC, Stmt,
+    TO_STR_INTRINSIC, Ty, UnaryOp,
 };
 
 /// Errors produced while lowering HIR to LLVM IR text.
@@ -133,17 +133,19 @@ pub fn lower_module(module: &Module) -> Result<String, LowerError> {
     // of the two null-terminated buffers, the same semantics as Rust's
     // `str` `PartialEq`/`PartialOrd`.
     out.push_str("declare i32 @strcmp(ptr, ptr)\n");
-    // Backs `box` -- the only heap allocation in the language. No
-    // `free`/GC in this pass (SPEC.md Open Question 6, deliberately
-    // deferred): the process's heap grows monotonically for its whole
-    // lifetime, same "revisit only if it proves insufficient" stance
-    // already taken on `-O` flags and pass-by-value ADTs. Emitted only
-    // when the module actually uses `box` -- several existing tests
+    // Backs `box` -- the only heap allocation in the language. Emitted
+    // only when the module actually uses `box` -- several existing tests
     // assert "no malloc anywhere in the IR" as their proof that arrays/
     // structs/ADTs-without-`box` never heap-allocate, so an unconditional
     // declaration would make that assertion meaningless.
     if module_uses_box(module) {
         out.push_str("declare ptr @malloc(i64)\n");
+    }
+    // Backs the `free` intrinsic (SPEC.md "Memory Control", resolving
+    // Open Question 6). Emitted only when the module actually calls
+    // `free`, same rationale as `malloc`'s gating above.
+    if module_uses_free(module) {
+        out.push_str("declare void @free(ptr)\n");
     }
 
     // Other modules' exported functions this module calls -- resolved
@@ -590,6 +592,22 @@ fn lower_stmt_expr(
             instructions.push(format!("  call void @exit(i32 {code})"));
             instructions.push("  unreachable".to_string());
             Ok(true)
+        }
+        Expr::Call { callee, args, .. } if callee == FREE_INTRINSIC => {
+            if args.len() != 1 {
+                return Err(LowerError::Unsupported(format!(
+                    "free called with {} arguments; expected 1",
+                    args.len()
+                )));
+            }
+            let ptr_operand = lower_expr(&args[0], ctx, instructions, reg, locals)?;
+            let header_ptr = emit_liveness_check(&ptr_operand, instructions, reg);
+            // Mark freed before handing the block back to libc's `free` --
+            // a later `Unbox`/`free` on this same pointer must trap, not
+            // silently corrupt memory.
+            instructions.push(format!("  store i64 0, ptr {header_ptr}"));
+            instructions.push(format!("  call void @free(ptr {header_ptr})"));
+            Ok(false)
         }
         Expr::Call { callee, args, .. } => {
             let (param_tys, ret_ty) = ctx.function_sigs.get(callee).cloned().ok_or_else(|| {
@@ -1058,9 +1076,20 @@ fn lower_expr(
             };
             let inner_llvm_ty = map_ty(inner_ty)?;
             let size = ty_byte_size(inner_ty, &ctx.adt_defs)?;
+            // Every `box` allocation carries an 8-byte header (an `i64`
+            // "live"/"freed" sentinel) immediately before the payload --
+            // see `emit_liveness_check`/`free`'s lowering below. The
+            // pointer this expression produces always points *past* the
+            // header, so every other consumer (ADT fields, function
+            // params, arrays of boxes) keeps treating it as an ordinary
+            // opaque `ptr`, exactly as before.
+            let alloc_size = checked_layout_add(size, 8, "sizing a box allocation's header")?;
             let value_operand = lower_expr(value, ctx, instructions, reg, locals)?;
+            let raw = next_reg(reg);
+            instructions.push(format!("  {raw} = call ptr @malloc(i64 {alloc_size})"));
+            instructions.push(format!("  store i64 1, ptr {raw}"));
             let ptr = next_reg(reg);
-            instructions.push(format!("  {ptr} = call ptr @malloc(i64 {size})"));
+            instructions.push(format!("  {ptr} = getelementptr i8, ptr {raw}, i64 8"));
             instructions.push(format!(
                 "  store {inner_llvm_ty} {value_operand}, ptr {ptr}"
             ));
@@ -1068,6 +1097,7 @@ fn lower_expr(
         }
         Expr::Unbox { value, ty } => {
             let ptr_operand = lower_expr(value, ctx, instructions, reg, locals)?;
+            emit_liveness_check(&ptr_operand, instructions, reg);
             let inner_llvm_ty = map_ty(ty)?;
             let dest = next_reg(reg);
             instructions.push(format!(
@@ -1076,6 +1106,34 @@ fn lower_expr(
             Ok(dest)
         }
     }
+}
+
+/// Checks that `ptr_operand` (a `box`-allocated pointer, offset past its
+/// header -- see `Expr::Box`'s lowering above) is still "live". Traps via
+/// `abort()` if it was already freed (or was never a valid allocation),
+/// the same "runtime trap, not undefined behavior" posture as the
+/// ADT-field-mismatch/array-bounds traps elsewhere in this file. Used by
+/// both `Unbox` and `free`'s lowering (`lower_stmt_expr`).
+fn emit_liveness_check(ptr_operand: &str, instructions: &mut Vec<String>, reg: &mut usize) -> String {
+    let header_ptr = next_reg(reg);
+    instructions.push(format!(
+        "  {header_ptr} = getelementptr i8, ptr {ptr_operand}, i64 -8"
+    ));
+    let live = next_reg(reg);
+    instructions.push(format!("  {live} = load i64, ptr {header_ptr}"));
+    let is_live = next_reg(reg);
+    instructions.push(format!("  {is_live} = icmp eq i64 {live}, 1"));
+    let id = next_id(reg);
+    let ok_label = format!("box_live.ok.{id}");
+    let trap_label = format!("box_live.trap.{id}");
+    instructions.push(format!(
+        "  br i1 {is_live}, label %{ok_label}, label %{trap_label}"
+    ));
+    instructions.push(format!("{trap_label}:"));
+    instructions.push("  call void @abort()".to_string());
+    instructions.push("  unreachable".to_string());
+    instructions.push(format!("{ok_label}:"));
+    header_ptr
 }
 
 /// Spills an SSA-valued ADT aggregate (`value_operand`, of LLVM type
@@ -1231,6 +1289,49 @@ fn module_uses_box(module: &Module) -> bool {
         .functions
         .iter()
         .any(|f| f.body.iter().any(stmt_uses_box))
+}
+
+/// Whether any function body in `module` calls the `free` intrinsic --
+/// used to decide whether `free` needs declaring at all (see
+/// `lower_module`), same gating rationale as `module_uses_box`/`malloc`.
+fn module_uses_free(module: &Module) -> bool {
+    module
+        .functions
+        .iter()
+        .any(|f| f.body.iter().any(stmt_uses_free))
+}
+
+fn stmt_uses_free(stmt: &Stmt) -> bool {
+    match stmt {
+        Stmt::Expr { expr } | Stmt::Let { value: expr, .. } | Stmt::Assign { value: expr, .. } => {
+            expr_uses_free(expr)
+        }
+        Stmt::Return { value: Some(expr) } => expr_uses_free(expr),
+        Stmt::Return { value: None } | Stmt::Label { .. } | Stmt::Jump { .. } => false,
+        Stmt::CondJump { cond, .. } => expr_uses_free(cond),
+    }
+}
+
+fn expr_uses_free(expr: &Expr) -> bool {
+    match expr {
+        Expr::Call { callee, args, .. } => {
+            callee == FREE_INTRINSIC || args.iter().any(expr_uses_free)
+        }
+        Expr::IntLit { .. }
+        | Expr::FloatLit { .. }
+        | Expr::BoolLit { .. }
+        | Expr::StrLit { .. }
+        | Expr::Var { .. } => false,
+        Expr::ArrayLit { elements: args, .. } => args.iter().any(expr_uses_free),
+        Expr::Binary { lhs, rhs, .. } => expr_uses_free(lhs) || expr_uses_free(rhs),
+        Expr::Unary { value, .. } => expr_uses_free(value),
+        Expr::Index { array, index, .. } => expr_uses_free(array) || expr_uses_free(index),
+        Expr::AdtLit { fields, .. } => fields.iter().any(|f| expr_uses_free(&f.value)),
+        Expr::AdtTag { value, .. }
+        | Expr::AdtField { value, .. }
+        | Expr::Unbox { value, .. }
+        | Expr::Box { value, .. } => expr_uses_free(value),
+    }
 }
 
 fn stmt_uses_box(stmt: &Stmt) -> bool {
@@ -1450,6 +1551,34 @@ mod tests {
 
         assert!(ir.contains("  call void @log(ptr @.str.0)"));
         assert!(!ir.contains("= call void @log"));
+    }
+
+    #[test]
+    fn lowered_ir_writes_a_live_header_before_a_box_allocation_and_checks_it_before_freeing() {
+        let module = fixture_module("box_free_then_unbox_traps.json");
+        let ir = lower_module(&module).expect("should lower");
+
+        assert!(ir.contains("declare void @free(ptr)"));
+        // Box: malloc(size + header), write the live sentinel, then offset
+        // past it for the returned pointer.
+        assert!(ir.contains("call ptr @malloc(i64 16)"));
+        assert!(ir.contains("store i64 1, ptr"));
+        assert!(ir.contains("getelementptr i8, ptr %t"), "expected an offset-past-header getelementptr");
+        // free: liveness check (getelementptr -8, load, icmp, trap), then
+        // poison the header and call the real libc free.
+        assert!(ir.contains("getelementptr i8, ptr %t") && ir.contains("i64 -8"));
+        assert!(ir.contains("icmp eq i64"));
+        assert!(ir.contains("call void @abort()"));
+        assert!(ir.contains("store i64 0, ptr"));
+        assert!(ir.contains("call void @free(ptr"));
+    }
+
+    #[test]
+    fn no_free_declaration_when_the_module_never_calls_free() {
+        let module = fixture_module("linked_list.json");
+        let ir = lower_module(&module).expect("should lower");
+
+        assert!(!ir.contains("@free"));
     }
 
     #[test]

@@ -181,7 +181,7 @@ analysis" limitation this project has twice already declined to lift).
 Resolves Open Question 6. Details, acceptance criteria, and verification
 per task: `tasks/plan.md`.
 
-- [ ] Task 43: Runtime safety net (header word) + `free` intrinsic (raw
+- [x] Task 43: Runtime safety net (header word) + `free` intrinsic (raw
       `Box` only) (M)
 - [ ] Task 44: `Ty::Owned(Box<Ty>)` + move-check (L) -- depends on Task 43
 - [ ] Task 45: `Stmt::Defer` (M) -- depends on Task 43

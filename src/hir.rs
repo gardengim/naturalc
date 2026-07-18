@@ -48,6 +48,15 @@ pub const TO_STR_INTRINSIC: &str = "to_str";
 /// already is (see `lower.rs`).
 pub const EXIT_INTRINSIC: &str = "exit";
 
+/// Name of the built-in heap-deallocation intrinsic. Like [`PRINT_INTRINSIC`],
+/// it is not declared via `imports`. Takes exactly one argument of type
+/// [`Ty::Box`] and returns [`Ty::Unit`]. Legal as a bare statement via the
+/// same generalized `Stmt::Expr` rule every other `unit`-typed call already
+/// uses -- no separate statement-legality check needed. Freeing an already-
+/// freed pointer, or unboxing one after it's been freed, traps via
+/// `abort()` at runtime (see `lower.rs`) rather than corrupting memory.
+pub const FREE_INTRINSIC: &str = "free";
+
 /// A value type in the HIR. `Array` makes this recursive (via `Box`), so
 /// `Ty` is no longer `Copy` -- every call site that used to rely on an
 /// implicit copy (`*some_ty_ref`) now needs an explicit `.clone()`. Cloning
@@ -430,7 +439,7 @@ fn check_identifier(name: &str, context: &str) -> Result<(), HirError> {
             )));
         }
     }
-    if matches!(name, PRINT_INTRINSIC | TO_STR_INTRINSIC | EXIT_INTRINSIC | "printf" | "abort" | "malloc" | "strtoll" | "strtod" | "dprintf" | "strcmp") {
+    if matches!(name, PRINT_INTRINSIC | TO_STR_INTRINSIC | EXIT_INTRINSIC | FREE_INTRINSIC | "printf" | "abort" | "malloc" | "strtoll" | "strtod" | "dprintf" | "strcmp") {
         return Err(HirError::Semantic(format!("{context} `{name}` conflicts with a built-in intrinsic or runtime symbol")));
     }
     // Reserved label name
@@ -983,6 +992,28 @@ fn validate_expr(
                 if *ty != Ty::Unit {
                     return Err(HirError::Semantic(format!(
                         "in function `{in_function}`: `{EXIT_INTRINSIC}` call declared as returning {ty:?}, expected unit"
+                    )));
+                }
+                return Ok(());
+            }
+
+            if callee == FREE_INTRINSIC {
+                if args.len() != 1 {
+                    return Err(HirError::Semantic(format!(
+                        "in function `{in_function}`: `{FREE_INTRINSIC}` expects 1 argument(s), got {}",
+                        args.len()
+                    )));
+                }
+                validate_expr(&args[0], scope, local_sigs, import_sigs, adt_sigs, in_function, false)?;
+                if !matches!(args[0].ty(), Ty::Box(_)) {
+                    return Err(HirError::Semantic(format!(
+                        "in function `{in_function}`: `{FREE_INTRINSIC}` does not support arguments of type {:?}",
+                        args[0].ty()
+                    )));
+                }
+                if *ty != Ty::Unit {
+                    return Err(HirError::Semantic(format!(
+                        "in function `{in_function}`: `{FREE_INTRINSIC}` call declared as returning {ty:?}, expected unit"
                     )));
                 }
                 return Ok(());
