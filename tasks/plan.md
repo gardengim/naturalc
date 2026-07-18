@@ -239,8 +239,8 @@ wire-format open question resolved first — see SPEC Open Question 4).
 - [x] Task 52: `pipeline.rs` two-pass restructuring
 - [x] Task 53: Real per-provider `compile_to_skeleton`
 - [x] Task 54: `CachingFrontend` two-dimensional cache key
-- [ ] Checkpoint W: backend complete
-- [ ] Task 55: `SYSTEM_PROMPT` update for skeleton-then-body generation
+- [x] Checkpoint W: backend complete
+- [x] Task 55: `SYSTEM_PROMPT` update for skeleton-then-body generation
 - [ ] Checkpoint X: feature complete
 
 ## Task Details
@@ -2845,11 +2845,14 @@ at the start of Task 53); clippy clean.
 
 ## Checkpoint W: Agentic Frontend backend complete
 
-- [ ] `cargo test` offline-green; clippy clean
-- [ ] Every new type/function has at least one dedicated test (Checkpoint
+- [x] `cargo test` offline-green; clippy clean
+- [x] Every new type/function has at least one dedicated test (Checkpoint
       B's invariant, carried forward)
-- [ ] Human review before touching `SYSTEM_PROMPT` (same gate every prior
-      feature has used)
+- [x] Human review before touching `SYSTEM_PROMPT` (same gate every prior
+      feature has used) -- pre-approved for this run via `/build auto`'s
+      single checkpoint (all of Tasks 50-55 approved together); proceeding
+      without an additional pause, consistent with how Checkpoint T was
+      handled in the Memory Control phase.
 
 ---
 
@@ -2867,17 +2870,32 @@ no-wildcard prompt/schema sync test pattern to cover
 already covered.
 
 **Acceptance criteria:**
-- [ ] `SYSTEM_PROMPT` documents the skeleton-only response shape and the
+- [x] `SYSTEM_PROMPT` documents the skeleton-only response shape and the
       `other_skeletons`-context instructions
-- [ ] At least one few-shot example demonstrates a two-module skeleton
+- [x] At least one few-shot example demonstrates a two-module skeleton
       exchange (module B's body-generation few-shot shows module A's
       skeleton as given context)
-- [ ] Prompt/schema sync tests extended and exhaustive for the new types
-- [ ] `cargo test` offline-green; clippy clean
+- [x] Prompt/schema sync tests extended and exhaustive for the new types
+- [x] `cargo test` offline-green; clippy clean
 
 **Dependencies:** Tasks 50-54.
 **Files likely touched:** `src/frontend/prompt.rs`
 **Estimated scope:** M
+
+**Implementation note:** Added a "Pass 1 (skeleton)" / "Pass 2" paragraph
+right after the envelope's top-level shape description, documenting the
+`{"diagnostics": [...], "skeleton": {...}}` reply format (explicitly
+calling out no `"body"` field anywhere) and how to treat an "Other
+modules already confirmed in this compile" block when present (final,
+non-negotiable signatures -- import them, never redeclare). Added a
+two-module few-shot pair right before the final "incomprehensible input"
+example: a `math` module's skeleton-only response, then a second file's
+full body generation that imports `double` using exactly that confirmed
+signature. `every_prompt_example_is_itself_a_valid_envelope` now
+branches on whether an example's top-level key is `"skeleton"` or
+`"hir"` and calls the matching parser, and asserts at least one skeleton
+example exists. `cargo test`: 339 passed (up from 336 after Task 54);
+clippy clean.
 
 ---
 

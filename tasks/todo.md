@@ -253,10 +253,10 @@ bump). Details, acceptance criteria, and verification per task:
       Task 51
 - [x] Task 54: `CachingFrontend` two-dimensional cache key (M) -- depends
       on Task 51
-- [ ] **Checkpoint W:** backend complete; `cargo test` offline-green;
+- [x] **Checkpoint W:** backend complete; `cargo test` offline-green;
       clippy clean; every new type/function has a dedicated test; human
       review before touching `SYSTEM_PROMPT`
-- [ ] Task 55: `SYSTEM_PROMPT` update for skeleton-then-body generation
+- [x] Task 55: `SYSTEM_PROMPT` update for skeleton-then-body generation
       (M) -- depends on Tasks 50-54
 - [ ] **Checkpoint X:** all SPEC.md "Agentic Frontend" acceptance
       criteria met; `cargo test` offline-green; clippy clean; live check

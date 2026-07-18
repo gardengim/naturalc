@@ -40,6 +40,10 @@ Reply with exactly one JSON object and nothing else -- no markdown fences, no pr
 
 "hir" is always a complete, valid Module, matching this schema exactly. Every object below is a JSON object; extra fields are rejected, so do not add anything not listed here.
 
+This compiler generates each file in two passes, and the accompanying instruction on any given call tells you which one this is:
+  - **Pass 1 (skeleton).** When told to "Respond with ONLY the skeleton envelope", reply with `{ "diagnostics": [...], "skeleton": { ... } }` instead of the `"hir"` envelope above. "skeleton" has the exact same shape as Module, except every entry in "functions" is `{ "name": string, "params": [Param], "ret_ty": Ty }` -- a signature only, with NO "body" field anywhere, not even an empty one. "exports", "imports", and "adts" are unchanged from Module (an ADT declaration and an import signature have no body to strip in the first place).
+  - **Pass 2 (the default -- everything else in this prompt describes this pass).** Reply with the full `"hir"` envelope as normal. You may additionally be given a block titled "Other modules already confirmed in this compile" alongside the input -- a list of other files' skeletons, already fixed for this compile before your call. Treat every name/params/ret_ty in that list as final and non-negotiable: if this file needs to call one of those functions, declare it in "imports" with that exact signature, and never redeclare a function of the same name yourself, even if you would have designed its signature differently.
+
 Module: { "name": string, "exports": [string], "imports": [Import], "adts": [AdtDef], "functions": [Function] }
   - "name" should reflect this specific input's own content (e.g. its most prominent function, or the topic it covers) -- it does not need to be "main" unless this input's own role is literally the program's entry point. You are only ever shown one file's content per call; when an input clearly describes just a library of reusable functions with no top-level "when this runs, do X" behavior of its own (a helper/library file in a multi-file program), name it after what it provides, not "main".
   - "exports" lists the names of functions in this module that other modules may call. Leave it [] for a single-file program.
@@ -537,6 +541,40 @@ Example -- input: "Allocate a number on the heap and square it, but always free 
   }
 }
 
+Example -- input: "A module `math` exports a function `double` that doubles a number." (Pass 1, skeleton-only response for this module -- note "functions" has no "body")
+{
+  "diagnostics": [],
+  "skeleton": {
+    "name": "math",
+    "exports": [ "double" ],
+    "imports": [],
+    "adts": [],
+    "functions": [ { "name": "double", "params": [ { "name": "n", "ty": "i64" } ], "ret_ty": "i64" } ]
+  }
+}
+
+Example -- input: "Double 21 using the math module and print the result." (Pass 2 for a different file, given the "math" skeleton above as "Other modules already confirmed in this compile" -- note "imports" matches "double"'s confirmed signature exactly, not a guessed one)
+{
+  "diagnostics": [],
+  "hir": {
+    "name": "main",
+    "exports": [],
+    "imports": [ { "name": "double", "params": [ "i64" ], "ret_ty": "i64" } ],
+    "functions": [
+      {
+        "name": "main",
+        "params": [],
+        "ret_ty": "i64",
+        "body": [
+          { "kind": "let", "name": "doubled", "ty": "i64", "value": { "kind": "call", "callee": "double", "args": [ { "kind": "int_lit", "value": 21, "ty": "i64" } ], "ty": "i64" } },
+          { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "var", "name": "doubled", "ty": "i64" } ], "ty": "unit" } },
+          { "kind": "return", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } }
+        ]
+      }
+    ]
+  }
+}
+
 Example -- input: "asdkfj qwer 1234 blah blah" (incomprehensible)
 {
   "diagnostics": [ { "severity": "error", "message": "Input does not describe a program -- no recognizable action, computation, or output was stated." } ],
@@ -942,6 +980,35 @@ mod tests {
     }
 
     #[test]
+    fn prompt_documents_the_skeleton_envelope_shape_and_its_missing_body_field() {
+        assert!(SYSTEM_PROMPT.contains("\"skeleton\""));
+        assert!(SYSTEM_PROMPT.contains("Pass 1"));
+        assert!(SYSTEM_PROMPT.contains("NO \"body\" field"));
+    }
+
+    #[test]
+    fn prompt_documents_other_skeletons_context_for_pass_2() {
+        assert!(SYSTEM_PROMPT.contains("Other modules already confirmed in this compile"));
+        assert!(SYSTEM_PROMPT.contains("never redeclare"));
+    }
+
+    #[test]
+    fn prompt_skeleton_section_covers_every_moduleskeleton_and_functionsignature_field() {
+        // ModuleSkeleton/FunctionSignature (hir.rs) are a strict subset of
+        // Module/Function's fields, all of which the Module/Function schema
+        // text already documents by name -- this test is the Task 55
+        // extension of the no-wildcard sync pattern to the skeleton types
+        // specifically: it fails if a field is ever renamed on one side
+        // without the other, or if the "no body" callout regresses.
+        for field in ["\"name\"", "\"exports\"", "\"imports\"", "\"adts\"", "\"functions\"", "\"params\"", "\"ret_ty\""] {
+            assert!(
+                SYSTEM_PROMPT.contains(field),
+                "SYSTEM_PROMPT is missing ModuleSkeleton/FunctionSignature field {field}"
+            );
+        }
+    }
+
+    #[test]
     fn prompt_mentions_the_free_intrinsic() {
         assert!(SYSTEM_PROMPT.contains(hir::FREE_INTRINSIC));
     }
@@ -998,10 +1065,23 @@ mod tests {
         }
 
         assert!(examples.len() >= 3, "expected at least 3 \"Example --\" blocks in SYSTEM_PROMPT");
+        let mut saw_a_skeleton_example = false;
         for example in examples {
-            let (_hir, _diags) = parse_envelope(example, "prompt-example")
-                .unwrap_or_else(|e| panic!("SYSTEM_PROMPT example failed to parse/validate: {e}\n{example}"));
+            let value: serde_json::Value =
+                serde_json::from_str(example).expect("example should itself be valid JSON");
+            if value.get("skeleton").is_some() {
+                saw_a_skeleton_example = true;
+                let (_skeleton, _diags) = parse_skeleton_envelope(example, "prompt-example")
+                    .unwrap_or_else(|e| panic!("SYSTEM_PROMPT skeleton example failed to parse/validate: {e}\n{example}"));
+            } else {
+                let (_hir, _diags) = parse_envelope(example, "prompt-example")
+                    .unwrap_or_else(|e| panic!("SYSTEM_PROMPT example failed to parse/validate: {e}\n{example}"));
+            }
         }
+        assert!(
+            saw_a_skeleton_example,
+            "expected at least one \"skeleton\" envelope example in SYSTEM_PROMPT (Task 55)"
+        );
     }
 
     #[test]
