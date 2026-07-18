@@ -1768,6 +1768,148 @@ one narrow MVP gate to a repeatable harness over every example.
 `scripts/harness.sh` (new), `examples/*.expect.json`/`examples/multi/*/
 expect.json` (new, one per existing example), `readme.md`.
 
+## Agentic Frontend: skeleton-then-body two-stage generation (Post-MVP, confirmed 2026-07-18)
+
+**Objective:** every frontend call today is one shot -- the full
+`SYSTEM_PROMPT` plus the input source goes in, a complete `Module` (every
+function's full body, every ADT) comes back in a single response. For a
+module with several functions and cross-references, this asks the model
+to hold the whole structure in its head at once and get every signature
+mutually consistent on the first try, the same "assembly-level IR, high
+burden per call" risk already identified as this project's biggest
+open-ended concern. It also means multi-module compiles resolve
+`imports`/`exports` blind: each file's frontend call guesses at what
+other files export, and `hir::validate_linkage` only catches a mismatch
+*after* every module has already been fully generated (Task 10 hit
+exactly this class of bug -- a pure-helper file got a spurious `main`
+synthesized because its own generation had no visibility into what the
+rest of the compile actually needed from it).
+
+This feature splits generation into two LLM calls per module instead of
+one, run as two full passes across every input file, so a later module's
+generation can see an earlier module's *confirmed* signatures instead of
+guessing:
+
+- **Pass 1 (skeleton):** every input file's `compile_to_skeleton` runs
+  (each with its own independent retry budget, same shape as today's
+  retry loop), collecting a `ModuleSkeleton` per file -- name, `exports`,
+  `imports`, `adts` (unchanged from today, since ADTs have no bodies to
+  omit), and every function's *signature* only (`name`, `params`,
+  `ret_ty`) -- **no `body` field exists on this type at all.** This is not
+  a `Module` with an empty body list; a skeleton is never a partially-
+  valid `Module` and is never passed to `hir::validate`, which assumes
+  every function has a real, terminator-ending body.
+- **Skeleton-level linkage check, before any body is generated:** a new
+  `hir::validate_skeleton_linkage(&[ModuleSkeleton])`, structurally
+  mirroring `validate_linkage`'s existing exports/imports matching logic
+  (same duplicate-export and signature-mismatch checks) but operating on
+  signatures alone. A mismatch here fails the compile immediately,
+  *before* Pass 2 spends any tokens generating bodies that would need to
+  be thrown away anyway.
+- **Pass 2 (body):** every input file's `compile_to_hir` runs again (own
+  independent retry budget), now taking every *other* file's confirmed
+  `ModuleSkeleton` as additional context alongside the original source --
+  "these are the exact signatures the rest of this compile already
+  committed to; generate a full module consistent with them." Produces
+  the same `FrontendOutput`/`Module` shape as today; from here on
+  (`hir::validate`, `validate_linkage`, lowering, linking) nothing
+  downstream changes.
+- **Always two calls, no complexity heuristic.** Every compile pays Pass
+  1 + Pass 2 for every module, including trivial ones -- a fixed,
+  predictable cost instead of a heuristic ("is this input complex enough
+  to warrant it?") that would itself be a new source of unreliability to
+  tune.
+- **`Frontend` trait gains `compile_to_skeleton`, and `compile_to_hir`
+  gains a context parameter:**
+  `fn compile_to_hir(&self, source: &str, file: &str, other_skeletons: &[ModuleSkeleton]) -> Result<FrontendOutput, FrontendError>`.
+  Breaking signature change, implemented identically across all four
+  `Frontend` impls (`ClaudeFrontend`/`GenericFrontend`-backed OpenAI and
+  Claude/`GeminiFrontend`, plus `MockFrontend`, which gains a
+  configurable skeleton response the same way it already configures HIR
+  responses).
+- **`SYSTEM_PROMPT` effectively doubles**, not literally duplicates: a
+  skeleton-only instruction section (what a `ModuleSkeleton` is, that no
+  body content belongs in this response) and the existing body-generation
+  section, now with an added instruction for how to read/trust the
+  `other_skeletons` context when it's non-empty. Two response shapes to
+  keep in sync instead of one -- the existing no-wildcard prompt/schema
+  sync-test pattern extends to cover `ModuleSkeleton`'s fields the same
+  way it already covers `Module`'s.
+- **Caching gets a second key dimension.** `CachingFrontend` caches Pass 1
+  by `hash(source)` alone (a file's own skeleton doesn't depend on
+  anything else in the compile). Pass 2 is cached by
+  `hash(source, other_skeletons)` -- the same file's body generation
+  legitimately depends on what else is in the compile, so a cache hit
+  must additionally require the *other* files' skeletons to be
+  byte-identical to a previous run, not just this file's own source. This
+  is a **non-backward-compatible cache-key change**: existing on-disk
+  cache entries (keyed the old, one-dimensional way) become permanently
+  unreadable under the new scheme, not just stale -- `CACHE_FORMAT_VERSION`
+  bumps, same mechanism already used to invalidate cache entries across
+  incompatible schema changes.
+- **Real, unavoidable cost:** every compile now makes at least 2 live LLM
+  calls per module (worst case, with retries, up to `2 * (MAX_FRONTEND_
+  RETRIES + 1)`) instead of 1. This is the deliberate trade for the
+  reliability gain, not an oversight -- stated plainly, not hidden.
+
+**Acceptance criteria:**
+- [ ] `ModuleSkeleton` (new type, `src/hir.rs`) parses/serializes; has no
+      `body` field on its function entries; is never accepted by
+      `hir::validate` (a compile-time type distinction, not a runtime
+      check, since it is not a `Module`)
+- [ ] `hir::validate_skeleton_linkage` catches a duplicate export and a
+      mismatched import signature at the skeleton stage, with the same
+      distinct error shapes `validate_linkage` already produces for the
+      equivalent full-`Module` cases
+- [ ] `Frontend::compile_to_skeleton` and the widened `compile_to_hir`
+      exist identically across `ClaudeFrontend`, the `GenericFrontend`-
+      backed OpenAI path, `GeminiFrontend`, and `MockFrontend`
+- [ ] `pipeline::compile_modules_to_hir` runs Pass 1 (every file's
+      skeleton, own retry budget) fully before Pass 2 (every file's body,
+      own retry budget, given every *other* file's confirmed skeleton)
+- [ ] A skeleton-linkage mismatch fails the compile after Pass 1, before
+      any Pass 2 call is made (proven by a `MockFrontend`-based pipeline
+      test asserting Pass 2 was never invoked)
+- [ ] A multi-module fixture where module B's body-generation input
+      includes module A's confirmed skeleton (`MockFrontend` asserts on
+      what context it actually received) proves the cross-module
+      visibility this feature exists to add
+- [ ] `CachingFrontend` caches Pass 1 by source alone and Pass 2 by
+      `(source, other_skeletons)`; changing *another* file's content
+      invalidates only Pass 2's cache entries for files that depend on
+      it, not Pass 1's; `CACHE_FORMAT_VERSION` bumped
+- [ ] `SYSTEM_PROMPT` documents both response shapes; prompt/schema sync
+      tests extended to cover `ModuleSkeleton`
+- [ ] `cargo test` offline-green; `cargo clippy -- -D warnings` clean
+
+**Boundaries specific to this feature:**
+- **Always:** run Pass 1 to completion for every file before starting
+  Pass 2 for any file -- Pass 2's whole value is seeing *confirmed*
+  skeletons, not partial/in-flight ones; keep `ModuleSkeleton` a distinct
+  type from `Module`, never a `Module` with a fabricated empty body.
+- **Ask first:** any move toward a complexity heuristic that skips Pass 1
+  for "simple" inputs -- explicitly rejected in favor of the fixed, always-
+  two-calls cost; extending this same two-stage pattern to sub-function
+  granularity (e.g. per-function calls) -- out of scope, this pass is
+  module-granularity only.
+- **Never:** let a skeleton be passed to `hir::validate` or anywhere else
+  that assumes a real function body exists; let a Pass 2 cache entry be
+  served without its recorded `other_skeletons` matching the current
+  compile's actual other skeletons byte-for-byte.
+
+**Dependencies:** builds on the existing `Frontend`/`CachingFrontend`/
+`pipeline::compile_modules_to_hir` machinery; the cache-key change is
+non-backward-compatible (see above), consistent with the project's
+existing "ask first" stance on cache-schema changes -- flagged here, not
+silently decided. **Files likely touched:** `src/hir.rs` (new
+`ModuleSkeleton`, `validate_skeleton_linkage`), `src/frontend/mod.rs`
+(`Frontend` trait signature), `src/frontend/generic.rs`/`claude.rs`/
+`gemini.rs` (new skeleton request/response handling per provider),
+`src/frontend/cache.rs` (second cache-key dimension,
+`CACHE_FORMAT_VERSION` bump), `src/frontend/prompt.rs` (skeleton
+instructions + sync tests), `src/pipeline.rs` (two-pass restructuring),
+`tests/*`.
+
 ## Project Structure
 
 ```

@@ -225,3 +225,41 @@ requirement. Details, acceptance criteria, and verification per task:
       `scripts/smoke.sh` acceptance criterion -- done. A live pass against
       real providers is the harness's actual purpose and remains user-run,
       same protocol as every prior checkpoint
+
+## Phase 17: Agentic Frontend -- skeleton-then-body two-stage generation (post-MVP; SPEC "Agentic Frontend", confirmed 2026-07-18)
+
+Every frontend call today is one shot: full `SYSTEM_PROMPT` + input in,
+a complete `Module` (every function's full body) out. Splits this into
+two LLM calls per module: Pass 1 produces a `ModuleSkeleton` (signatures
+only, no bodies) for every input file; a new
+`hir::validate_skeleton_linkage` checks cross-module import/export
+consistency on skeletons alone, before any body is generated; Pass 2
+generates full HIR for every file, now given every *other* file's
+confirmed skeleton as context -- directly targeting the cross-module
+signature-guessing class of bug Task 10 hit (a pure-helper file getting a
+spurious `main` synthesized). Always two calls per module, no complexity
+heuristic. Breaking `Frontend` trait change across all four
+implementations; two-pass `pipeline.rs` restructuring; non-backward-
+compatible `CachingFrontend` cache-key change (`CACHE_FORMAT_VERSION`
+bump). Details, acceptance criteria, and verification per task:
+`tasks/plan.md`.
+
+- [ ] Task 50: `ModuleSkeleton` + `validate_skeleton_linkage` (M)
+- [ ] Task 51: `Frontend` trait -- `compile_to_skeleton` + widened
+      `compile_to_hir` (L) -- depends on Task 50
+- [ ] Task 52: `pipeline.rs` two-pass restructuring (L) -- depends on
+      Task 51
+- [ ] Task 53: Real per-provider `compile_to_skeleton` (L) -- depends on
+      Task 51
+- [ ] Task 54: `CachingFrontend` two-dimensional cache key (M) -- depends
+      on Task 51
+- [ ] **Checkpoint W:** backend complete; `cargo test` offline-green;
+      clippy clean; every new type/function has a dedicated test; human
+      review before touching `SYSTEM_PROMPT`
+- [ ] Task 55: `SYSTEM_PROMPT` update for skeleton-then-body generation
+      (M) -- depends on Tasks 50-54
+- [ ] **Checkpoint X:** all SPEC.md "Agentic Frontend" acceptance
+      criteria met; `cargo test` offline-green; clippy clean; live check
+      (user-run) that a multi-module plain-English input produces a
+      Pass 2 call visibly consistent with another module's Pass 1
+      skeleton

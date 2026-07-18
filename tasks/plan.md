@@ -232,6 +232,17 @@ wire-format open question resolved first — see SPEC Open Question 4).
 - [x] Task 49: Backfill cases + Task 33 regression case + README docs
 - [~] Checkpoint V: harness usable (offline criteria met; live pass pending)
 
+### Phase 17: Agentic Frontend -- skeleton-then-body two-stage generation (post-MVP; SPEC "Agentic Frontend", confirmed 2026-07-18)
+
+- [ ] Task 50: `ModuleSkeleton` + `validate_skeleton_linkage`
+- [ ] Task 51: `Frontend` trait -- `compile_to_skeleton` + widened `compile_to_hir`
+- [ ] Task 52: `pipeline.rs` two-pass restructuring
+- [ ] Task 53: Real per-provider `compile_to_skeleton`
+- [ ] Task 54: `CachingFrontend` two-dimensional cache key
+- [ ] Checkpoint W: backend complete
+- [ ] Task 55: `SYSTEM_PROMPT` update for skeleton-then-body generation
+- [ ] Checkpoint X: feature complete
+
 ## Task Details
 
 ---
@@ -2566,6 +2577,251 @@ expect.json` (new), `readme.md`
 - [ ] Still needs a user-run live pass (the harness's actual purpose) to
       be meaningfully "proven" against real providers -- same live-check
       boundary as everything else
+
+---
+
+## Task 50: `ModuleSkeleton` + `validate_skeleton_linkage`
+
+**Description:** New types in `src/hir.rs`: `ModuleSkeleton { name:
+String, exports: Vec<String>, imports: Vec<Import>, adts: Vec<AdtDef>,
+functions: Vec<FunctionSignature> }` and `FunctionSignature { name:
+String, params: Vec<Param>, ret_ty: Ty }` -- deliberately distinct from
+`Module`/`Function`, no `body` field anywhere,
+`#[serde(deny_unknown_fields)]` matching every other HIR struct. Reuses
+existing `Import`/`AdtDef`/`Param`/`Ty` unchanged (imports and ADTs have
+no bodies to omit).
+
+New `hir::validate_skeleton_linkage(skeletons: &[ModuleSkeleton]) ->
+Result<(), HirError>`, structurally mirroring the existing
+`validate_linkage(modules: &[Module])` (duplicate-export detection,
+import-resolves-to-exactly-one-matching-export, signature match) but
+reading `FunctionSignature`s instead of walking into `Function` bodies --
+same error message shapes, same `HirError::Semantic` cases. Kept parallel
+to, not unified with, `validate_linkage` -- unifying them would mean
+`Function` gaining an `Option<body>`, exactly the pattern this project has
+consistently avoided.
+
+**Acceptance criteria:**
+- [ ] `ModuleSkeleton`/`FunctionSignature` parse/serialize; no `body`
+      field exists anywhere in the type (compile-time guarantee, not a
+      runtime check)
+- [ ] `hir::validate` (which takes `&Module`) does not compile against a
+      `ModuleSkeleton` -- proves the type distinction is real
+- [ ] `validate_skeleton_linkage` catches a duplicate export across two
+      skeletons, same message shape as `validate_linkage`'s equivalent
+      case
+- [ ] `validate_skeleton_linkage` catches a mismatched import signature
+      (wrong param types/count, wrong `ret_ty`), same message shape as
+      `validate_linkage`'s equivalent case
+- [ ] A well-formed multi-skeleton set (matching imports/exports) passes
+- [ ] `cargo test` offline-green; clippy clean
+
+**Dependencies:** none.
+**Files likely touched:** `src/hir.rs`, `tests/hir_validate.rs` (or a new
+`tests/hir_skeleton_validate.rs` if fixture-loading helpers don't fit
+skeletons cleanly)
+**Estimated scope:** M
+
+---
+
+## Task 51: `Frontend` trait -- `compile_to_skeleton` + widened `compile_to_hir`
+
+**Description:** Add `fn compile_to_skeleton(&self, source: &str, file:
+&str) -> Result<SkeletonOutput, FrontendError>` to the `Frontend` trait
+(`src/frontend/mod.rs`; new `SkeletonOutput { skeleton: ModuleSkeleton,
+diagnostics: Vec<Diagnostic>, usage: Option<TokenUsage> }`, mirroring
+`FrontendOutput`). Widen `compile_to_hir` to `fn compile_to_hir(&self,
+source: &str, file: &str, other_skeletons: &[ModuleSkeleton]) ->
+Result<FrontendOutput, FrontendError>`.
+
+Update every implementor mechanically, without yet building real
+per-provider skeleton requests (Task 53's job):
+- `Box<dyn Frontend>`: forward both methods.
+- `MockFrontend`: gains a configurable skeleton response (new
+  constructor or field, defaulting to a trivial empty-functions skeleton
+  so existing call sites don't all need updating just to compile).
+  `other_skeletons` accepted but unused by the mock here -- Task 52's
+  tests exercise it via a dedicated mock variant.
+- `CachingFrontend`: pass-through to `self.inner` for both methods, no
+  real caching logic yet (Task 54's job).
+- `ClaudeFrontend`/`OpenAIFrontend`: forward to their inner
+  `GenericFrontend`.
+- `GenericFrontend`/`GeminiFrontend`: placeholder `compile_to_skeleton`
+  returning `FrontendError::Failed("not yet implemented")`;
+  `compile_to_hir` keeps current behavior, ignoring `other_skeletons` for
+  now.
+- The CLI's JSON dev-path frontend (`src/main.rs`): same mechanical
+  update; `compile_to_skeleton` derives a trivial skeleton directly from
+  the already-parsed `Module` (strip bodies) since this path never calls
+  a live LLM.
+
+**Acceptance criteria:**
+- [ ] `cargo build`/`cargo test` compile clean against the new trait
+      shape across every implementor
+- [ ] `MockFrontend` supports a configurable skeleton response
+- [ ] Every existing `cache.rs`/`pipeline.rs` test using the old 2-arg
+      `compile_to_hir(source, file)` is updated to the new 3-arg shape
+- [ ] `cargo test` offline-green; clippy clean
+
+**Dependencies:** Task 50.
+**Files likely touched:** `src/frontend/mod.rs`, `src/frontend/cache.rs`,
+`src/frontend/claude.rs`, `src/frontend/openai.rs`,
+`src/frontend/generic.rs`, `src/frontend/gemini.rs`, `src/main.rs`
+**Estimated scope:** L (mechanical but touches every frontend file)
+
+---
+
+## Task 52: `pipeline.rs` two-pass restructuring
+
+**Description:** Restructure `compile_modules_to_hir`
+(`src/pipeline.rs`) from its current single loop into two passes: **Pass
+1** -- for every `(file, source)`, retry-loop `compile_to_skeleton` (same
+retry/backoff shape already in place, factored into a shared helper
+rather than copy-pasted), collecting `Vec<(String, ModuleSkeleton)>`.
+Then call `hir::validate_skeleton_linkage` on the collected skeletons --
+a failure returns a `PipelineError` immediately, before any Pass 2 call.
+**Pass 2** -- for every `(file, source)`, retry-loop `compile_to_hir`,
+passing every *other* file's confirmed skeleton as `other_skeletons`.
+Same diagnostics/token-usage accumulation as today. Everything after
+(`hir::validate_linkage` on the full `Module`s, lowering, linking) is
+unchanged.
+
+**Acceptance criteria:**
+- [ ] A `MockFrontend`-based test proves Pass 1 completes for every file
+      before Pass 2 starts for any file (call-order recorded by the mock)
+- [ ] A skeleton-linkage failure (mismatched import across two
+      `MockFrontend`-configured skeletons) stops the compile before any
+      Pass 2 call -- proven by asserting the mock's Pass-2 call count is
+      zero
+- [ ] A multi-module `MockFrontend` test proves module B's Pass 2 call
+      actually receives module A's Pass 1 skeleton in `other_skeletons`
+- [ ] Existing retry/diagnostic/token-usage behavior continues to pass
+      unmodified in shape, now running twice (once per pass)
+- [ ] `cargo test` offline-green; clippy clean
+
+**Dependencies:** Task 51.
+**Files likely touched:** `src/pipeline.rs`
+**Estimated scope:** L (the core restructuring; most novel control-flow
+logic in this feature after the move-check was for Memory Control)
+
+---
+
+## Task 53: Real per-provider `compile_to_skeleton`
+
+**Description:** Implement real skeleton generation in
+`src/frontend/generic.rs`/`src/frontend/gemini.rs`, mirroring each
+provider's existing `compile_to_hir_openai_compatible`/
+`compile_to_hir_anthropic_compatible`/`compile_to_hir` request-building
+exactly (same client, same auth header pattern, same retry-classification
+of transport errors) but targeting a skeleton-only response shape and a
+skeleton-specific system prompt section (Task 55 writes the actual prompt
+text; this task wires the plumbing assuming that text exists).
+`compile_to_hir` widens to actually use `other_skeletons`: serialize it
+into the request alongside `source`, per each provider's existing
+request-body shape.
+
+Response parsing mirrors the existing `handle_response`/
+`handle_response_openai_compatible` pattern exactly: pure,
+network-independent functions taking `(status, body_json, file)`,
+unit-testable with canned JSON, no live key needed.
+
+**Acceptance criteria:**
+- [ ] `GenericFrontend::compile_to_skeleton` (both OpenAI-compatible and
+      Anthropic-compatible branches) and `GeminiFrontend::
+      compile_to_skeleton` build real requests and parse real responses,
+      mirroring the existing `compile_to_hir` request/response pattern
+- [ ] `compile_to_hir` actually serializes `other_skeletons` into the
+      request body for all three provider shapes
+- [ ] Every new response-parsing function is pure and unit-tested against
+      canned JSON (malformed response, missing candidates/choices, HTTP
+      error codes)
+- [ ] `cargo test` offline-green; clippy clean; no live API key needed
+      anywhere in the test suite
+
+**Dependencies:** Task 51.
+**Files likely touched:** `src/frontend/generic.rs`,
+`src/frontend/gemini.rs`
+**Estimated scope:** L (three request/response shapes: OpenAI-compatible,
+Anthropic-compatible, Gemini)
+
+---
+
+## Task 54: `CachingFrontend` two-dimensional cache key
+
+**Description:** Pass 1 (`compile_to_skeleton`) caches by
+`hash(CACHE_FORMAT_VERSION, source, skeleton_prompt)` -- unchanged shape
+from today's single-dimension key, just applied to the skeleton call.
+Pass 2 (`compile_to_hir`) caches by `hash(CACHE_FORMAT_VERSION, source,
+prompt, other_skeletons)` -- `other_skeletons` serialized via its
+existing `Serialize` impl (`serde_json` preserves struct field
+declaration order, so hashing the serialized bytes is sufficient, no
+custom ordering logic needed). Bump `CACHE_FORMAT_VERSION` -- the
+non-backward-compatible change `SPEC.md` already flags; old cache entries
+become unreadable (cache misses, not corrupt reads), same mechanism
+already used for prior incompatible schema changes.
+
+**Acceptance criteria:**
+- [ ] A cache hit/miss test proves Pass 1's cache key depends only on
+      `source`
+- [ ] A cache hit/miss test proves Pass 2's cache key changes when
+      `other_skeletons` changes, even with `source` held identical
+- [ ] `CACHE_FORMAT_VERSION` bumped; an old-format cache entry on disk is
+      correctly treated as a miss, not a parse error that aborts the
+      compile
+- [ ] `cargo test` offline-green; clippy clean
+
+**Dependencies:** Task 51.
+**Files likely touched:** `src/frontend/cache.rs`
+**Estimated scope:** M
+
+---
+
+## Checkpoint W: Agentic Frontend backend complete
+
+- [ ] `cargo test` offline-green; clippy clean
+- [ ] Every new type/function has at least one dedicated test (Checkpoint
+      B's invariant, carried forward)
+- [ ] Human review before touching `SYSTEM_PROMPT` (same gate every prior
+      feature has used)
+
+---
+
+## Task 55: `SYSTEM_PROMPT` update for skeleton-then-body generation
+
+**Description:** Add a skeleton-only instruction section
+(`src/frontend/prompt.rs`) -- what a `ModuleSkeleton` response must
+contain: name/exports/imports/adts/function signatures, explicitly no
+body content -- and extend the existing body-generation instructions with
+how to read/trust `other_skeletons` context when present ("these
+signatures are already committed elsewhere in this compile; be
+consistent with them, do not redeclare or contradict them"). Extend the
+no-wildcard prompt/schema sync test pattern to cover
+`ModuleSkeleton`/`FunctionSignature`'s fields the same way `Module`'s are
+already covered.
+
+**Acceptance criteria:**
+- [ ] `SYSTEM_PROMPT` documents the skeleton-only response shape and the
+      `other_skeletons`-context instructions
+- [ ] At least one few-shot example demonstrates a two-module skeleton
+      exchange (module B's body-generation few-shot shows module A's
+      skeleton as given context)
+- [ ] Prompt/schema sync tests extended and exhaustive for the new types
+- [ ] `cargo test` offline-green; clippy clean
+
+**Dependencies:** Tasks 50-54.
+**Files likely touched:** `src/frontend/prompt.rs`
+**Estimated scope:** M
+
+---
+
+## Checkpoint X: Agentic Frontend feature complete
+
+- [ ] All `SPEC.md` "Agentic Frontend" acceptance criteria checked off
+- [ ] `cargo test` offline-green; clippy clean
+- [ ] Live check (user-run, same protocol as every prior checkpoint): a
+      multi-module plain-English input produces a Pass 2 body-generation
+      call that's visibly consistent with another module's Pass 1
+      skeleton -- exact verification mechanism to confirm at Task-55 time
 
 ---
 
