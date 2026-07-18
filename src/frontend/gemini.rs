@@ -68,7 +68,11 @@ impl GeminiFrontend {
             )
         })?;
         Ok(Self {
-            client: Client::new(),
+            client: Client::builder()
+                .connect_timeout(std::time::Duration::from_secs(10))
+                .timeout(std::time::Duration::from_secs(300))
+                .build()
+                .map_err(|e| FrontendError::Failed(format!("failed to build client: {e}")))?,
             api_key,
             base_url: DEFAULT_BASE_URL.to_string(),
             model: model.unwrap_or_else(|| DEFAULT_MODEL.to_string()),
@@ -80,7 +84,7 @@ impl GeminiFrontend {
     #[cfg(test)]
     fn with_base_url(api_key: impl Into<String>, base_url: impl Into<String>) -> Self {
         Self {
-            client: Client::new(),
+            client: Client::builder().build().unwrap(),
             api_key: api_key.into(),
             base_url: base_url.into(),
             model: DEFAULT_MODEL.to_string(),
@@ -228,15 +232,11 @@ impl Frontend for GeminiFrontend {
         let url = generate_content_url(&self.base_url, &self.model, &self.api_key);
 
         let response = self.client.post(url).json(&request).send().map_err(|e| {
-            FrontendError::Failed(format!("{file}: error: request to Gemini API failed: {e}"))
+            FrontendError::Retryable(format!("{file}: error: request to Gemini API failed: {}", e.without_url()))
         })?;
 
         let status = response.status().as_u16();
-        let body_text = response.text().map_err(|e| {
-            FrontendError::Failed(format!(
-                "{file}: error: failed to read Gemini API response body: {e}"
-            ))
-        })?;
+        let body_text = super::read_response_body(response, file)?;
 
         handle_response(status, &body_text, file)
     }
@@ -255,6 +255,11 @@ fn handle_response(status: u16, body_json: &str, file: &str) -> Result<FrontendO
             .error
             .map(|e| e.message)
             .unwrap_or_else(|| format!("HTTP {status}"));
+        if status == 408 || status == 429 || status >= 500 {
+            return Err(FrontendError::Retryable(format!(
+                "{file}: error: Gemini API error: {message} (HTTP {status})"
+            )));
+        }
         return Err(FrontendError::Failed(format!(
             "{file}: error: Gemini API error: {message}"
         )));

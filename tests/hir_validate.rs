@@ -46,6 +46,25 @@ fn bad_arity_is_rejected_with_a_semantic_error() {
 }
 
 #[test]
+fn a_non_call_expression_statement_is_a_semantic_error() {
+    let json = fixture("malformed_void_call_non_call_statement.json");
+    let err = hir::parse_module(&json).expect_err("bare non-call statement should fail validation");
+
+    assert!(matches!(err, HirError::Semantic(_)));
+    assert!(err.to_string().contains("expression statement must be a call to a function that returns unit"));
+}
+
+#[test]
+fn a_call_statement_discarding_a_non_unit_return_value_is_a_semantic_error() {
+    let json = fixture("malformed_void_call_discards_return_value.json");
+    let err =
+        hir::parse_module(&json).expect_err("discarding an i64 return value as a statement should fail validation");
+
+    assert!(matches!(err, HirError::Semantic(_)));
+    assert!(err.to_string().contains("expression statement must be a call to a function that returns unit"));
+}
+
+#[test]
 fn unresolved_name_is_rejected_with_a_semantic_error() {
     let json = fixture("malformed_unresolved_name.json");
     let err = hir::parse_module(&json).expect_err("unresolved call target should fail validation");
@@ -514,6 +533,13 @@ fn module_without_main_still_validates_semantically() {
 fn kitchen_sink_fixture_using_every_v1_node_kind_parses_and_validates() {
     let json = fixture("kitchen_sink.json");
     hir::parse_module(&json).expect("kitchen_sink fixture should parse and validate");
+}
+
+#[test]
+fn void_call_statement_fixture_parses_and_validates() {
+    let app = fixture_module("void_call_app.json");
+    let helper = fixture_module("void_call_helper.json");
+    hir::validate_linkage(&[app, helper]).expect("imported unit-returning call should link");
 }
 
 #[test]

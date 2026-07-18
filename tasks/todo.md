@@ -141,3 +141,27 @@ acceptance criteria, and verification per task: `tasks/plan.md`.
 - [x] **Checkpoint P:** backend complete; `cargo test` offline-green (167 lib + 2 + 7 + 28 + 62); `unary_ops.json` e2e passes; every new node kind has a lowering test; human review before touching `SYSTEM_PROMPT`
 - [x] Task 40: `SYSTEM_PROMPT` update for `Expr::Unary` (S) -- depends on Task 39
 - [~] **Checkpoint Q:** all SPEC.md "Unary Operators" acceptance criteria met; `cargo test` offline-green (167 lib + 2 + 7 + 28 + 62); clippy clean -- done. Live check (user-run) that plain-English negation/"not" phrasing produces correct `Unary` HIR still pending, same protocol as every prior checkpoint
+
+## Phase 14: Void function calls as statements (post-MVP; SPEC "Void Function Calls as Statements", confirmed 2026-07-17)
+
+`print`/`exit` are today the only two expressions allowed in bare-statement
+position; a user-defined or imported `unit`-returning function can be
+declared but never called (rejected both as a statement and via `let`).
+Generalizes the `Stmt::Expr` rule from "callee is `print`/`exit`" to "the
+call's `ty` is `unit`" -- subsumes both intrinsics rather than adding a
+third special case. No new HIR node kind. Details, acceptance criteria,
+and verification per task: `tasks/plan.md`.
+
+- [x] Task 41: Generalize `Stmt::Expr` validation + lowering for any
+      `unit`-returning call (S)
+- [x] **Checkpoint R:** backend complete; `cargo test` offline-green (172
+      lib + 2 + 7 + 30 + 65); clippy clean; new fixture's e2e passes; every
+      new lowering arm has a lowering test; human review before touching
+      `SYSTEM_PROMPT`
+- [ ] Task 42: `SYSTEM_PROMPT` update for the generalized statement rule
+      (S) -- depends on Task 41
+- [ ] **Checkpoint S:** all SPEC.md "Void Function Calls as Statements"
+      acceptance criteria met; `cargo test` offline-green; clippy clean;
+      live check (user-run) that plain-English input describing a void
+      helper produces a statement-position call to it, not a validation
+      error

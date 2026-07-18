@@ -19,8 +19,8 @@ use std::collections::HashMap;
 use thiserror::Error;
 
 use crate::hir::{
-    AdtDef, BinOp, EXIT_INTRINSIC, Expr, Function, Module, Stmt, Ty, UnaryOp, PRINT_INTRINSIC,
-    TO_STR_INTRINSIC,
+    AdtDef, BinOp, EXIT_INTRINSIC, Expr, Function, Module, PRINT_INTRINSIC, Stmt, TO_STR_INTRINSIC,
+    Ty, UnaryOp,
 };
 
 /// Errors produced while lowering HIR to LLVM IR text.
@@ -28,6 +28,8 @@ use crate::hir::{
 pub enum LowerError {
     #[error("lowering not yet implemented: {0}")]
     Unsupported(String),
+    #[error("aggregate layout overflow while {0}")]
+    LayoutOverflow(String),
 }
 
 /// Lower a validated HIR [`Module`] to LLVM IR text (a `.ll` file body).
@@ -35,17 +37,31 @@ pub fn lower_module(module: &Module) -> Result<String, LowerError> {
     let mut function_sigs: HashMap<String, (Vec<Ty>, Ty)> = module
         .functions
         .iter()
-        .map(|f| (f.name.clone(), (f.params.iter().map(|p| p.ty.clone()).collect(), f.ret_ty.clone())))
+        .map(|f| {
+            (
+                f.name.clone(),
+                (
+                    f.params.iter().map(|p| p.ty.clone()).collect(),
+                    f.ret_ty.clone(),
+                ),
+            )
+        })
         .collect();
     // Imported functions are callable too -- their signature comes from the
     // `imports` declaration (hir::validate_linkage already confirmed it
     // matches the actual exporter before lowering ever runs).
     for import in &module.imports {
-        function_sigs.insert(import.name.clone(), (import.params.clone(), import.ret_ty.clone()));
+        function_sigs.insert(
+            import.name.clone(),
+            (import.params.clone(), import.ret_ty.clone()),
+        );
     }
 
-    let adt_defs: HashMap<String, AdtDef> =
-        module.adts.iter().map(|d| (d.name.clone(), d.clone())).collect();
+    let adt_defs: HashMap<String, AdtDef> = module
+        .adts
+        .iter()
+        .map(|d| (d.name.clone(), d.clone()))
+        .collect();
 
     let mut ctx = LowerCtx {
         string_constants: Vec::new(),
@@ -74,7 +90,10 @@ pub fn lower_module(module: &Module) -> Result<String, LowerError> {
     // regardless of textual order.
     for def in &module.adts {
         let max_size = adt_max_variant_size(def, &ctx.adt_defs)?;
-        out.push_str(&format!("%adt.{} = type {{ i32, [{max_size} x i8] }}\n", def.name));
+        out.push_str(&format!(
+            "%adt.{} = type {{ i32, [{max_size} x i8] }}\n",
+            def.name
+        ));
     }
 
     // Format strings backing the `print` intrinsic: printf("%s"/"%lld"/"%f", v)
@@ -240,11 +259,19 @@ fn lower_function(
     // function is only externally linked if the module actually exports
     // it -- otherwise `internal`, so a same-named private helper in a
     // different module can never collide with it at link time.
-    let linkage = if is_entry || is_exported { "" } else { "internal " };
+    let linkage = if is_entry || is_exported {
+        ""
+    } else {
+        "internal "
+    };
 
     Ok(format!(
         "define {linkage}{} @{}({param_list}) {{\nentry:\n{}\n}}\n",
-        if is_entry { "i32".to_string() } else { map_ty(&function.ret_ty)? },
+        if is_entry {
+            "i32".to_string()
+        } else {
+            map_ty(&function.ret_ty)?
+        },
         function.name,
         instructions.join("\n")
     ))
@@ -280,7 +307,9 @@ fn lower_main_cli_args(
     let argc_err_label = format!("argv.argc.err.{id}");
 
     let argc_matches = next_reg(reg);
-    instructions.push(format!("  {argc_matches} = icmp eq i32 %argc, {expected_argc}"));
+    instructions.push(format!(
+        "  {argc_matches} = icmp eq i32 %argc, {expected_argc}"
+    ));
     instructions.push(format!(
         "  br i1 {argc_matches}, label %{argc_ok_label}, label %{argc_err_label}"
     ));
@@ -318,7 +347,14 @@ fn lower_main_cli_args(
                     "  {val} = call i64 @strtoll(ptr {arg_str}, ptr {endptr_slot}, i32 10)"
                 ));
                 lower_cli_parse_check(
-                    &param.name, i, "integer", &arg_str, &endptr_slot, ctx, instructions, reg,
+                    &param.name,
+                    i,
+                    "integer",
+                    &arg_str,
+                    &endptr_slot,
+                    ctx,
+                    instructions,
+                    reg,
                 );
                 ("i64".to_string(), val)
             }
@@ -330,7 +366,14 @@ fn lower_main_cli_args(
                     "  {val} = call double @strtod(ptr {arg_str}, ptr {endptr_slot})"
                 ));
                 lower_cli_parse_check(
-                    &param.name, i, "float", &arg_str, &endptr_slot, ctx, instructions, reg,
+                    &param.name,
+                    i,
+                    "float",
+                    &arg_str,
+                    &endptr_slot,
+                    ctx,
+                    instructions,
+                    reg,
                 );
                 ("double".to_string(), val)
             }
@@ -339,7 +382,7 @@ fn lower_main_cli_args(
                     "`main` param `{}` has type {:?}, but only i64/f64/str CLI args are supported \
                      (hir::validate should have already rejected this)",
                     param.name, param.ty
-                )))
+                )));
             }
         };
 
@@ -374,7 +417,9 @@ fn lower_cli_parse_check(
     let endptr_val = next_reg(reg);
     instructions.push(format!("  {endptr_val} = load ptr, ptr {endptr_slot}"));
     let parsed_ok = next_reg(reg);
-    instructions.push(format!("  {parsed_ok} = icmp ne ptr {endptr_val}, {arg_str}"));
+    instructions.push(format!(
+        "  {parsed_ok} = icmp ne ptr {endptr_val}, {arg_str}"
+    ));
 
     let id = next_id(reg);
     let ok_label = format!("argv.parse.ok.{id}");
@@ -443,7 +488,11 @@ fn lower_stmts(
                 instructions.push(format!("  br label %{target}"));
                 block_open = false;
             }
-            Stmt::CondJump { cond, if_true, if_false } => {
+            Stmt::CondJump {
+                cond,
+                if_true,
+                if_false,
+            } => {
                 let cond_operand = lower_expr(cond, ctx, instructions, reg, locals)?;
                 instructions.push(format!(
                     "  br i1 {cond_operand}, label %{if_true}, label %{if_false}"
@@ -482,13 +531,14 @@ fn lower_stmts(
     Ok(!block_open)
 }
 
-/// Lowers a `Stmt::Expr`'s expression -- either `print(...)` or
-/// `exit(...)`, the only two expressions the language currently allows to
-/// appear as a bare statement. Returns `true` if this statement
-/// unconditionally terminates the current basic block (only `exit` does
-/// this -- mirrors `Stmt::Return`'s `true` in `lower_stmts`), `false`
-/// otherwise, so callers know whether to keep lowering the rest of the
-/// containing statement list.
+/// Lowers a `Stmt::Expr`'s expression -- any call whose declared `ty` is
+/// `unit` (`hir::validate` already enforces this; `print`/`exit` are two
+/// such calls with their own dedicated expansion below, everything else
+/// falls through to an ordinary `call void`). Returns `true` if this
+/// statement unconditionally terminates the current basic block (only
+/// `exit` does this -- mirrors `Stmt::Return`'s `true` in `lower_stmts`),
+/// `false` otherwise, so callers know whether to keep lowering the rest of
+/// the containing statement list.
 fn lower_stmt_expr(
     expr: &Expr,
     ctx: &mut LowerCtx,
@@ -522,7 +572,7 @@ fn lower_stmt_expr(
                 other => {
                     return Err(LowerError::Unsupported(format!(
                         "print does not support arguments of type {other:?}"
-                    )))
+                    )));
                 }
             }
             Ok(false)
@@ -540,6 +590,28 @@ fn lower_stmt_expr(
             instructions.push(format!("  call void @exit(i32 {code})"));
             instructions.push("  unreachable".to_string());
             Ok(true)
+        }
+        Expr::Call { callee, args, .. } => {
+            let (param_tys, ret_ty) = ctx.function_sigs.get(callee).cloned().ok_or_else(|| {
+                LowerError::Unsupported(format!(
+                    "call to unknown function `{callee}` during lowering"
+                ))
+            })?;
+            debug_assert_eq!(
+                ret_ty,
+                Ty::Unit,
+                "hir::validate only allows a unit-returning call in statement position"
+            );
+            let mut arg_operands = Vec::with_capacity(args.len());
+            for (arg, param_ty) in args.iter().zip(&param_tys) {
+                let operand = lower_expr(arg, ctx, instructions, reg, locals)?;
+                arg_operands.push(format!("{} {operand}", map_ty(param_ty)?));
+            }
+            instructions.push(format!(
+                "  call void @{callee}({})",
+                arg_operands.join(", ")
+            ));
+            Ok(false)
         }
         other => Err(LowerError::Unsupported(format!(
             "expression statement `{other:?}` not yet supported"
@@ -568,7 +640,12 @@ fn lower_print_piece(
             ));
             Ok(())
         }
-        Expr::Binary { op: BinOp::Concat, lhs, rhs, .. } => {
+        Expr::Binary {
+            op: BinOp::Concat,
+            lhs,
+            rhs,
+            ..
+        } => {
             lower_print_piece(lhs, ctx, instructions, reg, locals)?;
             lower_print_piece(rhs, ctx, instructions, reg, locals)
         }
@@ -674,7 +751,11 @@ fn lower_return(
             } else {
                 operand
             };
-            let llvm_ty = if is_entry { "i32".to_string() } else { map_ty(ret_ty)? };
+            let llvm_ty = if is_entry {
+                "i32".to_string()
+            } else {
+                map_ty(ret_ty)?
+            };
             instructions.push(format!("  ret {llvm_ty} {final_operand}"));
             Ok(instructions.join("\n"))
         }
@@ -730,7 +811,9 @@ fn lower_expr(
                 ));
             }
             let (param_tys, ret_ty) = ctx.function_sigs.get(callee).cloned().ok_or_else(|| {
-                LowerError::Unsupported(format!("call to unknown function `{callee}` during lowering"))
+                LowerError::Unsupported(format!(
+                    "call to unknown function `{callee}` during lowering"
+                ))
             })?;
             if ret_ty == Ty::Unit {
                 return Err(LowerError::Unsupported(format!(
@@ -745,7 +828,9 @@ fn lower_expr(
             let llvm_ret_ty = map_ty(&ret_ty)?;
             let joined_args = arg_operands.join(", ");
             let dest = next_reg(reg);
-            instructions.push(format!("  {dest} = call {llvm_ret_ty} @{callee}({joined_args})"));
+            instructions.push(format!(
+                "  {dest} = call {llvm_ret_ty} @{callee}({joined_args})"
+            ));
             Ok(dest)
         }
         Expr::ArrayLit { elements, ty } => {
@@ -788,7 +873,9 @@ fn lower_expr(
             // ArrayLit) -- spill it to a fresh stack slot so it has one.
             let temp_ptr = next_reg(reg);
             instructions.push(format!("  {temp_ptr} = alloca {array_llvm_ty}"));
-            instructions.push(format!("  store {array_llvm_ty} {array_operand}, ptr {temp_ptr}"));
+            instructions.push(format!(
+                "  store {array_llvm_ty} {array_operand}, ptr {temp_ptr}"
+            ));
 
             // Bounds check: trap rather than read out-of-bounds memory for a
             // runtime-computed index (a compile-time-constant out-of-range
@@ -801,7 +888,9 @@ fn lower_expr(
             let above_zero = next_reg(reg);
             instructions.push(format!("  {above_zero} = icmp sge i64 {index_operand}, 0"));
             let below_len = next_reg(reg);
-            instructions.push(format!("  {below_len} = icmp slt i64 {index_operand}, {len}"));
+            instructions.push(format!(
+                "  {below_len} = icmp slt i64 {index_operand}, {len}"
+            ));
             let in_bounds = next_reg(reg);
             instructions.push(format!("  {in_bounds} = and i1 {above_zero}, {below_len}"));
             instructions.push(format!(
@@ -821,7 +910,12 @@ fn lower_expr(
             instructions.push(format!("  {dest} = load {elem_llvm_ty}, ptr {elem_ptr}"));
             Ok(dest)
         }
-        Expr::AdtLit { adt, variant, fields, .. } => {
+        Expr::AdtLit {
+            adt,
+            variant,
+            fields,
+            ..
+        } => {
             // Like `StructLit` before it, an ADT literal needs an address
             // for `getelementptr` -- alloca a temp slot, store the tag and
             // each field into it, then load the whole aggregate back out
@@ -829,9 +923,15 @@ fn lower_expr(
             let def = ctx.adt_defs.get(adt).cloned().ok_or_else(|| {
                 LowerError::Unsupported(format!("ADT `{adt}` not found during lowering"))
             })?;
-            let variant_index = def.variants.iter().position(|v| &v.name == variant).ok_or_else(|| {
-                LowerError::Unsupported(format!("ADT `{adt}` has no variant `{variant}` during lowering"))
-            })?;
+            let variant_index = def
+                .variants
+                .iter()
+                .position(|v| &v.name == variant)
+                .ok_or_else(|| {
+                    LowerError::Unsupported(format!(
+                        "ADT `{adt}` has no variant `{variant}` during lowering"
+                    ))
+                })?;
             let variant_def = &def.variants[variant_index];
             let adt_llvm_ty = format!("%adt.{adt}");
 
@@ -884,7 +984,12 @@ fn lower_expr(
             instructions.push(format!("  {dest} = sext i32 {tag32} to i64"));
             Ok(dest)
         }
-        Expr::AdtField { value, variant, field, ty } => {
+        Expr::AdtField {
+            value,
+            variant,
+            field,
+            ty,
+        } => {
             let Ty::Adt(adt_name) = value.ty() else {
                 return Err(LowerError::Unsupported(
                     "adt_field base declared as a non-ADT type during lowering".to_string(),
@@ -893,16 +998,46 @@ fn lower_expr(
             let def = ctx.adt_defs.get(&adt_name).cloned().ok_or_else(|| {
                 LowerError::Unsupported(format!("ADT `{adt_name}` not found during lowering"))
             })?;
-            let variant_def = def.variants.iter().find(|v| &v.name == variant).ok_or_else(|| {
-                LowerError::Unsupported(format!(
-                    "ADT `{adt_name}` has no variant `{variant}` during lowering"
-                ))
-            })?;
+            let variant_index = def
+                .variants
+                .iter()
+                .position(|v| &v.name == variant)
+                .ok_or_else(|| {
+                    LowerError::Unsupported(format!(
+                        "ADT `{adt_name}` has no variant `{variant}` during lowering"
+                    ))
+                })?;
+            let variant_def = &def.variants[variant_index];
             let offset = adt_field_byte_offset(variant_def, field, &ctx.adt_defs)?;
             let adt_llvm_ty = format!("%adt.{adt_name}");
             let field_llvm_ty = map_ty(ty)?;
             let value_operand = lower_expr(value, ctx, instructions, reg, locals)?;
             let temp_ptr = spill_adt_value(&adt_llvm_ty, &value_operand, instructions, reg);
+
+            // `hir::validate` can prove the ADT/variant/field names and types,
+            // but not which variant an arbitrary runtime value holds. Check the
+            // stored tag before reinterpreting its payload; a mismatch must
+            // trap rather than read another variant's bytes as this field.
+            let tag_ptr = next_reg(reg);
+            instructions.push(format!(
+                "  {tag_ptr} = getelementptr {adt_llvm_ty}, ptr {temp_ptr}, i32 0, i32 0"
+            ));
+            let tag = next_reg(reg);
+            instructions.push(format!("  {tag} = load i32, ptr {tag_ptr}"));
+            let tag_matches = next_reg(reg);
+            instructions.push(format!(
+                "  {tag_matches} = icmp eq i32 {tag}, {variant_index}"
+            ));
+            let id = next_id(reg);
+            let ok_label = format!("adt_field.ok.{id}");
+            let trap_label = format!("adt_field.trap.{id}");
+            instructions.push(format!(
+                "  br i1 {tag_matches}, label %{ok_label}, label %{trap_label}"
+            ));
+            instructions.push(format!("{trap_label}:"));
+            instructions.push("  call void @abort()".to_string());
+            instructions.push("  unreachable".to_string());
+            instructions.push(format!("{ok_label}:"));
 
             let payload_ptr = adt_payload_ptr(&adt_llvm_ty, &temp_ptr, instructions, reg);
             let field_ptr = next_reg(reg);
@@ -910,7 +1045,9 @@ fn lower_expr(
                 "  {field_ptr} = getelementptr i8, ptr {payload_ptr}, i32 {offset}"
             ));
             let dest = next_reg(reg);
-            instructions.push(format!("  {dest} = load {field_llvm_ty}, ptr {field_ptr}, align 1"));
+            instructions.push(format!(
+                "  {dest} = load {field_llvm_ty}, ptr {field_ptr}, align 1"
+            ));
             Ok(dest)
         }
         Expr::Box { value, ty } => {
@@ -924,14 +1061,18 @@ fn lower_expr(
             let value_operand = lower_expr(value, ctx, instructions, reg, locals)?;
             let ptr = next_reg(reg);
             instructions.push(format!("  {ptr} = call ptr @malloc(i64 {size})"));
-            instructions.push(format!("  store {inner_llvm_ty} {value_operand}, ptr {ptr}"));
+            instructions.push(format!(
+                "  store {inner_llvm_ty} {value_operand}, ptr {ptr}"
+            ));
             Ok(ptr)
         }
         Expr::Unbox { value, ty } => {
             let ptr_operand = lower_expr(value, ctx, instructions, reg, locals)?;
             let inner_llvm_ty = map_ty(ty)?;
             let dest = next_reg(reg);
-            instructions.push(format!("  {dest} = load {inner_llvm_ty}, ptr {ptr_operand}"));
+            instructions.push(format!(
+                "  {dest} = load {inner_llvm_ty}, ptr {ptr_operand}"
+            ));
             Ok(dest)
         }
     }
@@ -950,7 +1091,9 @@ fn spill_adt_value(
 ) -> String {
     let temp_ptr = next_reg(reg);
     instructions.push(format!("  {temp_ptr} = alloca {adt_llvm_ty}"));
-    instructions.push(format!("  store {adt_llvm_ty} {value_operand}, ptr {temp_ptr}"));
+    instructions.push(format!(
+        "  store {adt_llvm_ty} {value_operand}, ptr {temp_ptr}"
+    ));
     temp_ptr
 }
 
@@ -994,7 +1137,7 @@ fn lower_str_comparison(
         other => {
             return Err(LowerError::Unsupported(format!(
                 "operator `{other:?}` is not supported for str operands"
-            )))
+            )));
         }
     };
     let cmp = next_reg(reg);
@@ -1034,7 +1177,7 @@ fn binary_instruction(op: BinOp, ty: &Ty, l: &str, r: &str) -> Result<String, Lo
         (op, ty) => {
             return Err(LowerError::Unsupported(format!(
                 "operator `{op:?}` is not supported for operand type {ty:?}"
-            )))
+            )));
         }
     };
     Ok(instr)
@@ -1054,7 +1197,7 @@ fn unary_instruction(op: UnaryOp, ty: &Ty, v: &str) -> Result<String, LowerError
         (op, ty) => {
             return Err(LowerError::Unsupported(format!(
                 "operator `{op:?}` is not supported for operand type {ty:?}"
-            )))
+            )));
         }
     };
     Ok(instr)
@@ -1084,7 +1227,10 @@ fn next_reg(reg: &mut usize) -> String {
 /// anywhere in its expression trees -- used to decide whether `malloc`
 /// needs declaring at all (see `lower_module`).
 fn module_uses_box(module: &Module) -> bool {
-    module.functions.iter().any(|f| f.body.iter().any(stmt_uses_box))
+    module
+        .functions
+        .iter()
+        .any(|f| f.body.iter().any(stmt_uses_box))
 }
 
 fn stmt_uses_box(stmt: &Stmt) -> bool {
@@ -1101,10 +1247,14 @@ fn stmt_uses_box(stmt: &Stmt) -> bool {
 fn expr_uses_box(expr: &Expr) -> bool {
     match expr {
         Expr::Box { .. } => true,
-        Expr::IntLit { .. } | Expr::FloatLit { .. } | Expr::BoolLit { .. } | Expr::StrLit { .. } | Expr::Var { .. } => {
-            false
+        Expr::IntLit { .. }
+        | Expr::FloatLit { .. }
+        | Expr::BoolLit { .. }
+        | Expr::StrLit { .. }
+        | Expr::Var { .. } => false,
+        Expr::Call { args, .. } | Expr::ArrayLit { elements: args, .. } => {
+            args.iter().any(expr_uses_box)
         }
-        Expr::Call { args, .. } | Expr::ArrayLit { elements: args, .. } => args.iter().any(expr_uses_box),
         Expr::Binary { lhs, rhs, .. } => expr_uses_box(lhs) || expr_uses_box(rhs),
         Expr::Unary { value, .. } => expr_uses_box(value),
         Expr::Index { array, index, .. } => expr_uses_box(array) || expr_uses_box(index),
@@ -1129,9 +1279,25 @@ fn ty_byte_size(ty: &Ty, adt_defs: &HashMap<String, AdtDef>) -> Result<u32, Lowe
         Ty::I64 | Ty::F64 | Ty::Str | Ty::Box(_) => Ok(8),
         Ty::Bool => Ok(1),
         Ty::Unit => Ok(0),
-        Ty::Array { elem, len } => Ok(len * ty_byte_size(elem, adt_defs)?),
+        Ty::Array { elem, len } => checked_layout_mul(
+            *len,
+            ty_byte_size(elem, adt_defs)?,
+            "sizing an array payload",
+        ),
         Ty::Adt(name) => adt_total_size(name, adt_defs),
     }
+}
+
+fn checked_layout_add(lhs: u32, rhs: u32, context: &str) -> Result<u32, LowerError> {
+    lhs.checked_add(rhs).ok_or_else(|| {
+        LowerError::LayoutOverflow(format!("{context}: {lhs} + {rhs} exceeds u32 byte size"))
+    })
+}
+
+fn checked_layout_mul(lhs: u32, rhs: u32, context: &str) -> Result<u32, LowerError> {
+    lhs.checked_mul(rhs).ok_or_else(|| {
+        LowerError::LayoutOverflow(format!("{context}: {lhs} * {rhs} exceeds u32 byte size"))
+    })
 }
 
 /// `name`'s own total emitted size: the `i32` tag plus its largest
@@ -1140,17 +1306,28 @@ fn adt_total_size(name: &str, adt_defs: &HashMap<String, AdtDef>) -> Result<u32,
     let def = adt_defs.get(name).ok_or_else(|| {
         LowerError::Unsupported(format!("ADT `{name}` not found during lowering"))
     })?;
-    Ok(4 + adt_max_variant_size(def, adt_defs)?)
+    checked_layout_add(
+        4,
+        adt_max_variant_size(def, adt_defs)?,
+        &format!("sizing ADT `{name}`"),
+    )
 }
 
 /// The byte size of `def`'s largest variant -- the payload buffer size
 /// its emitted `%adt.<Name> = type { i32, [N x i8] }` needs.
-fn adt_max_variant_size(def: &AdtDef, adt_defs: &HashMap<String, AdtDef>) -> Result<u32, LowerError> {
+fn adt_max_variant_size(
+    def: &AdtDef,
+    adt_defs: &HashMap<String, AdtDef>,
+) -> Result<u32, LowerError> {
     def.variants
         .iter()
         .map(|variant| {
             variant.fields.iter().try_fold(0u32, |acc, field| {
-                Ok(acc + ty_byte_size(&field.ty, adt_defs)?)
+                checked_layout_add(
+                    acc,
+                    ty_byte_size(&field.ty, adt_defs)?,
+                    &format!("sizing variant `{}`", variant.name),
+                )
             })
         })
         .try_fold(0u32, |max, size| Ok(max.max(size?)))
@@ -1172,7 +1349,11 @@ fn adt_field_byte_offset(
         if field.name == field_name {
             return Ok(offset);
         }
-        offset += ty_byte_size(&field.ty, adt_defs)?;
+        offset = checked_layout_add(
+            offset,
+            ty_byte_size(&field.ty, adt_defs)?,
+            &format!("computing offset in variant `{}`", variant.name),
+        )?;
     }
     Err(LowerError::Unsupported(format!(
         "variant `{}` has no field `{field_name}` during lowering",
@@ -1263,6 +1444,15 @@ mod tests {
     }
 
     #[test]
+    fn lowered_ir_contains_a_void_call_statement_with_no_destination_register() {
+        let module = fixture_module("void_call_app.json");
+        let ir = lower_module(&module).expect("should lower");
+
+        assert!(ir.contains("  call void @log(ptr @.str.0)"));
+        assert!(!ir.contains("= call void @log"));
+    }
+
+    #[test]
     fn unsupported_return_shape_is_rejected_not_panicked() {
         let module = Module {
             name: "bad".to_string(),
@@ -1310,8 +1500,12 @@ mod tests {
         // no natural alignment guaranteed, so they're always align 1.
         assert!(ir.contains("getelementptr i8, ptr"));
         assert!(ir.contains("align 1"));
-        // adt_tag widens the stored i32 tag to the HIR's i64.
+        // adt_tag widens the stored i32 tag to the HIR's i64, while every
+        // adt_field checks the stored tag before reading the payload.
         assert!(ir.contains("sext i32"));
+        assert!(ir.contains("icmp eq i32"));
+        assert!(ir.contains("adt_field.ok."));
+        assert!(ir.contains("adt_field.trap."));
         assert!(!ir.contains("malloc"));
     }
 
@@ -1526,9 +1720,37 @@ mod tests {
 
     #[test]
     fn unary_instruction_selects_expected_opcodes() {
-        assert_eq!(unary_instruction(UnaryOp::Neg, &Ty::I64, "%t0").unwrap(), "sub i64 0, %t0");
-        assert_eq!(unary_instruction(UnaryOp::Neg, &Ty::F64, "%t0").unwrap(), "fneg double %t0");
-        assert_eq!(unary_instruction(UnaryOp::Not, &Ty::Bool, "%t0").unwrap(), "xor i1 %t0, true");
+        assert_eq!(
+            unary_instruction(UnaryOp::Neg, &Ty::I64, "%t0").unwrap(),
+            "sub i64 0, %t0"
+        );
+        assert_eq!(
+            unary_instruction(UnaryOp::Neg, &Ty::F64, "%t0").unwrap(),
+            "fneg double %t0"
+        );
+        assert_eq!(
+            unary_instruction(UnaryOp::Not, &Ty::Bool, "%t0").unwrap(),
+            "xor i1 %t0, true"
+        );
+    }
+
+    #[test]
+    fn aggregate_layout_arithmetic_reports_overflow_instead_of_wrapping() {
+        let add_err = checked_layout_add(u32::MAX, 1, "test aggregate")
+            .expect_err("adding beyond u32 must fail");
+        assert!(matches!(add_err, LowerError::LayoutOverflow(_)));
+        assert!(add_err.to_string().contains("test aggregate"));
+
+        let mul_err = ty_byte_size(
+            &Ty::Array {
+                elem: Box::new(Ty::I64),
+                len: u32::MAX,
+            },
+            &HashMap::new(),
+        )
+        .expect_err("sizing an oversized array payload must fail");
+        assert!(matches!(mul_err, LowerError::LayoutOverflow(_)));
+        assert!(mul_err.to_string().contains("array payload"));
     }
 
     #[test]

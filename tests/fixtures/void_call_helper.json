@@ -1,0 +1,24 @@
+{
+  "name": "void_call_helper",
+  "exports": ["log"],
+  "imports": [],
+  "functions": [
+    {
+      "name": "log",
+      "params": [{ "name": "msg", "ty": "str" }],
+      "ret_ty": "unit",
+      "body": [
+        {
+          "kind": "expr",
+          "expr": {
+            "kind": "call",
+            "callee": "print",
+            "args": [{ "kind": "var", "name": "msg", "ty": "str" }],
+            "ty": "unit"
+          }
+        },
+        { "kind": "return" }
+      ]
+    }
+  ]
+}

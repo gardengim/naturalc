@@ -1,0 +1,59 @@
+{
+  "name": "main",
+  "exports": [],
+  "imports": [],
+  "adts": [
+    {
+      "name": "Shape",
+      "variants": [
+        { "name": "Circle", "fields": [ { "name": "radius", "ty": "i64" } ] },
+        { "name": "Square", "fields": [ { "name": "side", "ty": "i64" } ] }
+      ]
+    }
+  ],
+  "functions": [
+    {
+      "name": "main",
+      "params": [],
+      "ret_ty": "i64",
+      "body": [
+        {
+          "kind": "let",
+          "name": "circle",
+          "ty": { "adt": "Shape" },
+          "value": {
+            "kind": "adt_lit",
+            "adt": "Shape",
+            "variant": "Circle",
+            "fields": [
+              { "name": "radius", "value": { "kind": "int_lit", "value": 3, "ty": "i64" } }
+            ],
+            "ty": { "adt": "Shape" }
+          }
+        },
+        {
+          "kind": "let",
+          "name": "side",
+          "ty": "i64",
+          "value": {
+            "kind": "adt_field",
+            "value": { "kind": "var", "name": "circle", "ty": { "adt": "Shape" } },
+            "variant": "Square",
+            "field": "side",
+            "ty": "i64"
+          }
+        },
+        {
+          "kind": "expr",
+          "expr": {
+            "kind": "call",
+            "callee": "print",
+            "args": [ { "kind": "var", "name": "side", "ty": "i64" } ],
+            "ty": "unit"
+          }
+        },
+        { "kind": "return", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } }
+      ]
+    }
+  ]
+}

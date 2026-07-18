@@ -1,0 +1,27 @@
+{
+  "name": "main",
+  "exports": [],
+  "imports": [],
+  "functions": [
+    {
+      "name": "helper",
+      "params": [],
+      "ret_ty": "i64",
+      "body": [
+        { "kind": "return", "value": { "kind": "int_lit", "value": 5, "ty": "i64" } }
+      ]
+    },
+    {
+      "name": "main",
+      "params": [],
+      "ret_ty": "i64",
+      "body": [
+        {
+          "kind": "expr",
+          "expr": { "kind": "call", "callee": "helper", "args": [], "ty": "i64" }
+        },
+        { "kind": "return", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } }
+      ]
+    }
+  ]
+}

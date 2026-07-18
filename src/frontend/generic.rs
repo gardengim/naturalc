@@ -105,7 +105,11 @@ impl GenericFrontend {
         let api_key =
             api_key.ok_or_else(|| FrontendError::Failed(spec.missing_api_key_hint.to_string()))?;
         Ok(Self {
-            client: Client::new(),
+            client: Client::builder()
+                .connect_timeout(std::time::Duration::from_secs(10))
+                .timeout(std::time::Duration::from_secs(300))
+                .build()
+                .map_err(|e| FrontendError::Failed(format!("failed to build client: {e}")))?,
             api_key,
             base_url: base_url.unwrap_or_else(|| spec.default_base_url.to_string()),
             model: model.unwrap_or_else(|| spec.default_model.to_string()),
@@ -122,7 +126,7 @@ impl GenericFrontend {
         base_url: impl Into<String>,
     ) -> Self {
         Self {
-            client: Client::new(),
+            client: Client::builder().build().unwrap(),
             api_key: api_key.into(),
             base_url: base_url.into(),
             model: spec.default_model.to_string(),
@@ -236,15 +240,11 @@ impl GenericFrontend {
             .json(&request)
             .send()
             .map_err(|e| {
-                FrontendError::Failed(format!("{file}: error: request to OpenAI API failed: {e}"))
+                FrontendError::Retryable(format!("{file}: error: request to OpenAI API failed: {e}"))
             })?;
 
         let status = response.status().as_u16();
-        let body_text = response.text().map_err(|e| {
-            FrontendError::Failed(format!(
-                "{file}: error: failed to read OpenAI API response body: {e}"
-            ))
-        })?;
+        let body_text = super::read_response_body(response, file)?;
 
         handle_response_openai_compatible(status, &body_text, file)
     }
@@ -267,6 +267,11 @@ pub(super) fn handle_response_openai_compatible(
             .error
             .map(|e| e.message)
             .unwrap_or_else(|| format!("HTTP {status}"));
+        if status == 408 || status == 429 || status >= 500 {
+            return Err(FrontendError::Retryable(format!(
+                "{file}: error: OpenAI API error: {message} (HTTP {status})"
+            )));
+        }
         return Err(FrontendError::Failed(format!(
             "{file}: error: OpenAI API error: {message}"
         )));
@@ -422,15 +427,11 @@ impl GenericFrontend {
             .json(&request)
             .send()
             .map_err(|e| {
-                FrontendError::Failed(format!("{file}: error: request to Claude API failed: {e}"))
+                FrontendError::Retryable(format!("{file}: error: request to Claude API failed: {e}"))
             })?;
 
         let status = response.status().as_u16();
-        let body_text = response.text().map_err(|e| {
-            FrontendError::Failed(format!(
-                "{file}: error: failed to read Claude API response body: {e}"
-            ))
-        })?;
+        let body_text = super::read_response_body(response, file)?;
 
         handle_response_anthropic_compatible(status, &body_text, file)
     }
@@ -454,6 +455,11 @@ pub(super) fn handle_response_anthropic_compatible(
             .error
             .map(|e| e.message)
             .unwrap_or_else(|| format!("HTTP {status}"));
+        if status == 408 || status == 429 || status >= 500 {
+            return Err(FrontendError::Retryable(format!(
+                "{file}: error: Claude API error: {message} (HTTP {status})"
+            )));
+        }
         return Err(FrontendError::Failed(format!(
             "{file}: error: Claude API error: {message}"
         )));

@@ -253,6 +253,8 @@ pub struct TokenUsage {
 pub enum FrontendError {
     #[error("{0}")]
     Failed(String),
+    #[error("{0}")]
+    Retryable(String),
 }
 
 /// Translates program-shaped source text into HIR.
@@ -360,7 +362,7 @@ impl Frontend for MockFrontend {
         self.call_count.set(attempt);
 
         if attempt <= self.fail_until_call {
-            return Err(FrontendError::Failed(format!(
+            return Err(FrontendError::Retryable(format!(
                 "{file}: mock frontend attempt {attempt} failed"
             )));
         }
@@ -374,6 +376,27 @@ impl Frontend for MockFrontend {
             usage: None,
         })
     }
+}
+
+pub(crate) fn read_response_body(mut response: reqwest::blocking::Response, file: &str) -> Result<String, FrontendError> {
+    use std::io::Read;
+    let mut body_bytes = Vec::new();
+    let mut chunk = [0; 8192];
+    loop {
+        let n = response.read(&mut chunk).map_err(|e| {
+            FrontendError::Retryable(format!("{file}: error: failed to read API response body: {e}"))
+        })?;
+        if n == 0 {
+            break;
+        }
+        body_bytes.extend_from_slice(&chunk[..n]);
+        if body_bytes.len() > 10 * 1024 * 1024 {
+            return Err(FrontendError::Failed(format!("{file}: error: API response exceeded 10MB limit")));
+        }
+    }
+    String::from_utf8(body_bytes).map_err(|e| {
+        FrontendError::Failed(format!("{file}: error: failed to parse response body as UTF-8: {e}"))
+    })
 }
 
 #[cfg(test)]

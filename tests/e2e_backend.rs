@@ -43,7 +43,10 @@ fn compile_and_run(fixture_name: &str) -> Option<(String, i32)> {
 /// CLI arguments, and for asserting on error messages.
 fn compile_and_run_with_args(fixture_name: &str, args: &[&str]) -> Option<(String, String, i32)> {
     let output_path = compile_fixture(fixture_name)?;
-    let run = Command::new(&output_path).args(args).output().expect("compiled binary should run");
+    let run = Command::new(&output_path)
+        .args(args)
+        .output()
+        .expect("compiled binary should run");
     let _ = std::fs::remove_file(&output_path);
 
     let code = run.status.code().expect("process should exit normally");
@@ -150,9 +153,18 @@ fn wrong_argc_prints_an_error_and_exits_1() {
     else {
         return;
     };
-    assert_eq!(stdout, "", "no output should have been produced before the argc check");
-    assert!(stderr.contains('2'), "stderr should name the expected count: {stderr}");
-    assert!(stderr.contains('1'), "stderr should name the actual count: {stderr}");
+    assert_eq!(
+        stdout, "",
+        "no output should have been produced before the argc check"
+    );
+    assert!(
+        stderr.contains('2'),
+        "stderr should name the expected count: {stderr}"
+    );
+    assert!(
+        stderr.contains('1'),
+        "stderr should name the actual count: {stderr}"
+    );
     assert_eq!(code, 1);
 }
 
@@ -176,8 +188,14 @@ fn a_non_numeric_argument_for_an_i64_param_prints_an_error_and_exits_1() {
         return;
     };
     assert_eq!(stdout, "");
-    assert!(stderr.contains("count"), "stderr should name the offending param: {stderr}");
-    assert!(stderr.contains("notanumber"), "stderr should include the actual value: {stderr}");
+    assert!(
+        stderr.contains("count"),
+        "stderr should name the offending param: {stderr}"
+    );
+    assert!(
+        stderr.contains("notanumber"),
+        "stderr should include the actual value: {stderr}"
+    );
     assert_eq!(code, 1);
 }
 
@@ -262,6 +280,27 @@ fn adt_shapes_fixture_tag_dispatches_and_computes_correct_area_per_variant() {
 }
 
 #[test]
+fn a_runtime_adt_field_variant_mismatch_traps_before_reading_the_payload() {
+    let Some(output_path) = compile_fixture("adt_field_runtime_mismatch.json") else {
+        return;
+    };
+    let run = Command::new(&output_path)
+        .output()
+        .expect("compiled binary should run");
+    let _ = std::fs::remove_file(&output_path);
+
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        "",
+        "nothing should print after the mismatched field read"
+    );
+    assert!(
+        !run.status.success(),
+        "a mismatched ADT field read should abort, not exit 0"
+    );
+}
+
+#[test]
 fn linked_list_fixture_builds_walks_and_sums_a_recursive_adt() {
     // The concrete Turing-completeness proof: `List = Nil | Cons { head:
     // i64, tail: Box<List> }` builds a 3-element list via nested
@@ -283,7 +322,9 @@ fn a_runtime_out_of_range_index_traps_instead_of_reading_out_of_bounds_memory() 
     // abort() raises SIGABRT -- the process is killed by a signal, not a
     // normal exit, so this checks status.success() rather than .code()
     // (which panics on signal termination; see compile_and_run's doc comment).
-    let run = Command::new(&output_path).output().expect("compiled binary should run");
+    let run = Command::new(&output_path)
+        .output()
+        .expect("compiled binary should run");
     let _ = std::fs::remove_file(&output_path);
 
     // The index (2 + 3 = 5) is computed at runtime, not a literal, so
@@ -294,7 +335,10 @@ fn a_runtime_out_of_range_index_traps_instead_of_reading_out_of_bounds_memory() 
         "",
         "nothing should print after the trap"
     );
-    assert!(!run.status.success(), "an out-of-range index should abort, not exit 0");
+    assert!(
+        !run.status.success(),
+        "an out-of-range index should abort, not exit 0"
+    );
 }
 
 #[test]
@@ -367,8 +411,8 @@ fn two_module_program_compiles_links_and_runs_correctly() {
         return;
     }
 
-    let app_json =
-        std::fs::read_to_string("tests/fixtures/multi_module_app.json").expect("fixture should exist");
+    let app_json = std::fs::read_to_string("tests/fixtures/multi_module_app.json")
+        .expect("fixture should exist");
     let helper_json = std::fs::read_to_string("tests/fixtures/multi_module_helper.json")
         .expect("fixture should exist");
 
@@ -393,6 +437,40 @@ fn two_module_program_compiles_links_and_runs_correctly() {
 }
 
 #[test]
+fn void_call_statement_fixture_compiles_links_and_runs() {
+    if !clang_available() {
+        eprintln!("skipping: clang not found on PATH");
+        return;
+    }
+
+    let app_json =
+        std::fs::read_to_string("tests/fixtures/void_call_app.json").expect("fixture should exist");
+    let helper_json = std::fs::read_to_string("tests/fixtures/void_call_helper.json")
+        .expect("fixture should exist");
+
+    let app = hir::parse_module(&app_json).expect("app module should validate");
+    let helper = hir::parse_module(&helper_json).expect("helper module should validate");
+
+    let app_ir = lower::lower_module(&app).expect("app module should lower");
+    let helper_ir = lower::lower_module(&helper).expect("helper module should lower");
+
+    let output_path =
+        std::env::temp_dir().join(format!("naturalc-e2e-void-call-{}", std::process::id()));
+    link::link_modules(&[&app_ir, &helper_ir], &output_path).expect("modules should link together");
+
+    let run = Command::new(&output_path)
+        .output()
+        .expect("compiled binary should run");
+    let _ = std::fs::remove_file(&output_path);
+
+    // main() calls the imported void `log("starting\n")` as a bare statement
+    // (proving it actually ran, and that execution fell through past it
+    // rather than treating it as a terminator), then prints 41 + 1.
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "starting\n42");
+    assert_eq!(run.status.code(), Some(0));
+}
+
+#[test]
 fn cli_accepts_two_json_input_files_and_links_them_together() {
     let output_path =
         std::env::temp_dir().join(format!("naturalc-cli-multi-module-{}", std::process::id()));
@@ -404,9 +482,15 @@ fn cli_accepts_two_json_input_files_and_links_them_together() {
         .arg(&output_path)
         .output()
         .expect("naturalc binary should run");
-    assert!(run.status.success(), "compile should succeed: {:?}", run.stderr);
+    assert!(
+        run.status.success(),
+        "compile should succeed: {:?}",
+        run.stderr
+    );
 
-    let program_run = Command::new(&output_path).output().expect("binary should run");
+    let program_run = Command::new(&output_path)
+        .output()
+        .expect("binary should run");
     let _ = std::fs::remove_file(&output_path);
 
     assert_eq!(String::from_utf8_lossy(&program_run.stdout), "42");
@@ -415,10 +499,8 @@ fn cli_accepts_two_json_input_files_and_links_them_together() {
 
 #[test]
 fn missing_main_produces_a_clear_compile_error_not_clang_gibberish() {
-    let output_path = std::env::temp_dir().join(format!(
-        "naturalc-missing-main-{}",
-        std::process::id()
-    ));
+    let output_path =
+        std::env::temp_dir().join(format!("naturalc-missing-main-{}", std::process::id()));
 
     let run = Command::new(env!("CARGO_BIN_EXE_naturalc"))
         .arg("tests/fixtures/malformed_missing_main.json")

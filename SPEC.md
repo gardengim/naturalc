@@ -1288,6 +1288,105 @@ ways ("if the number is NOT negative", "the opposite of this condition").
 `src/frontend/prompt.rs` (new `Expr` shape + few-shot example),
 `tests/fixtures/*`, `tests/hir_validate.rs`, `tests/e2e_backend.rs`.
 
+## Void Function Calls as Statements (Post-MVP, confirmed 2026-07-17)
+
+**Objective:** `print(...)` and `exit(...)` are today the *only* two
+expressions `hir::validate` accepts in bare-statement position
+(`Stmt::Expr`) -- every other call, including a call to a user-defined or
+imported function whose `ret_ty` is `unit`, is rejected there with
+"expression statement must be a call to `print` or `exit`". `Stmt::Let`
+separately rejects binding a `unit`-typed value. Between the two, the HIR
+schema happily lets a module declare a function or `imports` entry with
+`ret_ty: unit` (nothing stops it), but there is no way to actually *call*
+it -- not as a statement, not via `let`. `lower::lower_expr`'s general
+`Expr::Call` arm confirms this isn't just a validation gap: it already has
+an explicit `LowerError::Unsupported("calling `{callee}`, which returns
+unit, as a sub-expression is not yet supported")` branch, so even if HIR
+validation let it through, lowering has no path for it either. This is a
+real, unconditional dead end in the language today (confirmed by code
+inspection, not a hypothetical edge case) -- a void-returning helper
+(logging, a side-effecting setup routine) is exactly the kind of function
+plain-English input naturally describes, and today it can be declared but
+never invoked.
+
+- **Generalize the `Stmt::Expr` rule** from "callee is literally `print`
+  or `exit`" to "the call's declared `ty` is `unit`". `print`/`exit` both
+  already type as `unit` (validated by their existing arity/type checks),
+  so this change *subsumes* the two special cases rather than adding a
+  third one alongside them -- the `callee == PRINT_INTRINSIC ||
+  callee == EXIT_INTRINSIC` match in `hir::validate_function_body`'s
+  `Stmt::Expr` arm becomes a single `Expr::Call { ty, .. } if *ty ==
+  Ty::Unit` check. Any non-`Call` expression, or a `Call` whose `ty` is
+  not `unit`, remains rejected in statement position exactly as today --
+  this feature does not touch the (separate, more permissive) question of
+  discarding a non-`unit` return value.
+- **No restriction on which function may be called this way** -- local or
+  imported, any name other than the `print`/`to_str`/`exit` intrinsics
+  (already reserved identifiers). This already type-checks today for
+  *declaring* a `unit`-returning function; only the *calling* side is
+  gapped.
+- **Lowering:** `lower_stmt_expr` (`src/lower.rs`) gains a third arm
+  alongside its existing `print`/`exit` cases: for any other `Expr::Call`
+  whose callee resolves to a `unit`-returning function, lower each
+  argument the same way the general `Expr::Call` sub-expression path
+  already does, then emit `call void @{callee}({args})` with no
+  destination register (LLVM void calls produce no SSA value, so there is
+  nothing to bind). No new libc declarations, no new traps, no change to
+  `print`/`exit`'s own dedicated lowering.
+- **A `unit`-typed call remains illegal everywhere else** -- `let`,
+  `assign`, `return`, a function argument, or nested inside another
+  expression -- exactly as it is today (`check_value_ty`'s existing `unit`
+  ban, and `lower_expr`'s existing "not yet supported" error for a
+  sub-expression call). This feature closes the "declared but uncallable"
+  gap without opening up `unit` as a general first-class value.
+
+**Acceptance criteria:**
+- [x] A call to a local or imported `unit`-returning function is legal as
+      a bare statement (`Stmt::Expr`); `print`/`exit` continue to work via
+      the same generalized check, not a parallel special case
+- [x] A non-`Call` expression statement (e.g. a bare `Binary`/`Unary`
+      expression with no call) is still a semantic error, same message
+      shape as today
+- [x] A `Call` statement whose `ty` is not `unit` (calling an `i64`-
+      returning function and discarding the result) is still a semantic
+      error -- this feature does not relax that
+- [x] A `unit`-typed call used in `let`, as a function argument, or nested
+      inside another expression is still a semantic error (`let`'s
+      existing `unit`-ban test continues to pass unchanged)
+- [x] Lowering emits `call void @{callee}({args})` for a non-intrinsic
+      `unit`-returning call in statement position, with at least one
+      lowering unit test
+- [x] A two-module e2e fixture (an imported `unit`-returning helper,
+      called as a bare statement from `main`) compiles, links, and runs
+      correctly
+- [ ] `SYSTEM_PROMPT` updated to state the generalized rule (any
+      `unit`-typed call, not just `print`/`exit`, may appear as a bare
+      statement); prompt/schema sync tests unaffected (no new `Expr`/`Ty`
+      variant, just a widened validation rule)
+- [x] `cargo test` offline-green; clippy clean
+
+**Boundaries specific to this feature:**
+- **Always:** keep the generalized `Stmt::Expr` check exact -- `ty ==
+  Ty::Unit`, not "callee is not `print`/`exit`" or any other proxy that
+  could accidentally admit a non-`unit` call.
+- **Ask first:** allowing a *non*-`unit`-returning call to appear as a
+  bare statement (discarding its result) -- that's a materially different,
+  broader relaxation (silently dropping a computed value is exactly the
+  kind of thing worth a deliberate decision, not a side effect of this
+  bug-fix-shaped feature) and is explicitly out of scope here.
+- **Never:** introduce a placeholder/sentinel "unit value" or any other
+  mechanism to make `unit` usable as an ordinary first-class sub-
+  expression -- there is no allocation-free way to give `unit` a
+  meaningful runtime representation, and doing so isn't needed to close
+  this gap; the fix is entirely about where a `unit`-typed call is
+  syntactically legal, not about giving `unit` a value.
+
+**Dependencies:** none. **Files likely touched:** `src/hir.rs`
+(`Stmt::Expr` validation in `validate_function_body`), `src/lower.rs`
+(`lower_stmt_expr`'s new arm), `src/frontend/prompt.rs` (generalized-rule
+wording), `tests/fixtures/*` (new fixture with an imported `unit`-returning
+helper), `tests/hir_validate.rs`, `tests/e2e_backend.rs`.
+
 ## Project Structure
 
 ```

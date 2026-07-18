@@ -3,7 +3,9 @@ use std::time::Instant;
 
 use clap::Parser;
 use naturalc::cli::{Args, EmitKind};
-use naturalc::frontend::{self, CacheOutcome, CachingFrontend, Frontend, FrontendError, FrontendOutput, TokenUsage};
+use naturalc::frontend::{
+    self, CacheOutcome, CachingFrontend, Frontend, FrontendError, FrontendOutput, TokenUsage,
+};
 use naturalc::{hir, link, pipeline};
 
 /// Where `CachingFrontend` reads/writes cache entries, relative to the
@@ -39,7 +41,7 @@ fn main() {
     ));
 
     if should_use_cache(&args) {
-        let cached = CachingFrontend::new(built_frontend, CACHE_DIR);
+        let cached = CachingFrontend::new(built_frontend, CACHE_DIR, args.verbose);
         run_backend(&args, &cached);
     } else {
         run_backend(&args, built_frontend.as_ref());
@@ -74,7 +76,21 @@ fn load_dotenv() {
 /// `frontend::select_provider_from`'s pattern of separating a decision from
 /// the side effects (constructing `CachingFrontend`, touching disk) around it.
 fn should_use_cache(args: &Args) -> bool {
-    !args.no_cache
+    if args.no_cache {
+        return false;
+    }
+    if let Ok(metadata) = std::fs::symlink_metadata(CACHE_DIR)
+        && metadata.is_symlink()
+    {
+        if args.verbose {
+            eprintln!(
+                "naturalc: cache disabled because `{}` is a symlink",
+                CACHE_DIR
+            );
+        }
+        return false;
+    }
+    true
 }
 
 /// Unwrap `result`, or print it as `naturalc: {e}` and exit(1) -- the
@@ -98,7 +114,12 @@ fn print_model_list(provider: Option<naturalc::frontend::Provider>) {
     let listing = exit_on_error(frontend::list_models(provider));
     for (provider, models) in listing {
         for model in models {
-            println!("{}: {} — {}", provider.as_str(), model.name, model.description);
+            println!(
+                "{}: {} — {}",
+                provider.as_str(),
+                model.name,
+                model.description
+            );
         }
     }
 }
@@ -116,7 +137,11 @@ struct HirJsonFrontend;
 impl Frontend for HirJsonFrontend {
     fn compile_to_hir(&self, source: &str, file: &str) -> Result<FrontendOutput, FrontendError> {
         hir::parse_module(source)
-            .map(|hir| FrontendOutput { hir, diagnostics: Vec::new(), usage: None })
+            .map(|hir| FrontendOutput {
+                hir,
+                diagnostics: Vec::new(),
+                usage: None,
+            })
             .map_err(|e| FrontendError::Failed(format!("{file}: error: {e}")))
     }
 }
@@ -133,7 +158,10 @@ fn stem_output_path(input: &Path, extension: &str) -> PathBuf {
 
 fn report_token_usage(usage: Option<TokenUsage>) {
     match usage {
-        Some(u) => eprintln!("naturalc: token usage: {} input, {} output", u.input_tokens, u.output_tokens),
+        Some(u) => eprintln!(
+            "naturalc: token usage: {} input, {} output",
+            u.input_tokens, u.output_tokens
+        ),
         None => eprintln!("naturalc: token usage: n/a (no live LLM call)"),
     }
 }
@@ -179,14 +207,18 @@ fn run_backend(args: &Args, frontend: &dyn Frontend) {
     }
 
     let frontend_start = Instant::now();
-    let (irs, diagnostics, usage) = exit_on_error(pipeline::compile_modules_to_ir(frontend, &sources));
+    let (irs, diagnostics, usage) =
+        exit_on_error(pipeline::compile_modules_to_ir(frontend, &sources));
 
     for diagnostic in &diagnostics {
         eprintln!("{diagnostic}");
     }
 
     if args.verbose {
-        eprintln!("naturalc: frontend + lowering: {:?}", frontend_start.elapsed());
+        eprintln!(
+            "naturalc: frontend + lowering: {:?}",
+            frontend_start.elapsed()
+        );
         report_cache_outcomes(frontend, &sources);
         report_token_usage(usage);
     }
@@ -222,7 +254,11 @@ fn run_backend(args: &Args, frontend: &dyn Frontend) {
 
     let link_start = Instant::now();
     let ir_refs: Vec<&str> = irs.iter().map(|(_file, ir)| ir.as_str()).collect();
-    exit_on_error(link::link_modules_with_opt(&ir_refs, &args.output, args.opt_level));
+    exit_on_error(link::link_modules_with_opt(
+        &ir_refs,
+        &args.output,
+        args.opt_level,
+    ));
     // Only now -- lowered *and* successfully linked by clang -- are these
     // files' frontend responses worth caching; see `Frontend::commit`'s
     // doc comment. A clang failure above exits the process first, so this
@@ -240,7 +276,8 @@ fn run_backend(args: &Args, frontend: &dyn Frontend) {
 /// module's validated HIR as pretty-printed JSON to stdout.
 fn run_emit_hir(args: &Args, frontend: &dyn Frontend, sources: &[(String, String)]) {
     let frontend_start = Instant::now();
-    let (modules, diagnostics, usage) = exit_on_error(pipeline::compile_modules_to_hir(frontend, sources));
+    let (modules, diagnostics, usage) =
+        exit_on_error(pipeline::compile_modules_to_hir(frontend, sources));
 
     for diagnostic in &diagnostics {
         eprintln!("{diagnostic}");

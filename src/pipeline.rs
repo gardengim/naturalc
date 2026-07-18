@@ -19,6 +19,14 @@ use crate::{hir, link, lower};
 /// before giving up with a compile error. `2` means up to 3 total attempts.
 pub const MAX_FRONTEND_RETRIES: usize = 2;
 
+/// Backoff before the first retry (doubles, capped at 16s, on each
+/// subsequent attempt). Near-zero under `cargo test` so retry tests don't
+/// spend real wall-clock time sleeping.
+#[cfg(not(test))]
+const INITIAL_RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(1);
+#[cfg(test)]
+const INITIAL_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(1);
+
 /// Errors that stop the pipeline before a binary is produced.
 #[derive(Debug, Error)]
 pub enum PipelineError {
@@ -104,13 +112,24 @@ pub fn compile_modules_to_hir<F: Frontend + ?Sized>(
         let mut last_failure = String::new();
         let mut frontend_output = None;
 
-        for _ in 0..=MAX_FRONTEND_RETRIES {
+        let mut retry_delay = INITIAL_RETRY_DELAY;
+        for attempt in 0..=MAX_FRONTEND_RETRIES {
             match frontend.compile_to_hir(source, file) {
                 Ok(out) => {
                     frontend_output = Some(out);
                     break;
                 }
-                Err(FrontendError::Failed(message)) => last_failure = message,
+                Err(FrontendError::Retryable(message)) => {
+                    last_failure = message;
+                    if attempt < MAX_FRONTEND_RETRIES {
+                        std::thread::sleep(retry_delay);
+                        retry_delay = std::cmp::min(retry_delay * 2, std::time::Duration::from_secs(16));
+                    }
+                }
+                Err(FrontendError::Failed(message)) => {
+                    last_failure = message;
+                    break;
+                }
             }
         }
 

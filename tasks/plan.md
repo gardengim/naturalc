@@ -209,6 +209,13 @@ wire-format open question resolved first — see SPEC Open Question 4).
 - [x] Task 40: `SYSTEM_PROMPT` update for `Expr::Unary`
 - [~] Checkpoint Q: feature complete (offline criteria met; live check pending)
 
+### Phase 14: Void function calls as statements (post-MVP; SPEC "Void Function Calls as Statements", confirmed 2026-07-17)
+
+- [x] Task 41: Generalize `Stmt::Expr` validation + lowering for any `unit`-returning call
+- [x] Checkpoint R: backend complete
+- [ ] Task 42: `SYSTEM_PROMPT` update for the generalized statement rule
+- [ ] Checkpoint S: feature complete
+
 ## Task Details
 
 ---
@@ -2046,6 +2053,110 @@ update.
 - [ ] Live check (user-run, same protocol as every prior checkpoint): a
       plain-English input using negative numbers or "not"/"opposite of"
       phrasing produces correct `Unary` HIR from a real provider
+
+---
+
+## Task 41: Generalize `Stmt::Expr` validation + lowering for any `unit`-returning call
+
+**Description:** In `hir::validate_function_body`'s `Stmt::Expr` arm
+(`src/hir.rs`), replace the `Expr::Call { callee, .. } if callee ==
+PRINT_INTRINSIC || callee == EXIT_INTRINSIC` match with `Expr::Call { ty,
+.. } if *ty == Ty::Unit`. `print`/`exit` already type as `unit` via their
+existing arity/type checks, so this is a strict generalization, not a
+parallel special case -- no separate carve-out needed for the two
+intrinsics. Everything else about `Stmt::Expr` validation (calling
+`validate_expr` first, rejecting non-`Call` expressions and non-`unit`
+`Call`s) is unchanged. In `lower::lower_stmt_expr` (`src/lower.rs`), add a
+third arm after the existing `print`/`exit` cases: for any other
+`Expr::Call`, look up the callee's signature in `ctx.function_sigs`
+(mirrors `lower_expr`'s general `Expr::Call` arm), lower each argument via
+`lower_expr` the same way, and emit `call void @{callee}({args})` with no
+destination register bound (a `unit`-returning call by construction has
+`ret_ty == Ty::Unit`, so there is no LLVM value to capture). Add a new
+fixture (e.g. `tests/fixtures/void_call_statement.json`): a two-module
+program where one module `imports` a `unit`-returning helper and calls it
+as a bare statement from `main`, alongside a `print` so the e2e test can
+assert the helper's side effect (its own `print`) actually ran. Extend
+`tests/hir_validate.rs` with cases for: a `unit`-returning local function
+call as a statement (accepted), a non-`unit`-returning call as a statement
+(still rejected, same message as today), and a bare non-`Call` expression
+statement (still rejected). Extend `tests/e2e_backend.rs` with the new
+fixture's compile-link-run assertion.
+
+**Acceptance criteria:**
+- [x] A call to a local or imported `unit`-returning function validates in
+      `Stmt::Expr` position; `print`/`exit` continue to validate via the
+      same generalized `ty == Ty::Unit` check
+- [x] A non-`Call` expression statement is still a semantic error
+      (`malformed_void_call_non_call_statement.json`)
+- [x] A `Call` statement whose `ty` is not `unit` is still a semantic error
+      (`malformed_void_call_discards_return_value.json`)
+- [x] A `unit`-typed call in `let`, as a function argument, or nested
+      inside another expression is still a semantic error (existing tests
+      covering this continue to pass unmodified)
+- [x] Lowering emits `call void @{callee}({args})` for a non-intrinsic
+      `unit`-returning statement call, with at least one lowering unit test
+      (`lowered_ir_contains_a_void_call_statement_with_no_destination_register`)
+- [x] `void_call_app.json`/`void_call_helper.json` (two-module fixture)
+      parses, validates, compiles, links, and runs correctly, proving the
+      called function's side effect actually executed
+- [x] `cargo test` offline-green; clippy clean
+
+**Dependencies:** none.
+**Files likely touched:** `src/hir.rs`, `src/lower.rs`,
+`tests/fixtures/*`, `tests/hir_validate.rs`, `tests/e2e_backend.rs`
+**Estimated scope:** S
+
+---
+
+## Checkpoint R: Void function calls backend complete
+
+- [x] `cargo test` offline-green (172 lib + 2 + 7 + 30 + 65); clippy
+      clean; new fixture's e2e passes
+- [x] The new lowering arm has at least one lowering test (Checkpoint B's
+      invariant, carried forward)
+- [x] Autonomous-mode review: no anomalies, no blockers -- proceed to
+      Task 42 (`SYSTEM_PROMPT` update)
+
+---
+
+## Task 42: `SYSTEM_PROMPT` update for the generalized statement rule
+
+**Description:** Update `SYSTEM_PROMPT`'s existing description of
+`Stmt::Expr`/bare-statement calls (currently states the rule as "only
+`print`/`exit` may appear as a bare statement") to the generalized rule:
+any call to a `unit`-returning function -- built-in (`exit`) or
+user-defined/imported -- may appear as a bare statement; a call to a
+function that returns a value may not (its result must be captured via
+`let` or used some other way). No new `Expr`/`Ty` variant is introduced by
+Task 41, so no change is needed to `expr_kind_name`, `every_expr()`, or any
+other no-wildcard exhaustive-match helper in `prompt.rs` -- this task is
+prose-only plus, if it reads more clearly, a small few-shot example using
+an imported void helper called as a statement.
+
+**Acceptance criteria:**
+- [ ] `SYSTEM_PROMPT` states the generalized bare-statement rule, not the
+      old `print`/`exit`-only wording
+- [ ] (Optional) a few-shot example demonstrates a non-intrinsic
+      `unit`-returning call used as a bare statement
+- [ ] `cargo test` offline-green; clippy clean (no schema/prompt sync test
+      regressions, since no new `Expr`/`Ty` variant was added)
+
+**Dependencies:** Task 41.
+**Files likely touched:** `src/frontend/prompt.rs`
+**Estimated scope:** S
+
+---
+
+## Checkpoint S: Void function calls feature complete
+
+- [ ] All acceptance criteria in SPEC.md's "Void Function Calls as
+      Statements" section checked off
+- [ ] `cargo test` offline-green; clippy clean
+- [ ] Live check (user-run, same protocol as every prior checkpoint): a
+      plain-English input describing a void helper (e.g. "log a message,
+      then compute and print the result") produces a statement-position
+      call to it, not a validation error
 
 ---
 

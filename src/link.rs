@@ -4,10 +4,11 @@
 //! them all -- against libc, and against each other for any cross-module
 //! symbol references -- into a single native executable.
 
-use std::path::{Path, PathBuf};
+use std::io::Write;
+use std::path::Path;
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
 
+use tempfile::NamedTempFile;
 use thiserror::Error;
 
 /// Errors produced while linking LLVM IR into a native executable.
@@ -59,14 +60,9 @@ fn run_clang(
     opt_level: u8,
     object_only: bool,
 ) -> Result<(), LinkError> {
-    let mut ir_paths = Vec::with_capacity(irs.len());
+    let mut ir_files = Vec::with_capacity(irs.len());
     for ir in irs {
-        let path = unique_temp_path(".ll");
-        if let Err(e) = std::fs::write(&path, ir) {
-            cleanup(&ir_paths);
-            return Err(LinkError::Io(e));
-        }
-        ir_paths.push(path);
+        ir_files.push(write_temp_ir(ir)?);
     }
 
     let mut cmd = Command::new(clang_bin);
@@ -74,13 +70,13 @@ fn run_clang(
     if object_only {
         cmd.arg("-c");
     }
-    for path in &ir_paths {
-        cmd.arg(path);
+    for file in &ir_files {
+        cmd.arg(file.path());
     }
     cmd.arg("-o").arg(output);
     let run = cmd.output();
 
-    cleanup(&ir_paths);
+    drop(ir_files);
 
     let result = match run {
         Ok(o) => o,
@@ -96,16 +92,10 @@ fn run_clang(
     Ok(())
 }
 
-fn cleanup(paths: &[PathBuf]) {
-    for path in paths {
-        let _ = std::fs::remove_file(path);
-    }
-}
-
-fn unique_temp_path(suffix: &str) -> PathBuf {
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let id = COUNTER.fetch_add(1, Ordering::Relaxed);
-    std::env::temp_dir().join(format!("naturalc-{}-{id}{suffix}", std::process::id()))
+fn write_temp_ir(ir: &str) -> Result<NamedTempFile, LinkError> {
+    let mut file = NamedTempFile::with_suffix(".ll")?;
+    file.write_all(ir.as_bytes())?;
+    Ok(file)
 }
 
 #[cfg(test)]
@@ -114,14 +104,26 @@ mod tests {
 
     #[test]
     fn missing_clang_binary_is_a_clear_error_not_a_panic() {
-        let output = unique_temp_path(".out");
+        let output = tempfile::Builder::new().suffix(".out").tempfile().unwrap();
         let result = run_clang(
             &["; empty module\n"],
-            &output,
+            output.path(),
             "naturalc-definitely-not-a-real-binary-xyz",
             0,
             false,
         );
         assert!(matches!(result, Err(LinkError::ClangNotFound)));
+    }
+
+    #[test]
+    fn llvm_temp_file_is_removed_when_dropped() {
+        let path = {
+            let file = write_temp_ir("; empty module\n").unwrap();
+            assert!(file.path().exists());
+            assert_eq!(file.path().extension().and_then(|ext| ext.to_str()), Some("ll"));
+            file.path().to_owned()
+        };
+
+        assert!(!path.exists());
     }
 }

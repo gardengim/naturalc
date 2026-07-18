@@ -408,6 +408,49 @@ pub fn validate_linkage(modules: &[Module]) -> Result<(), HirError> {
     Ok(())
 }
 
+
+/// HIR identifiers use a deliberately conservative subset shared by module,
+/// type, function, local, and label names. Keeping the grammar ASCII-only
+/// makes the HIR's textual LLVM lowering and diagnostics unambiguous.
+fn check_identifier(name: &str, context: &str) -> Result<(), HirError> {
+    if name.is_empty() {
+        return Err(HirError::Semantic(format!("{context} `{name}` is not a valid identifier")));
+    }
+    let mut chars = name.chars();
+    let first = chars.next().unwrap();
+    if !first.is_ascii_alphabetic() && first != '_' {
+        return Err(HirError::Semantic(format!(
+            "{context} `{name}` is not a valid identifier; expected [A-Za-z_][A-Za-z0-9_]*"
+        )));
+    }
+    for c in chars {
+        if !c.is_ascii_alphanumeric() && c != '_' {
+            return Err(HirError::Semantic(format!(
+                "{context} `{name}` is not a valid identifier; expected [A-Za-z_][A-Za-z0-9_]*"
+            )));
+        }
+    }
+    if matches!(name, PRINT_INTRINSIC | TO_STR_INTRINSIC | EXIT_INTRINSIC | "printf" | "abort" | "malloc" | "strtoll" | "strtod" | "dprintf" | "strcmp") {
+        return Err(HirError::Semantic(format!("{context} `{name}` conflicts with a built-in intrinsic or runtime symbol")));
+    }
+    // Reserved label name
+    if name == "entry" {
+        return Err(HirError::Semantic(format!("{context} `{name}` is a reserved compiler symbol")));
+    }
+    Ok(())
+}
+
+fn check_value_ty(ty: &Ty, context: &str) -> Result<(), HirError> {
+    if *ty == Ty::Unit {
+        return Err(HirError::Semantic(format!("{context} cannot have type unit")));
+    }
+    match ty {
+        Ty::Array { elem, .. } => check_value_ty(elem, context),
+        Ty::Box(inner) => check_value_ty(inner, context),
+        _ => Ok(())
+    }
+}
+
 /// Run semantic checks over an already-deserialized module: every call
 /// target resolves to a known function (module-local, imported, or the
 /// `print` intrinsic) with matching arity; every variable reference and
@@ -416,8 +459,11 @@ pub fn validate_linkage(modules: &[Module]) -> Result<(), HirError> {
 /// type matches what the operator actually produces; and every literal's
 /// declared type matches its own kind.
 pub fn validate(module: &Module) -> Result<(), HirError> {
+    check_identifier(&module.name, "module name")?;
+
     let mut adt_sigs: HashMap<&str, &AdtDef> = HashMap::new();
     for def in &module.adts {
+        check_identifier(&def.name, "ADT name")?;
         if adt_sigs.insert(def.name.as_str(), def).is_some() {
             return Err(HirError::Semantic(format!(
                 "duplicate ADT definition `{}`",
@@ -427,6 +473,7 @@ pub fn validate(module: &Module) -> Result<(), HirError> {
 
         let mut variant_names: HashSet<&str> = HashSet::new();
         for variant in &def.variants {
+            check_identifier(&variant.name, &format!("ADT `{}` variant name", def.name))?;
             if !variant_names.insert(variant.name.as_str()) {
                 return Err(HirError::Semantic(format!(
                     "ADT `{}`: duplicate variant `{}`",
@@ -435,6 +482,8 @@ pub fn validate(module: &Module) -> Result<(), HirError> {
             }
             let mut field_names: HashSet<&str> = HashSet::new();
             for field in &variant.fields {
+                check_identifier(&field.name, &format!("ADT `{}` variant `{}` field name", def.name, variant.name))?;
+                check_value_ty(&field.ty, &format!("ADT `{}` variant `{}` field `{}`", def.name, variant.name, field.name))?;
                 if !field_names.insert(field.name.as_str()) {
                     return Err(HirError::Semantic(format!(
                         "ADT `{}` variant `{}`: duplicate field `{}`",
@@ -460,19 +509,57 @@ pub fn validate(module: &Module) -> Result<(), HirError> {
         check_no_self_reference(&def.name, &adt_sigs)?;
     }
 
-    let local_sigs: HashMap<&str, (Vec<Ty>, Ty)> = module
-        .functions
-        .iter()
-        .map(|f| (f.name.as_str(), (f.params.iter().map(|p| p.ty.clone()).collect(), f.ret_ty.clone())))
-        .collect();
-    let import_sigs: HashMap<&str, (Vec<Ty>, Ty)> = module
-        .imports
-        .iter()
-        .map(|i| (i.name.as_str(), (i.params.clone(), i.ret_ty.clone())))
-        .collect();
+    let mut export_names: HashSet<&str> = HashSet::new();
+    for export in &module.exports {
+        check_identifier(export, "export name")?;
+        if !export_names.insert(export.as_str()) {
+            return Err(HirError::Semantic(format!("duplicate export `{export}`")));
+        }
+    }
+
+    let mut import_names: HashSet<&str> = HashSet::new();
+    let mut import_sigs: HashMap<&str, (Vec<Ty>, Ty)> = HashMap::new();
+    for import in &module.imports {
+        check_identifier(&import.name, "import name")?;
+        for param_ty in &import.params {
+            check_value_ty(param_ty, &format!("import `{}` parameter", import.name))?;
+            check_ty_resolves(param_ty, &adt_sigs, &format!("import `{}` parameter", import.name))?;
+        }
+        check_ty_resolves(&import.ret_ty, &adt_sigs, &format!("import `{}` return type", import.name))?;
+        
+        if import_names.insert(import.name.as_str()) {
+            import_sigs.insert(import.name.as_str(), (import.params.clone(), import.ret_ty.clone()));
+        } else {
+            return Err(HirError::Semantic(format!("duplicate import `{}`", import.name)));
+        }
+    }
+
+    let mut function_names: HashSet<&str> = HashSet::new();
+    let mut local_sigs: HashMap<&str, (Vec<Ty>, Ty)> = HashMap::new();
+    for f in &module.functions {
+        if f.name != "main" {
+            check_identifier(&f.name, "function name")?;
+        }
+        if !function_names.insert(f.name.as_str()) {
+            return Err(HirError::Semantic(format!("duplicate function `{}`", f.name)));
+        }
+        if import_names.contains(f.name.as_str()) {
+            return Err(HirError::Semantic(format!("function `{}` collides with an import of the same name", f.name)));
+        }
+        local_sigs.insert(f.name.as_str(), (f.params.iter().map(|p| p.ty.clone()).collect(), f.ret_ty.clone()));
+    }
 
     for function in &module.functions {
+        let mut parameter_names: HashSet<&str> = HashSet::new();
         for param in &function.params {
+            check_identifier(&param.name, &format!("function `{}` parameter name", function.name))?;
+            if !parameter_names.insert(param.name.as_str()) {
+                return Err(HirError::Semantic(format!(
+                    "function `{}`: duplicate parameter `{}`",
+                    function.name, param.name
+                )));
+            }
+            check_value_ty(&param.ty, &format!("function `{}` param `{}`", function.name, param.name))?;
             check_ty_resolves(
                 &param.ty,
                 &adt_sigs,
@@ -494,6 +581,12 @@ pub fn validate(module: &Module) -> Result<(), HirError> {
                 }
             }
         }
+        if function.name == "main" && function.ret_ty != Ty::I64 {
+            return Err(HirError::Semantic(format!(
+                "function `main` must return i64, got {:?}",
+                function.ret_ty
+            )));
+        }
         check_ty_resolves(
             &function.ret_ty,
             &adt_sigs,
@@ -512,6 +605,7 @@ pub fn validate(module: &Module) -> Result<(), HirError> {
             &import_sigs,
             &adt_sigs,
             &function.name,
+            &function.ret_ty,
         )?;
     }
     Ok(())
@@ -639,15 +733,17 @@ fn validate_function_body<'a>(
     import_sigs: &HashMap<&str, (Vec<Ty>, Ty)>,
     adt_sigs: &HashMap<&str, &AdtDef>,
     in_function: &str,
+    ret_ty_ctx: &Ty,
 ) -> Result<(), HirError> {
     let mut labels: HashSet<&str> = HashSet::new();
     for stmt in body {
-        if let Stmt::Label { name } = stmt
-            && !labels.insert(name.as_str())
-        {
-            return Err(HirError::Semantic(format!(
-                "in function `{in_function}`: duplicate label `{name}`"
-            )));
+        if let Stmt::Label { name } = stmt {
+            check_identifier(name, &format!("in function `{in_function}`: label"))?;
+            if !labels.insert(name.as_str()) {
+                return Err(HirError::Semantic(format!(
+                    "in function `{in_function}`: duplicate label `{name}`"
+                )));
+            }
         }
     }
 
@@ -679,12 +775,45 @@ fn validate_function_body<'a>(
             }
             Stmt::Expr { expr } => {
                 validate_expr(expr, scope, local_sigs, import_sigs, adt_sigs, in_function, false)?;
+                match expr {
+                    Expr::Call { ty, .. } if *ty == Ty::Unit => {}
+                    _ => {
+                        return Err(HirError::Semantic(format!(
+                            "in function `{in_function}`: expression statement must be a call to a function that returns unit"
+                        )));
+                    }
+                }
             }
             Stmt::Return { value: Some(expr) } => {
+                if *ret_ty_ctx == Ty::Unit {
+                    return Err(HirError::Semantic(format!(
+                        "in function `{in_function}`: returning a value in a unit function"
+                    )));
+                }
                 validate_expr(expr, scope, local_sigs, import_sigs, adt_sigs, in_function, false)?;
+                if expr.ty() != *ret_ty_ctx {
+                    return Err(HirError::Semantic(format!(
+                        "in function `{in_function}`: returned value of type {:?} does not match function return type {:?}",
+                        expr.ty(), ret_ty_ctx
+                    )));
+                }
             }
-            Stmt::Return { value: None } => {}
+            Stmt::Return { value: None } => {
+                if *ret_ty_ctx != Ty::Unit {
+                    return Err(HirError::Semantic(format!(
+                        "in function `{in_function}`: expected return value of type {:?}",
+                        ret_ty_ctx
+                    )));
+                }
+            }
             Stmt::Let { name, ty, value } => {
+                check_identifier(name, &format!("in function `{in_function}`: let `{name}`"))?;
+                if scope.contains_key(name.as_str()) {
+                    return Err(HirError::Semantic(format!(
+                        "in function `{in_function}`: duplicate local `{name}`"
+                    )));
+                }
+                check_value_ty(ty, &format!("in function `{in_function}`: let `{name}`"))?;
                 check_ty_resolves(ty, adt_sigs, &format!("in function `{in_function}`: let `{name}`"))?;
                 validate_expr(value, scope, local_sigs, import_sigs, adt_sigs, in_function, false)?;
                 if *ty == Ty::Unit {
@@ -784,6 +913,11 @@ fn validate_expr(
         },
         Expr::Call { callee, args, ty } => {
             if callee == PRINT_INTRINSIC {
+                if *ty != Ty::Unit {
+                    return Err(HirError::Semantic(format!(
+                        "in function `{in_function}`: `print` call declared as returning {ty:?}, expected unit"
+                    )));
+                }
                 if args.len() != 1 {
                     return Err(HirError::Semantic(format!(
                         "in function `{in_function}`: `print` expects 1 argument(s), got {}",
@@ -855,6 +989,7 @@ fn validate_expr(
             }
 
             for arg in args {
+                check_value_ty(&arg.ty(), &format!("in function `{in_function}`: call argument"))?;
                 validate_expr(arg, scope, local_sigs, import_sigs, adt_sigs, in_function, false)?;
             }
 
@@ -1150,6 +1285,7 @@ fn validate_expr(
         }
         Expr::Box { value, ty } => {
             validate_expr(value, scope, local_sigs, import_sigs, adt_sigs, in_function, false)?;
+            check_value_ty(&value.ty(), &format!("in function `{in_function}`: boxed value"))?;
             let expected_ty = Ty::Box(Box::new(value.ty()));
             if *ty != expected_ty {
                 return Err(HirError::Semantic(format!(

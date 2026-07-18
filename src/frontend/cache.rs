@@ -42,6 +42,7 @@ pub struct CachingFrontend<F: Frontend> {
     inner: F,
     cache_dir: PathBuf,
     prompt: &'static str,
+    verbose: bool,
     log: RefCell<HashMap<String, CacheOutcome>>,
     /// A cache-miss response staged in memory, keyed by `file`, not yet
     /// written to disk -- `compile_to_hir` populates this on a miss instead
@@ -54,18 +55,24 @@ pub struct CachingFrontend<F: Frontend> {
 
 impl<F: Frontend> CachingFrontend<F> {
     /// `cache_dir` need not exist yet -- it's created on the first write.
-    pub fn new(inner: F, cache_dir: impl Into<PathBuf>) -> Self {
-        Self::with_prompt(inner, cache_dir, SYSTEM_PROMPT)
+    pub fn new(inner: F, cache_dir: impl Into<PathBuf>, verbose: bool) -> Self {
+        Self::with_prompt(inner, cache_dir, SYSTEM_PROMPT, verbose)
     }
 
     /// Like [`Self::new`], but lets the cache-key prompt be overridden.
     /// Used by tests to simulate a `SYSTEM_PROMPT` edit without touching
     /// the real constant; production code always goes through [`Self::new`].
-    fn with_prompt(inner: F, cache_dir: impl Into<PathBuf>, prompt: &'static str) -> Self {
+    fn with_prompt(
+        inner: F,
+        cache_dir: impl Into<PathBuf>,
+        prompt: &'static str,
+        verbose: bool,
+    ) -> Self {
         Self {
             inner,
             cache_dir: cache_dir.into(),
             prompt,
+            verbose,
             log: RefCell::new(HashMap::new()),
             pending: RefCell::new(HashMap::new()),
         }
@@ -78,7 +85,8 @@ impl<F: Frontend> CachingFrontend<F> {
     }
 
     fn entry_path(&self, source: &str, prompt: &str) -> PathBuf {
-        self.cache_dir.join(format!("{:016x}.json", cache_key(source, prompt)))
+        self.cache_dir
+            .join(format!("{:016x}.json", cache_key(source, prompt)))
     }
 
     fn record(&self, file: &str, outcome: CacheOutcome) {
@@ -90,7 +98,9 @@ impl<F: Frontend> Frontend for CachingFrontend<F> {
     fn compile_to_hir(&self, source: &str, file: &str) -> Result<FrontendOutput, FrontendError> {
         let path = self.entry_path(source, self.prompt);
 
-        let cached = std::fs::read_to_string(&path).ok().and_then(|text| decode_entry(&text, file));
+        let cached = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|text| decode_entry(&text, file));
         if let Some(output) = cached {
             self.record(file, CacheOutcome::Hit);
             return Ok(output);
@@ -104,7 +114,9 @@ impl<F: Frontend> Frontend for CachingFrontend<F> {
         // the same file (a frontend retry) simply overwrites this entry;
         // only the eventually-successful attempt's output should ever be
         // eligible to persist.
-        self.pending.borrow_mut().insert(file.to_string(), (path, output.clone()));
+        self.pending
+            .borrow_mut()
+            .insert(file.to_string(), (path, output.clone()));
         Ok(output)
     }
 
@@ -116,7 +128,11 @@ impl<F: Frontend> Frontend for CachingFrontend<F> {
         if let Some((path, output)) = self.pending.borrow_mut().remove(file) {
             // Best-effort: a cache write failure (permissions, disk full)
             // must never fail the compile that just succeeded.
-            let _ = write_entry(&path, &output);
+            if let Err(e) = write_entry(&path, &output)
+                && self.verbose
+            {
+                eprintln!("naturalc: cache write failed for `{}`: {e}", path.display());
+            }
         }
     }
 }
@@ -179,15 +195,39 @@ fn decode_entry(text: &str, file: &str) -> Option<FrontendOutput> {
         })
         .collect::<Option<Vec<_>>>()?;
 
-    Some(FrontendOutput { hir, diagnostics, usage: None })
+    Some(FrontendOutput {
+        hir,
+        diagnostics,
+        usage: None,
+    })
 }
 
 fn write_entry(path: &Path, output: &FrontendOutput) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+
+    // Reject if parent is a symlink
+    if let Ok(meta) = std::fs::symlink_metadata(parent)
+        && meta.is_symlink()
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "cache directory is a symlink",
+        ));
     }
-    let hir = serde_json::to_value(&output.hir)
-        .map_err(|e| std::io::Error::other(e.to_string()))?;
+    std::fs::create_dir_all(parent)?;
+
+    // Reject if destination path is a symlink
+    if let Ok(meta) = std::fs::symlink_metadata(path)
+        && meta.is_symlink()
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "cache entry path is a symlink",
+        ));
+    }
+
+    let hir =
+        serde_json::to_value(&output.hir).map_err(|e| std::io::Error::other(e.to_string()))?;
     let diagnostics = output
         .diagnostics
         .iter()
@@ -199,7 +239,19 @@ fn write_entry(path: &Path, output: &FrontendOutput) -> std::io::Result<()> {
         .collect();
     let text = serde_json::to_string(&CacheEntry { hir, diagnostics })
         .map_err(|e| std::io::Error::other(e.to_string()))?;
-    std::fs::write(path, text)
+
+    use std::io::Write;
+    let mut temp = tempfile::Builder::new()
+        .prefix("entry-")
+        .suffix(".tmp")
+        .tempfile_in(parent)?;
+
+    temp.write_all(text.as_bytes())?;
+    temp.flush()?;
+
+    temp.persist(path).map_err(|e| e.error)?;
+
+    Ok(())
 }
 
 #[cfg(test)]
@@ -228,7 +280,12 @@ mod tests {
 
     impl CountingFrontend {
         fn succeeding(calls: Rc<Cell<usize>>, hir: hir::Module) -> Self {
-            Self { calls, hir: Some(hir), diagnostics: Vec::new(), usage: None }
+            Self {
+                calls,
+                hir: Some(hir),
+                diagnostics: Vec::new(),
+                usage: None,
+            }
         }
 
         fn succeeding_with_diagnostics(
@@ -236,20 +293,43 @@ mod tests {
             hir: hir::Module,
             diagnostics: Vec<Diagnostic>,
         ) -> Self {
-            Self { calls, hir: Some(hir), diagnostics, usage: None }
+            Self {
+                calls,
+                hir: Some(hir),
+                diagnostics,
+                usage: None,
+            }
         }
 
-        fn succeeding_with_usage(calls: Rc<Cell<usize>>, hir: hir::Module, usage: TokenUsage) -> Self {
-            Self { calls, hir: Some(hir), diagnostics: Vec::new(), usage: Some(usage) }
+        fn succeeding_with_usage(
+            calls: Rc<Cell<usize>>,
+            hir: hir::Module,
+            usage: TokenUsage,
+        ) -> Self {
+            Self {
+                calls,
+                hir: Some(hir),
+                diagnostics: Vec::new(),
+                usage: Some(usage),
+            }
         }
 
         fn always_failing(calls: Rc<Cell<usize>>) -> Self {
-            Self { calls, hir: None, diagnostics: Vec::new(), usage: None }
+            Self {
+                calls,
+                hir: None,
+                diagnostics: Vec::new(),
+                usage: None,
+            }
         }
     }
 
     impl Frontend for CountingFrontend {
-        fn compile_to_hir(&self, _source: &str, file: &str) -> Result<FrontendOutput, FrontendError> {
+        fn compile_to_hir(
+            &self,
+            _source: &str,
+            file: &str,
+        ) -> Result<FrontendOutput, FrontendError> {
             self.calls.set(self.calls.get() + 1);
             match &self.hir {
                 Some(hir) => Ok(FrontendOutput {
@@ -286,16 +366,28 @@ mod tests {
     fn a_second_compile_of_the_same_source_is_a_cache_hit() {
         let dir = ScratchCacheDir::new("hit");
         let calls = Rc::new(Cell::new(0));
-        let cached = CachingFrontend::new(CountingFrontend::succeeding(calls.clone(), hello_world_module()), &dir.0);
+        let cached = CachingFrontend::new(
+            CountingFrontend::succeeding(calls.clone(), hello_world_module()),
+            &dir.0,
+            false,
+        );
 
-        cached.compile_to_hir("some source", "main.txt").expect("first call should succeed");
+        cached
+            .compile_to_hir("some source", "main.txt")
+            .expect("first call should succeed");
         assert_eq!(cached.outcome_for("main.txt"), Some(CacheOutcome::Miss));
         cached.commit("main.txt");
 
-        cached.compile_to_hir("some source", "main.txt").expect("second call should succeed");
+        cached
+            .compile_to_hir("some source", "main.txt")
+            .expect("second call should succeed");
         assert_eq!(cached.outcome_for("main.txt"), Some(CacheOutcome::Hit));
 
-        assert_eq!(calls.get(), 1, "the inner frontend should only be called once");
+        assert_eq!(
+            calls.get(),
+            1,
+            "the inner frontend should only be called once"
+        );
     }
 
     #[test]
@@ -306,17 +398,28 @@ mod tests {
         // replay the same broken response forever.
         let dir = ScratchCacheDir::new("never-committed");
         let calls = Rc::new(Cell::new(0));
-        let cached = CachingFrontend::new(CountingFrontend::succeeding(calls.clone(), hello_world_module()), &dir.0);
+        let cached = CachingFrontend::new(
+            CountingFrontend::succeeding(calls.clone(), hello_world_module()),
+            &dir.0,
+            false,
+        );
 
-        cached.compile_to_hir("some source", "main.txt").expect("first call should succeed");
+        cached
+            .compile_to_hir("some source", "main.txt")
+            .expect("first call should succeed");
         assert_eq!(cached.outcome_for("main.txt"), Some(CacheOutcome::Miss));
         // No `commit` call -- the pipeline never reached one, as if
         // lowering or clang had failed downstream.
 
         let path = cached.entry_path("some source", SYSTEM_PROMPT);
-        assert!(!path.exists(), "an uncommitted response should never be written to disk");
+        assert!(
+            !path.exists(),
+            "an uncommitted response should never be written to disk"
+        );
 
-        cached.compile_to_hir("some source", "main.txt").expect("second call should succeed");
+        cached
+            .compile_to_hir("some source", "main.txt")
+            .expect("second call should succeed");
         assert_eq!(
             cached.outcome_for("main.txt"),
             Some(CacheOutcome::Miss),
@@ -331,14 +434,22 @@ mod tests {
         // holds a &dyn Frontend, never the concrete CachingFrontend type.
         let dir = ScratchCacheDir::new("dyn-dispatch");
         let calls = Rc::new(Cell::new(0));
-        let cached = CachingFrontend::new(CountingFrontend::succeeding(calls, hello_world_module()), &dir.0);
+        let cached = CachingFrontend::new(
+            CountingFrontend::succeeding(calls, hello_world_module()),
+            &dir.0,
+            false,
+        );
         let as_dyn: &dyn Frontend = &cached;
 
-        as_dyn.compile_to_hir("some source", "main.txt").expect("first call should succeed");
+        as_dyn
+            .compile_to_hir("some source", "main.txt")
+            .expect("first call should succeed");
         assert_eq!(as_dyn.cache_outcome("main.txt"), Some(CacheOutcome::Miss));
         as_dyn.commit("main.txt");
 
-        as_dyn.compile_to_hir("some source", "main.txt").expect("second call should succeed");
+        as_dyn
+            .compile_to_hir("some source", "main.txt")
+            .expect("second call should succeed");
         assert_eq!(as_dyn.cache_outcome("main.txt"), Some(CacheOutcome::Hit));
     }
 
@@ -351,18 +462,28 @@ mod tests {
             CountingFrontend::succeeding(calls.clone(), hello_world_module()),
             &dir.0,
             "prompt v1",
+            false,
         );
-        cached_v1.compile_to_hir("some source", "main.txt").expect("first call should succeed");
+        cached_v1
+            .compile_to_hir("some source", "main.txt")
+            .expect("first call should succeed");
         assert_eq!(calls.get(), 1);
 
         let cached_v2 = CachingFrontend::with_prompt(
             CountingFrontend::succeeding(calls.clone(), hello_world_module()),
             &dir.0,
             "prompt v2",
+            false,
         );
-        cached_v2.compile_to_hir("some source", "main.txt").expect("second call should succeed");
+        cached_v2
+            .compile_to_hir("some source", "main.txt")
+            .expect("second call should succeed");
 
-        assert_eq!(calls.get(), 2, "a different prompt should be a cache miss, not a hit");
+        assert_eq!(
+            calls.get(),
+            2,
+            "a different prompt should be a cache miss, not a hit"
+        );
     }
 
     #[test]
@@ -371,14 +492,24 @@ mod tests {
         let calls_a = Rc::new(Cell::new(0));
         let calls_b = Rc::new(Cell::new(0));
 
-        let frontend_a =
-            CachingFrontend::new(CountingFrontend::succeeding(calls_a.clone(), hello_world_module()), &dir.0);
-        frontend_a.compile_to_hir("some source", "main.txt").expect("first provider should succeed");
+        let frontend_a = CachingFrontend::new(
+            CountingFrontend::succeeding(calls_a.clone(), hello_world_module()),
+            &dir.0,
+            false,
+        );
+        frontend_a
+            .compile_to_hir("some source", "main.txt")
+            .expect("first provider should succeed");
         frontend_a.commit("main.txt");
 
-        let frontend_b =
-            CachingFrontend::new(CountingFrontend::succeeding(calls_b.clone(), hello_world_module()), &dir.0);
-        frontend_b.compile_to_hir("some source", "main.txt").expect("second provider should succeed");
+        let frontend_b = CachingFrontend::new(
+            CountingFrontend::succeeding(calls_b.clone(), hello_world_module()),
+            &dir.0,
+            false,
+        );
+        frontend_b
+            .compile_to_hir("some source", "main.txt")
+            .expect("second provider should succeed");
 
         assert_eq!(calls_a.get(), 1);
         assert_eq!(
@@ -392,15 +523,26 @@ mod tests {
     fn a_corrupt_cache_entry_is_treated_as_a_miss_not_an_error() {
         let dir = ScratchCacheDir::new("corrupt");
         let calls = Rc::new(Cell::new(0));
-        let cached = CachingFrontend::new(CountingFrontend::succeeding(calls.clone(), hello_world_module()), &dir.0);
+        let cached = CachingFrontend::new(
+            CountingFrontend::succeeding(calls.clone(), hello_world_module()),
+            &dir.0,
+            false,
+        );
 
         let path = cached.entry_path("some source", SYSTEM_PROMPT);
         std::fs::create_dir_all(&dir.0).expect("scratch dir should be creatable");
         std::fs::write(&path, b"not valid json at all").expect("should write the corrupt entry");
 
         let result = cached.compile_to_hir("some source", "main.txt");
-        assert!(result.is_ok(), "a corrupt entry should fall back to the inner frontend, not error: {result:?}");
-        assert_eq!(calls.get(), 1, "the corrupt entry should be treated as a miss");
+        assert!(
+            result.is_ok(),
+            "a corrupt entry should fall back to the inner frontend, not error: {result:?}"
+        );
+        assert_eq!(
+            calls.get(),
+            1,
+            "the corrupt entry should be treated as a miss"
+        );
         assert_eq!(cached.outcome_for("main.txt"), Some(CacheOutcome::Miss));
     }
 
@@ -408,13 +550,20 @@ mod tests {
     fn a_frontend_failure_is_never_cached() {
         let dir = ScratchCacheDir::new("failure-not-cached");
         let calls = Rc::new(Cell::new(0));
-        let cached = CachingFrontend::new(CountingFrontend::always_failing(calls.clone()), &dir.0);
+        let cached = CachingFrontend::new(
+            CountingFrontend::always_failing(calls.clone()),
+            &dir.0,
+            false,
+        );
 
         let result = cached.compile_to_hir("some source", "main.txt");
         assert!(result.is_err());
 
         let path = cached.entry_path("some source", SYSTEM_PROMPT);
-        assert!(!path.exists(), "a frontend failure should never be written to the cache");
+        assert!(
+            !path.exists(),
+            "a frontend failure should never be written to the cache"
+        );
     }
 
     #[test]
@@ -426,13 +575,21 @@ mod tests {
             hello_world_module(),
             vec![Diagnostic::error("main.txt", "incomprehensible input")],
         );
-        let cached = CachingFrontend::new(inner, &dir.0);
+        let cached = CachingFrontend::new(inner, &dir.0, false);
 
-        cached.compile_to_hir("some source", "main.txt").expect("an error diagnostic doesn't fail the call itself");
+        cached
+            .compile_to_hir("some source", "main.txt")
+            .expect("an error diagnostic doesn't fail the call itself");
         cached.commit("main.txt");
-        cached.compile_to_hir("some source", "main.txt").expect("second call should hit the cache");
+        cached
+            .compile_to_hir("some source", "main.txt")
+            .expect("second call should hit the cache");
 
-        assert_eq!(calls.get(), 1, "error-diagnostic output should still be cached");
+        assert_eq!(
+            calls.get(),
+            1,
+            "error-diagnostic output should still be cached"
+        );
     }
 
     #[test]
@@ -444,9 +601,11 @@ mod tests {
             hello_world_module(),
             vec![Diagnostic::warning("irrelevant.txt", "assumed defaults")],
         );
-        let cached = CachingFrontend::new(inner, &dir.0);
+        let cached = CachingFrontend::new(inner, &dir.0, false);
 
-        cached.compile_to_hir("some source", "main.txt").expect("first call should succeed");
+        cached
+            .compile_to_hir("some source", "main.txt")
+            .expect("first call should succeed");
         cached.commit("main.txt");
         let second = cached
             .compile_to_hir("some source", "main.txt")
@@ -468,11 +627,17 @@ mod tests {
         let inner = CountingFrontend::succeeding_with_diagnostics(
             calls.clone(),
             hello_world_module(),
-            vec![Diagnostic::warning_with_line("irrelevant.txt", 5, "assumed defaults")],
+            vec![Diagnostic::warning_with_line(
+                "irrelevant.txt",
+                5,
+                "assumed defaults",
+            )],
         );
-        let cached = CachingFrontend::new(inner, &dir.0);
+        let cached = CachingFrontend::new(inner, &dir.0, false);
 
-        cached.compile_to_hir("some source", "main.txt").expect("first call should succeed");
+        cached
+            .compile_to_hir("some source", "main.txt")
+            .expect("first call should succeed");
         cached.commit("main.txt");
         let second = cached
             .compile_to_hir("some source", "main.txt")
@@ -488,7 +653,11 @@ mod tests {
         // treated as corrupt.
         let dir = ScratchCacheDir::new("pre-line-field-entry");
         let calls = Rc::new(Cell::new(0));
-        let cached = CachingFrontend::new(CountingFrontend::succeeding(calls.clone(), hello_world_module()), &dir.0);
+        let cached = CachingFrontend::new(
+            CountingFrontend::succeeding(calls.clone(), hello_world_module()),
+            &dir.0,
+            false,
+        );
 
         let path = cached.entry_path("some source", SYSTEM_PROMPT);
         std::fs::create_dir_all(&dir.0).expect("scratch dir should be creatable");
@@ -496,13 +665,18 @@ mod tests {
             "hir": serde_json::to_value(hello_world_module()).unwrap(),
             "diagnostics": [{"severity": "warning", "message": "assumed defaults"}],
         });
-        std::fs::write(&path, old_shape_entry.to_string()).expect("should write the old-shape entry");
+        std::fs::write(&path, old_shape_entry.to_string())
+            .expect("should write the old-shape entry");
 
         let output = cached
             .compile_to_hir("some source", "main.txt")
             .expect("an old-shape entry (no line field) should still parse as a hit");
         assert_eq!(cached.outcome_for("main.txt"), Some(CacheOutcome::Hit));
-        assert_eq!(calls.get(), 0, "a valid old-shape entry should not fall back to the inner frontend");
+        assert_eq!(
+            calls.get(),
+            0,
+            "a valid old-shape entry should not fall back to the inner frontend"
+        );
         assert_eq!(output.diagnostics[0].line, None);
     }
 
@@ -513,15 +687,78 @@ mod tests {
         let inner = CountingFrontend::succeeding_with_usage(
             calls.clone(),
             hello_world_module(),
-            TokenUsage { input_tokens: 100, output_tokens: 50 },
+            TokenUsage {
+                input_tokens: 100,
+                output_tokens: 50,
+            },
         );
-        let cached = CachingFrontend::new(inner, &dir.0);
+        let cached = CachingFrontend::new(inner, &dir.0, false);
 
-        let first = cached.compile_to_hir("some source", "main.txt").expect("first call should succeed");
-        assert_eq!(first.usage, Some(TokenUsage { input_tokens: 100, output_tokens: 50 }));
+        let first = cached
+            .compile_to_hir("some source", "main.txt")
+            .expect("first call should succeed");
+        assert_eq!(
+            first.usage,
+            Some(TokenUsage {
+                input_tokens: 100,
+                output_tokens: 50
+            })
+        );
         cached.commit("main.txt");
 
-        let second = cached.compile_to_hir("some source", "main.txt").expect("second call should hit the cache");
-        assert_eq!(second.usage, None, "a cache hit spends no tokens, so usage should be None");
+        let second = cached
+            .compile_to_hir("some source", "main.txt")
+            .expect("second call should hit the cache");
+        assert_eq!(
+            second.usage, None,
+            "a cache hit spends no tokens, so usage should be None"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_cache_directory_is_rejected() {
+        use std::os::unix::fs::symlink;
+        let temp = tempfile::tempdir().unwrap();
+        let cache_dir = temp.path().join("cache");
+        let target_dir = temp.path().join("target");
+        std::fs::create_dir(&target_dir).unwrap();
+        symlink(&target_dir, &cache_dir).unwrap();
+
+        let output = FrontendOutput {
+            hir: hello_world_module(),
+            diagnostics: Vec::new(),
+            usage: None,
+        };
+
+        let path = cache_dir.join("0000000000000000.json");
+        let err = write_entry(&path, &output).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+        assert!(err.to_string().contains("cache directory is a symlink"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_destination_path_is_rejected() {
+        use std::os::unix::fs::symlink;
+        let temp = tempfile::tempdir().unwrap();
+        let cache_dir = temp.path().join("cache");
+        std::fs::create_dir(&cache_dir).unwrap();
+
+        let target_file = temp.path().join("target.json");
+        std::fs::write(&target_file, "{}").unwrap();
+
+        let path = cache_dir.join("0000000000000000.json");
+        symlink(&target_file, &path).unwrap();
+
+        let output = FrontendOutput {
+            hir: hello_world_module(),
+            diagnostics: Vec::new(),
+            usage: None,
+        };
+
+        let err = write_entry(&path, &output).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+        assert!(err.to_string().contains("cache entry path is a symlink"));
     }
 }
