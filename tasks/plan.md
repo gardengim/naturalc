@@ -236,7 +236,7 @@ wire-format open question resolved first — see SPEC Open Question 4).
 
 - [x] Task 50: `ModuleSkeleton` + `validate_skeleton_linkage`
 - [x] Task 51: `Frontend` trait -- `compile_to_skeleton` + widened `compile_to_hir`
-- [ ] Task 52: `pipeline.rs` two-pass restructuring
+- [x] Task 52: `pipeline.rs` two-pass restructuring
 - [ ] Task 53: Real per-provider `compile_to_skeleton`
 - [ ] Task 54: `CachingFrontend` two-dimensional cache key
 - [ ] Checkpoint W: backend complete
@@ -2704,18 +2704,27 @@ Same diagnostics/token-usage accumulation as today. Everything after
 (`hir::validate_linkage` on the full `Module`s, lowering, linking) is
 unchanged.
 
+Implementation note: introduced a dedicated `RecordingFrontend` test-only
+struct (`src/pipeline.rs`'s own test module, alongside the existing
+`TwoModuleFrontend`) rather than extending `MockFrontend` itself --
+records call order (`"skeleton:<file>"`/`"body:<file>"`) and what
+`other_skeletons` each body call actually received, which `MockFrontend`
+has no need to support for its other (many) callers. Also factored the
+retry/backoff loop and token-usage accumulation into two shared
+functions (`retry_frontend_call`, `accumulate_usage`) used by both
+passes, per the plan's "reuse, don't copy-paste" instruction.
+
 **Acceptance criteria:**
-- [ ] A `MockFrontend`-based test proves Pass 1 completes for every file
-      before Pass 2 starts for any file (call-order recorded by the mock)
-- [ ] A skeleton-linkage failure (mismatched import across two
-      `MockFrontend`-configured skeletons) stops the compile before any
-      Pass 2 call -- proven by asserting the mock's Pass-2 call count is
-      zero
-- [ ] A multi-module `MockFrontend` test proves module B's Pass 2 call
-      actually receives module A's Pass 1 skeleton in `other_skeletons`
-- [ ] Existing retry/diagnostic/token-usage behavior continues to pass
+- [x] A test proves Pass 1 completes for every file before Pass 2 starts
+      for any file (call order recorded by `RecordingFrontend`)
+- [x] A skeleton-linkage failure (an unresolved import at the skeleton
+      stage) stops the compile before any Pass 2 call -- proven by
+      asserting the recorded body-call count is zero
+- [x] A multi-module test proves module B's Pass 2 call actually receives
+      module A's Pass 1 skeleton in `other_skeletons`
+- [x] Existing retry/diagnostic/token-usage tests continue to pass
       unmodified in shape, now running twice (once per pass)
-- [ ] `cargo test` offline-green; clippy clean
+- [x] `cargo test` offline-green (182 lib + 2 + 7 + 41 + 80); clippy clean
 
 **Dependencies:** Task 51.
 **Files likely touched:** `src/pipeline.rs`

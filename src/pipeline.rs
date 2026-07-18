@@ -12,7 +12,7 @@ use thiserror::Error;
 
 use crate::diag::Diagnostic;
 use crate::frontend::{Frontend, FrontendError, TokenUsage};
-use crate::hir::Module;
+use crate::hir::{Module, ModuleSkeleton};
 use crate::{hir, link, lower};
 
 /// How many times to retry the frontend after it fails to produce any HIR
@@ -89,6 +89,51 @@ type ModulesToHirResult = (Vec<(String, Module)>, Vec<Diagnostic>, Option<TokenU
 /// [`compile_modules_to_ir`].
 type ModulesToIrResult = (Vec<(String, String)>, Vec<Diagnostic>, Option<TokenUsage>);
 
+/// Retries `call` up to [`MAX_FRONTEND_RETRIES`] times with exponential
+/// backoff, the same policy [`compile_modules_to_hir`]'s two passes both
+/// need -- shared here so the retry/backoff logic exists in exactly one
+/// place instead of being duplicated per pass.
+fn retry_frontend_call<T>(
+    file: &str,
+    mut call: impl FnMut() -> Result<T, FrontendError>,
+) -> Result<T, PipelineError> {
+    let mut last_failure = String::new();
+    let mut retry_delay = INITIAL_RETRY_DELAY;
+    for attempt in 0..=MAX_FRONTEND_RETRIES {
+        match call() {
+            Ok(out) => return Ok(out),
+            Err(FrontendError::Retryable(message)) => {
+                last_failure = message;
+                if attempt < MAX_FRONTEND_RETRIES {
+                    std::thread::sleep(retry_delay);
+                    retry_delay = std::cmp::min(retry_delay * 2, std::time::Duration::from_secs(16));
+                }
+            }
+            Err(FrontendError::Failed(message)) => {
+                last_failure = message;
+                break;
+            }
+        }
+    }
+    Err(PipelineError::Frontend(format!(
+        "{file}: error: frontend failed after {} attempt(s): {last_failure}",
+        MAX_FRONTEND_RETRIES + 1
+    )))
+}
+
+/// Adds `usage` (if any) into the running `total`, initializing it on the
+/// first report -- shared between both of [`compile_modules_to_hir`]'s
+/// passes.
+fn accumulate_usage(total: &mut Option<TokenUsage>, usage: Option<TokenUsage>) {
+    if let Some(usage) = usage {
+        let running = total.unwrap_or(TokenUsage { input_tokens: 0, output_tokens: 0 });
+        *total = Some(TokenUsage {
+            input_tokens: running.input_tokens + usage.input_tokens,
+            output_tokens: running.output_tokens + usage.output_tokens,
+        });
+    }
+}
+
 /// Compile every `(file, source)` pair through `frontend` -- each retried
 /// independently up to [`MAX_FRONTEND_RETRIES`] times if it fails to
 /// produce HIR -- then check cross-module linkage (exactly one `main`
@@ -104,52 +149,40 @@ pub fn compile_modules_to_hir<F: Frontend + ?Sized>(
     frontend: &F,
     sources: &[(String, String)],
 ) -> Result<ModulesToHirResult, PipelineError> {
-    let mut modules: Vec<Module> = Vec::with_capacity(sources.len());
     let mut diagnostics = Vec::new();
     let mut total_usage: Option<TokenUsage> = None;
 
+    // Pass 1: every file's skeleton (signatures only, no bodies), each
+    // independently retried. See SPEC.md's "Agentic Frontend" section --
+    // this lets cross-module import/export mismatches be caught (below)
+    // before any body-generation call is ever made.
+    let mut skeletons: Vec<ModuleSkeleton> = Vec::with_capacity(sources.len());
     for (file, source) in sources {
-        let mut last_failure = String::new();
-        let mut frontend_output = None;
-
-        let mut retry_delay = INITIAL_RETRY_DELAY;
-        for attempt in 0..=MAX_FRONTEND_RETRIES {
-            // TODO(Task 52): thread real other-module skeletons here once
-            // pipeline.rs gains its Pass-1/Pass-2 restructuring.
-            match frontend.compile_to_hir(source, file, &[]) {
-                Ok(out) => {
-                    frontend_output = Some(out);
-                    break;
-                }
-                Err(FrontendError::Retryable(message)) => {
-                    last_failure = message;
-                    if attempt < MAX_FRONTEND_RETRIES {
-                        std::thread::sleep(retry_delay);
-                        retry_delay = std::cmp::min(retry_delay * 2, std::time::Duration::from_secs(16));
-                    }
-                }
-                Err(FrontendError::Failed(message)) => {
-                    last_failure = message;
-                    break;
-                }
-            }
-        }
-
-        let output = frontend_output.ok_or_else(|| {
-            PipelineError::Frontend(format!(
-                "{file}: error: frontend failed after {} attempt(s): {last_failure}",
-                MAX_FRONTEND_RETRIES + 1
-            ))
-        })?;
-
+        let output = retry_frontend_call(file, || frontend.compile_to_skeleton(source, file))?;
         diagnostics.extend(output.diagnostics);
-        if let Some(usage) = output.usage {
-            let running = total_usage.unwrap_or(TokenUsage { input_tokens: 0, output_tokens: 0 });
-            total_usage = Some(TokenUsage {
-                input_tokens: running.input_tokens + usage.input_tokens,
-                output_tokens: running.output_tokens + usage.output_tokens,
-            });
-        }
+        accumulate_usage(&mut total_usage, output.usage);
+        skeletons.push(output.skeleton);
+    }
+
+    if let Err(e) = hir::validate_skeleton_linkage(&skeletons) {
+        let messages = Diagnostic::error("link", e.to_string()).to_string();
+        return Err(PipelineError::Diagnostics(messages));
+    }
+
+    // Pass 2: every file's full body, each independently retried, given
+    // every *other* file's now-confirmed skeleton as context.
+    let mut modules: Vec<Module> = Vec::with_capacity(sources.len());
+    for (i, (file, source)) in sources.iter().enumerate() {
+        let other_skeletons: Vec<ModuleSkeleton> = skeletons
+            .iter()
+            .enumerate()
+            .filter(|(j, _)| *j != i)
+            .map(|(_, s)| s.clone())
+            .collect();
+        let output =
+            retry_frontend_call(file, || frontend.compile_to_hir(source, file, &other_skeletons))?;
+        diagnostics.extend(output.diagnostics);
+        accumulate_usage(&mut total_usage, output.usage);
         modules.push(output.hir);
     }
 
@@ -262,6 +295,120 @@ mod tests {
             let hir = if file.contains("helper") { self.helper.clone() } else { self.app.clone() };
             Ok(crate::frontend::FrontendOutput { hir, diagnostics: Vec::new(), usage: None })
         }
+    }
+
+    /// A frontend that records the order of every `compile_to_skeleton`/
+    /// `compile_to_hir` call it receives, and what `other_skeletons` each
+    /// `compile_to_hir` call was actually given -- proves Pass 1 completes
+    /// before Pass 2 starts, and that cross-module skeleton visibility
+    /// actually works, without needing a live LLM.
+    struct RecordingFrontend {
+        modules: std::collections::HashMap<String, crate::hir::Module>,
+        calls: std::cell::RefCell<Vec<String>>,
+        other_skeletons_seen: std::cell::RefCell<std::collections::HashMap<String, Vec<crate::hir::ModuleSkeleton>>>,
+    }
+
+    impl RecordingFrontend {
+        fn new(modules: Vec<(&str, crate::hir::Module)>) -> Self {
+            Self {
+                modules: modules.into_iter().map(|(f, m)| (f.to_string(), m)).collect(),
+                calls: std::cell::RefCell::new(Vec::new()),
+                other_skeletons_seen: std::cell::RefCell::new(std::collections::HashMap::new()),
+            }
+        }
+    }
+
+    impl Frontend for RecordingFrontend {
+        fn compile_to_skeleton(
+            &self,
+            _source: &str,
+            file: &str,
+        ) -> Result<crate::frontend::SkeletonOutput, FrontendError> {
+            self.calls.borrow_mut().push(format!("skeleton:{file}"));
+            let module = self.modules.get(file).expect("test should only ask for configured files");
+            Ok(crate::frontend::SkeletonOutput {
+                skeleton: module.to_skeleton(),
+                diagnostics: Vec::new(),
+                usage: None,
+            })
+        }
+
+        fn compile_to_hir(
+            &self,
+            _source: &str,
+            file: &str,
+            other_skeletons: &[crate::hir::ModuleSkeleton],
+        ) -> Result<crate::frontend::FrontendOutput, FrontendError> {
+            self.calls.borrow_mut().push(format!("body:{file}"));
+            self.other_skeletons_seen
+                .borrow_mut()
+                .insert(file.to_string(), other_skeletons.to_vec());
+            let module = self.modules.get(file).expect("test should only ask for configured files");
+            Ok(crate::frontend::FrontendOutput { hir: module.clone(), diagnostics: Vec::new(), usage: None })
+        }
+    }
+
+    #[test]
+    fn pass_1_completes_for_every_file_before_pass_2_starts_for_any_file() {
+        let frontend = RecordingFrontend::new(vec![
+            ("app.json", fixture_module("multi_module_app.json")),
+            ("helper.json", fixture_module("multi_module_helper.json")),
+        ]);
+        let sources = [
+            ("app.json".to_string(), String::new()),
+            ("helper.json".to_string(), String::new()),
+        ];
+
+        compile_modules_to_hir(&frontend, &sources).expect("well-formed two-module compile should succeed");
+
+        let calls = frontend.calls.borrow();
+        let last_skeleton_call = calls.iter().rposition(|c| c.starts_with("skeleton:")).unwrap();
+        let first_body_call = calls.iter().position(|c| c.starts_with("body:")).unwrap();
+        assert!(
+            last_skeleton_call < first_body_call,
+            "expected every skeleton call before any body call, got order: {calls:?}"
+        );
+    }
+
+    #[test]
+    fn pass_2_receives_the_other_files_confirmed_skeleton() {
+        let helper_module = fixture_module("multi_module_helper.json");
+        let frontend = RecordingFrontend::new(vec![
+            ("app.json", fixture_module("multi_module_app.json")),
+            ("helper.json", helper_module.clone()),
+        ]);
+        let sources = [
+            ("app.json".to_string(), String::new()),
+            ("helper.json".to_string(), String::new()),
+        ];
+
+        compile_modules_to_hir(&frontend, &sources).expect("well-formed two-module compile should succeed");
+
+        let seen = frontend.other_skeletons_seen.borrow();
+        let app_saw = seen.get("app.json").expect("app.json's body call should have been recorded");
+        assert_eq!(
+            app_saw,
+            &vec![helper_module.to_skeleton()],
+            "app.json's body-generation call should have received helper's confirmed skeleton"
+        );
+    }
+
+    #[test]
+    fn skeleton_linkage_failure_stops_before_any_pass_2_call() {
+        let frontend = RecordingFrontend::new(vec![
+            ("app.json", fixture_module("multi_module_app.json")),
+            // Deliberately missing the "helper.json" that exports
+            // `add_one` -- app.json's skeleton imports it, so skeleton
+            // linkage must fail before any body call is ever made.
+        ]);
+        let sources = [("app.json".to_string(), String::new())];
+
+        let err = compile_modules_to_hir(&frontend, &sources)
+            .expect_err("an unresolved import at the skeleton stage should fail the compile");
+
+        assert!(matches!(err, PipelineError::Diagnostics(_)));
+        let body_calls = frontend.calls.borrow().iter().filter(|c| c.starts_with("body:")).count();
+        assert_eq!(body_calls, 0, "no body-generation call should ever be made after a skeleton-linkage failure");
     }
 
     fn temp_output(name: &str) -> std::path::PathBuf {
