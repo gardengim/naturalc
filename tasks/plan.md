@@ -213,8 +213,24 @@ wire-format open question resolved first — see SPEC Open Question 4).
 
 - [x] Task 41: Generalize `Stmt::Expr` validation + lowering for any `unit`-returning call
 - [x] Checkpoint R: backend complete
-- [ ] Task 42: `SYSTEM_PROMPT` update for the generalized statement rule
+- [x] Task 42: `SYSTEM_PROMPT` update for the generalized statement rule
 - [x] Checkpoint S: feature complete
+
+### Phase 15: Memory Control -- explicit `free`, ownership tracking, and RAII-style cleanup via `defer` (post-MVP; SPEC "Memory Control", confirmed 2026-07-17)
+
+- [ ] Task 43: Runtime safety net (header word) + `free` intrinsic (raw `Box` only)
+- [ ] Task 44: `Ty::Owned(Box<Ty>)` + move-check
+- [ ] Task 45: `Stmt::Defer`
+- [ ] Task 46: Growable-buffer composability proof
+- [ ] Checkpoint T: backend complete
+- [ ] Task 47: `SYSTEM_PROMPT` update for `free`/`Ty::Owned`/`defer`
+- [ ] Checkpoint U: feature complete
+
+### Phase 16: LLM Evaluation Harness (post-MVP; SPEC "LLM Evaluation Harness", confirmed 2026-07-17)
+
+- [ ] Task 48: `scripts/harness.sh` driver + expectation schema + representative cases
+- [ ] Task 49: Backfill cases + Task 33 regression case + README docs
+- [ ] Checkpoint V: harness usable
 
 ## Task Details
 
@@ -2162,6 +2178,296 @@ an imported void helper called as a statement.
       bare-statement call to the void `log_greeting` helper (not a
       validation error), and the binary ran correctly, printing
       `Hello, world!` then `42`
+
+---
+
+## Task 43: Runtime safety net (header word) + `free` intrinsic (raw `Box` only)
+
+**Description:** New `FREE_INTRINSIC` constant (`src/hir.rs`) alongside
+`PRINT_INTRINSIC`/`TO_STR_INTRINSIC`/`EXIT_INTRINSIC`; add `"free"` to
+`check_identifier`'s reserved-name list. Validate `free`'s call arity (1)
+and argument type (`Ty::Box(_)` -- `Ty::Owned` is Task 44's job, this task
+only needs `Box` to exist meaningfully). `free`'s call `ty` is `Ty::Unit`,
+so it's legal as a bare statement via the existing generalized
+`Stmt::Expr` rule (Task 41/42) -- no new statement-legality code needed.
+
+`src/lower.rs`: `Expr::Box`'s lowering (currently `malloc(i64 <size>)` +
+`store`) grows a header: allocate `<size> + 8` bytes, store an `i64`
+"live" sentinel in the first 8 bytes, return a pointer offset 8 bytes past
+the header (`getelementptr`). `Expr::Unbox`'s lowering gains a header
+check before its `load`: load the `i64` at `ptr - 8`; if not the "live"
+sentinel, `call void @abort()` (reusing the existing `abort` declaration
+already used for array/ADT traps). New `free` lowering (in
+`lower_stmt_expr`, alongside the existing `print`/`exit` arms): same
+header check as `Unbox`, then overwrite the header with a "freed"
+sentinel, then `call void @free(ptr <base>)` (the real libc free, on the
+true block base, not the offset pointer). New `declare void @free(ptr)`,
+gated the same way `declare ptr @malloc(i64)` already is (widen
+`module_uses_box`/`stmt_uses_box`/`expr_uses_box`'s existing tree-walk, or
+add a parallel `module_uses_free` walk) -- several existing tests assert
+"no malloc anywhere in the IR" as proof that non-`Box` code never
+heap-allocates, so this must stay conditional, not unconditional.
+
+**Acceptance criteria:**
+- [ ] `free` recognized as a built-in intrinsic, no `imports` entry
+      needed, legal as a bare statement with zero new statement-legality
+      code
+- [ ] Freeing a non-`Box` argument, or wrong arity, is a semantic error
+- [ ] Allocate+free+unbox-after-free traps via `abort()` (nonzero exit)
+- [ ] Free-twice traps via `abort()`
+- [ ] Allocate+free+allocate-again succeeds cleanly with no trap (proves
+      the header scheme doesn't leak/corrupt across reuse)
+- [ ] `declare void @free(ptr)` only appears in emitted `.ll` when the
+      module actually calls `free` (mirrors the existing `malloc`
+      gating); existing "no malloc anywhere" tests keep passing unmodified
+- [ ] New lowering unit test(s) for the header-check codegen (Checkpoint
+      B's invariant)
+- [ ] `cargo test` offline-green; clippy clean
+
+**Dependencies:** none (builds on existing `Ty::Box`/`Expr::Box`/
+`Expr::Unbox`).
+**Files likely touched:** `src/hir.rs`, `src/lower.rs`, `tests/fixtures/*`,
+`tests/hir_validate.rs`, `tests/e2e_backend.rs`
+**Estimated scope:** M
+
+---
+
+## Task 44: `Ty::Owned(Box<Ty>)` + move-check
+
+**Description:** New `Ty::Owned(Box<Ty>)` variant (`src/hir.rs`),
+serializing as `{ "owned": Ty }` (same convention as `{ "box": Ty }`).
+Widen `Expr::Box`/`Expr::Unbox`'s existing type-matching checks to accept
+`Ty::Owned` wherever `Ty::Box` is accepted. Widen the ADT self-reference
+walk (the existing check that stops recursing at a `Box` field) to also
+stop at `Ty::Owned`. Widen `free`'s argument-type check (Task 43) to
+accept `Ty::Owned` too.
+
+The move-check is new validation logic: thread a "consuming" context
+through `validate_expr` (same shape as the existing boolean already
+threaded through today for `Concat`/`to_str`'s print-position
+restriction -- reuse that pattern, don't invent a new mechanism). Track,
+per function, which `Ty::Owned`-typed locals have been consumed (a
+`HashSet<&str>` alongside the existing `scope: HashMap<&str, Ty>` already
+threaded through `validate_function_body`). Reading a `Ty::Owned` `Var` in
+any position except `Expr::Unbox`'s direct `value` marks it consumed;
+reading an already-consumed one is a semantic error naming the variable.
+
+**Acceptance criteria:**
+- [ ] `Ty::Owned(Box<Ty>)` parses/round-trips (`{ "owned": Ty }`);
+      `Expr::Box`/`Expr::Unbox` accept it everywhere `Ty::Box` is accepted
+      today
+- [ ] The ADT self-reference check stops recursing at a `Ty::Owned` field,
+      not just a `Ty::Box` field
+- [ ] A recursive `Ty::Owned` ADT (e.g. an owned linked list) is built,
+      walked, and freed node-by-node correctly (offline e2e)
+- [ ] Reading an already-moved `Ty::Owned` variable is a semantic error,
+      one malformed fixture per read-position: a second `let`/`assign`, a
+      second call argument (including a second `free(x)`), a second
+      `return`, a second use inside an `AdtLit`/`ArrayLit`
+- [ ] Unboxing the same `Ty::Owned` variable more than once (no
+      intervening move) is legal -- `Unbox` does not consume
+- [ ] A `Ty::Box` (raw) value has zero compile-time move restriction --
+      contrast fixture proving the same variable may be freed, unboxed, or
+      passed multiple times
+- [ ] `cargo test` offline-green; clippy clean
+
+**Dependencies:** Task 43 (needs the header/free mechanism to exist for
+"freeing an Owned value" fixtures to be meaningful).
+**Files likely touched:** `src/hir.rs`, `tests/fixtures/*`,
+`tests/hir_validate.rs`, `tests/e2e_backend.rs`
+**Estimated scope:** L (the move-check pass is the most novel validation
+logic in this whole feature)
+
+---
+
+## Task 45: `Stmt::Defer`
+
+**Description:** New `Stmt::Defer { expr: Expr }` variant (`src/hir.rs`).
+Reuses the exact Task 41/42 rule for its `expr`: must be a call whose `ty`
+is `Ty::Unit` (same validation call, not a duplicated check).
+
+`src/lower.rs`: in `lower_function` (before calling `lower_stmts`), do a
+flat pass over `function.body` collecting every `Stmt::Defer` (no nesting
+-- flat statement list), and `alloca i1` + `store i1 false` one hidden
+flag per defer up front. Thread a defer registry (`Vec<(flag_ptr, &Expr)>`)
+into `lower_stmts` alongside the existing `instructions`/`reg`/`locals`
+params. New `Stmt::Defer` arm in `lower_stmts`'s match: `store i1 true` to
+this defer's flag. Modify the existing `Stmt::Return` arm: before calling
+`lower_return`, for each registered defer *so far* in reverse (LIFO)
+order, emit a conditional check-and-call (load the flag, branch, call the
+deferred expression's lowering in the "true" block, fall through).
+`exit()`'s lowering is untouched -- it already terminates via `call void
+@exit` + `unreachable` before any `Stmt::Return` machinery runs, so
+defers correctly never fire on that path with zero extra code.
+
+Also update `stmt_uses_box`/`expr_uses_box` (Task 43's tree-walk) with a
+`Stmt::Defer` arm -- the match is exhaustive today (no wildcard), so this
+is compiler-enforced, not just a reminder.
+
+**Acceptance criteria:**
+- [ ] `Stmt::Defer` parses; its `expr` must be a `unit`-typed call, same
+      rule and error message as `Stmt::Expr` -- reusing the check, not
+      duplicating it
+- [ ] A single `defer` runs before `return`, proven via an observable side
+      effect (offline e2e)
+- [ ] A function with multiple `return`s (via `cond_jump`) runs the defer
+      before each reachable `return`, not just the last one
+- [ ] Multiple `defer`s in one function run in LIFO order, proven by
+      observable ordering
+- [ ] A `defer` on a `cond_jump` branch not taken at runtime does not run
+- [ ] `exit()` does not run any pending `defer`
+- [ ] `defer free(x);` followed by a manual `free(x)` (or a second
+      `defer free(x);`) on the same `Ty::Owned` variable is caught by
+      Task 44's *existing* move-check with no new error message --
+      confirms the "falls out for free" design claim
+- [ ] New lowering unit test for the flag-based codegen
+- [ ] `cargo test` offline-green; clippy clean
+
+**Dependencies:** Task 43 (needs `free`/unit-call infra for the motivating
+examples, though `defer`'s own mechanism works for any unit call, not
+just `free`).
+**Files likely touched:** `src/hir.rs`, `src/lower.rs`, `tests/fixtures/*`,
+`tests/hir_validate.rs`, `tests/e2e_backend.rs`
+**Estimated scope:** M
+
+---
+
+## Task 46: Growable-buffer composability proof
+
+**Description:** One new fixture + e2e test demonstrating that a
+plain-English "build a list that grows as you add to it" input is already
+expressible once Tasks 43-45 exist: a local `Owned`/`Box`-allocated array,
+a length local, and manual free-and-reallocate-bigger via `assign` when
+capacity is exceeded. No new HIR schema -- pure composition of existing
+primitives (arrays, `Box`/`Owned`, `free`, `assign`, existing control
+flow). This is the concrete acceptance-criterion proof already written
+into `SPEC.md`'s Memory Control section.
+
+**Acceptance criteria:**
+- [ ] A hand-written HIR fixture grows a buffer past its initial capacity
+      at least once, prints all elements correctly afterward, with no
+      trap (offline e2e)
+- [ ] `cargo test` offline-green; clippy clean
+
+**Dependencies:** Tasks 43-45.
+**Files likely touched:** `tests/fixtures/*`, `tests/e2e_backend.rs`
+**Estimated scope:** S
+
+---
+
+## Checkpoint T: Memory Control backend complete
+
+- [ ] `cargo test` offline-green; clippy clean
+- [ ] Every new node kind (`Ty::Owned`, `Stmt::Defer`) has a lowering test
+      (Checkpoint B's invariant, carried forward)
+- [ ] Human review before touching `SYSTEM_PROMPT` (same gate every prior
+      feature has used)
+
+---
+
+## Task 47: `SYSTEM_PROMPT` update for `free`/`Ty::Owned`/`defer`
+
+**Description:** Document `free`, `Ty::Owned` (alongside the existing
+`Ty::Box` docs), the move-check rule, and `Stmt::Defer` (including its
+function-scoped-not-block-scoped semantics and that it doesn't run on
+`exit()`) in `SYSTEM_PROMPT`. Few-shot examples for both `free` and
+`defer`. Extend the no-wildcard prompt/schema-sync exhaustive matches for
+the new `Ty`/`Stmt` kinds -- compile-time enforced, per the existing
+pattern.
+
+**Acceptance criteria:**
+- [ ] `SYSTEM_PROMPT` documents `free`, `Ty::Owned`, the move-check rule,
+      and `defer`'s exact semantics
+- [ ] Few-shot examples demonstrate both `free` and `defer`
+- [ ] Prompt/schema sync tests updated and exhaustive for the new
+      `Ty`/`Stmt` kinds
+- [ ] `cargo test` offline-green; clippy clean
+
+**Dependencies:** Tasks 43-46.
+**Files likely touched:** `src/frontend/prompt.rs`
+**Estimated scope:** M (three new concepts to document, more than a
+typical single-concept prompt task like Task 40/42)
+
+---
+
+## Checkpoint U: Memory Control feature complete
+
+- [ ] All `SPEC.md` "Memory Control" acceptance criteria checked off
+- [ ] `cargo test` offline-green; clippy clean
+- [ ] Live check (user-run, same protocol as every prior checkpoint):
+      plain-English input describing allocation/freeing/deferred-cleanup
+      produces correct HIR from a real provider
+
+---
+
+## Task 48: `scripts/harness.sh` driver + expectation schema + representative cases
+
+**Description:** New `scripts/harness.sh` (bash): discovers every
+`*.expect.json`/`expect.json` under `examples/`, resolves the paired
+input file(s), and for each provider with an API key actually set in the
+environment (`ANTHROPIC_API_KEY`/`OPENAI_API_KEY`/`GEMINI_API_KEY`) runs
+`naturalc <input(s)> -o <tmp> --provider <p> --no-cache`, checks the
+result against the expectation JSON (`compiles`/`exit_code`/
+`stdout_contains`/`expect_error_diagnostic`, per the schema fixed in
+`SPEC.md`), and prints one `PASS`/`FAIL`/`SKIP` line per (case, provider)
+pair, ending with a summary count and non-zero exit if anything failed.
+
+Write expectation files for 2-3 representative existing examples first
+(one plain single-module success case, one multi-module case, one
+`compiles: false` case) to prove the mechanism end-to-end before
+backfilling everything in Task 49.
+
+**Acceptance criteria:**
+- [ ] `scripts/harness.sh` discovers cases with no case list hardcoded
+      into the script -- adding a new `*.expect.json` is sufficient
+- [ ] A `compiles: true` case PASSes/FAILs correctly based on exit
+      code/stdout match
+- [ ] A `compiles: false` case PASSes/FAILs correctly, including the
+      `expect_error_diagnostic` stderr check
+- [ ] A provider with no API key set is SKIPped, not FAILed, and doesn't
+      affect the overall exit code
+- [ ] A hermetic self-test of the script's own logic (PASS/FAIL/SKIP
+      computation, overall exit code) using a fake `naturalc`-shaped stub
+      executable in place of the real binary -- verifies script
+      correctness without a live API key or an agent tool call touching a
+      real provider (the harness-equivalent of `MockFrontend`)
+
+**Dependencies:** none.
+**Files likely touched:** `scripts/harness.sh` (new), 2-3
+`examples/*.expect.json` (new)
+**Estimated scope:** M
+
+---
+
+## Task 49: Backfill cases + Task 33 regression case + README docs
+
+**Description:** An `*.expect.json`/`expect.json` for every remaining
+example under `examples/` (including `examples/multi/*`). One case
+specifically reproducing the Task 33 finding's shape (a self-contradictory
+routing table, `expect_error_diagnostic: true`) as a permanent regression
+test. `readme.md`: document how to run the harness and which API keys it
+needs.
+
+**Acceptance criteria:**
+- [ ] Every example under `examples/` has at least one case
+- [ ] A case reproduces the Task 33 finding's shape
+- [ ] `readme.md` documents how to run the harness and required API keys
+
+**Dependencies:** Task 48.
+**Files likely touched:** `examples/*.expect.json`/`examples/multi/*/
+expect.json` (new), `readme.md`
+**Estimated scope:** S
+
+---
+
+## Checkpoint V: LLM Evaluation Harness usable
+
+- [ ] `scripts/harness.sh` exists, self-tests pass (Task 48's stub-based
+      verification), every example has a case
+- [ ] Fulfills Task 12's `scripts/smoke.sh` acceptance criterion
+- [ ] Still needs a user-run live pass (the harness's actual purpose) to
+      be meaningfully "proven" against real providers -- same live-check
+      boundary as everything else
 
 ---
 

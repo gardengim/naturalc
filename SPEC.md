@@ -1387,6 +1387,378 @@ never invoked.
 wording), `tests/fixtures/*` (new fixture with an imported `unit`-returning
 helper), `tests/hir_validate.rs`, `tests/e2e_backend.rs`.
 
+## Memory Control: explicit `free`, ownership tracking, and RAII-style cleanup via `defer` (Post-MVP, confirmed 2026-07-17)
+
+**Objective:** `Ty::Box`/`Expr::Box`/`Expr::Unbox` exist today solely to let
+an ADT variant reference its own type (recursive data structures); heap
+allocations are `malloc`-backed and **never freed** -- SPEC.md's Open
+Question 6 explicitly deferred choosing a reclamation strategy. That gap is
+also what's blocking every higher-level feature this project doesn't yet
+support (closures, growable collections, general references) -- all of
+them need a real memory model to build on, and none of them are in scope
+here (though, notably, they don't strictly need a *new* feature either --
+see the growable-vector acceptance criterion below: local mutable
+variables plus `Box`/`free`/`assign` can already express a growing buffer
+once this feature ships, without a dedicated `Vec` type). This feature
+resolves Open Question 6 and gives the language its memory model, covering
+both **allocation control** (this section's original scope: explicit
+`free`, an opt-in ownership/move check) and **automatic cleanup**
+(`defer`, added in this revision) -- both stack- and heap-relevant, since
+`defer` is not limited to freeing heap values.
+
+The whole feature follows this project's own established risk posture: the
+documented top risk is LLM front-end reliability, not compiler mechanics,
+so the model is **Zig-flavored by default** (explicit, manually-triggered
+allocation/deallocation and `defer`-scheduled cleanup; safety enforced by
+runtime checks, not a static proof system) with an **opt-in, deliberately
+small** Rust-flavored addition (one extra compile-time check: using a
+moved-from value is an error) -- not a full borrow checker, no borrows
+(`&`/`&mut`), no lifetime parameters, no aliasing analysis, no
+user-defined destructors/`Drop` trait. Ownership is not the default; raw,
+manually-managed pointers are. The compiler stays small: every mechanism
+below is either a runtime check (a header word, a hidden flag) or a single
+flat validation pass -- nothing here requires control-flow-graph
+reachability, dominance, or liveness analysis, which this project has
+twice already declined to build (see the existing "no dominance analysis"
+boundaries on variable scoping and on this section's own move-check).
+
+- **New built-in intrinsic `free`** (`FREE_INTRINSIC` alongside
+  `PRINT_INTRINSIC`/`TO_STR_INTRINSIC`/`EXIT_INTRINSIC` in `src/hir.rs`,
+  and added to `check_identifier`'s reserved-name list and `lower.rs`'s
+  libc `declare` set, same as every other intrinsic). No `imports` entry
+  needed. Takes exactly one argument whose type is `Ty::Box(_)` or
+  `Ty::Owned(_)`; its call expression has `ty: "unit"`. Because Task 41/42
+  already generalized bare-statement legality to "any call whose `ty` is
+  `unit`," `free(x)` is legal as a statement with **zero new validation
+  code** for that part -- it falls straight out of the existing rule.
+  Freeing anything other than a `Box`/`Owned`-typed value is a semantic
+  error at validation (same "reject at validate, never let it reach
+  lowering" posture as every other intrinsic).
+- **New `Ty::Owned(Box<Ty>)`**, serializing as `{ "owned": Ty }` (same
+  shape convention as `{ "box": Ty }`) -- an opt-in variant of a heap
+  pointer, identical to `Ty::Box` in every way (representation, allocation,
+  `free`-ability, and the existing self-reference-through-a-pointer-closes-
+  the-cycle rule in ADT validation, which now also stops recursing at
+  `Ty::Owned`, not just `Ty::Box`) **except** it gets one additional
+  compile-time check (below). `Expr::Box { value, ty }`'s existing
+  "`ty` must equal the appropriate pointer-of-`value`'s-type" check widens
+  to accept either `Ty::Box(value.ty())` or `Ty::Owned(value.ty())` -- the
+  caller picks which by what `ty` it declares, not a new `Expr` variant.
+  Same widening for `Expr::Unbox`: `value.ty()` may be `Ty::Box(inner)` or
+  `Ty::Owned(inner)`, `ty` must equal `inner` either way.
+- **Move-check (opt-in, only applies to `Ty::Owned`):** reading a
+  `Ty::Owned`-typed `Var` anywhere **except** as the direct `value` of an
+  `Expr::Unbox` node consumes it -- using that same variable again
+  afterward (in program order) is a semantic error naming the variable and
+  the fact that it was already moved. This is a single rule covering every
+  read position uniformly (`let`, `assign`, a call argument -- including
+  `free`'s own argument, which is exactly what makes "free it, then use it
+  again" a compile-time error for `Owned` values instead of only a runtime
+  one -- `return`, an `AdtLit` field, an `ArrayLit` element): no special-
+  casing per statement/expression kind. Dereferencing via `Unbox` is
+  deliberately exempt -- reading through a pointer multiple times (e.g.
+  repeatedly inspecting a linked-list node while walking it) is normal and
+  must stay legal. This check does **not** attempt to prove a `Ty::Owned`
+  value is ever freed on every path -- same "documented gap, not silently
+  solved" honesty the project already applies to variable scoping (no
+  dominance/liveness analysis there either); it is a bounded, single flat
+  pass, the same complexity class as the existing scoping check, not a
+  Rust-style must-consume-on-every-path proof. Whether it was ever freed at
+  all is entirely on the programmer (or the LLM), exactly as for raw `Box`.
+- **Runtime safety net (always-on, applies to *both* `Ty::Box` and
+  `Ty::Owned` allocations uniformly)** -- no debug/release axis exists
+  anywhere else in this compiler (`-O` only affects codegen), so none is
+  introduced here either, matching the existing precedent that array
+  bounds checks and ADT-tag mismatches already trap unconditionally.
+  `Expr::Box`'s lowering allocates a small header immediately before the
+  payload (a single `i64` "live" sentinel word) in addition to the
+  payload's own bytes, and returns a pointer offset past the header (the
+  same pointer representation, `ptr`, flows through everything else
+  unchanged -- ADT fields, function params, arrays of boxes all keep
+  treating it as an opaque pointer, exactly as `Ty::Str` already is).
+  `Unbox` and `free` both load the header word first: a value other than
+  the "live" sentinel means this pointer was already freed (or never a
+  valid allocation), and that traps via `abort()` -- the same "runtime
+  trap, not undefined behavior" posture as array out-of-bounds indexing and
+  ADT-field variant mismatches. `free` additionally overwrites the header
+  with a "freed" sentinel before calling the real libc `free` on the
+  block's true base address, so a second `free` or a subsequent `Unbox` on
+  the same pointer is caught, not silently corrupting memory. The precise
+  sentinel values and byte layout are an implementation detail for Task
+  time (same stance the ADT byte-buffer scheme and array bounds-check
+  codegen already took) -- this spec fixes the observable behavior
+  (double-free traps, use-after-free traps, a live allocation frees and
+  unboxes cleanly), not the exact `.ll` shape.
+- **New `Stmt::Defer { expr: Expr }`** -- Zig-style RAII, adapted to this
+  language's flat, block-less control flow (`label`/`jump`/`cond_jump`,
+  no nested scopes for a block-scoped `defer` to attach to the way Zig's
+  does). `expr` must be a call whose `ty` is `unit` -- the exact same rule
+  Task 41/42 already established for bare-statement calls, reused
+  verbatim, not reimplemented. `defer` is deliberately **general**, not
+  `free`-specific: any unit-returning call (local, imported, or an
+  intrinsic like `free`) may be deferred, matching Zig's actual semantics
+  and leaving room for non-memory cleanup later without a schema change.
+  **Scope is function-level, not block-level** -- there is no block to be
+  narrower than. A `defer` statement registers a cleanup that runs exactly
+  once, automatically, immediately before *every* `Stmt::Return` in the
+  same function (multiple defers run in LIFO order -- reverse of their
+  textual registration order, matching both Zig's and Rust's `Drop`
+  order). It does **not** run when the function is exited via `exit()`
+  (matches real process semantics -- `exit()` terminates the process
+  immediately, it does not unwind, so nothing registered to run "on
+  return" fires, the same way libc's `atexit` handlers don't run through a
+  hard `_exit`).
+- **Lowering avoids any reachability/dominance analysis** by pushing
+  correctness to a small piece of runtime state instead of a static proof
+  -- the same trade this feature already makes for the safety net above.
+  Each `Stmt::Defer` lowers to a hidden `i1` flag, `alloca`'d and
+  initialized `false` at function entry, set to `true` at the point the
+  `defer` statement itself executes. Every `Stmt::Return` in the function
+  emits, for each defer registered before it in the function (in reverse
+  order), a conditional check-and-call: branch on the flag, call the
+  deferred expression only if it's `true`. This is correct regardless of
+  how convoluted the jump graph is, because "was this defer actually
+  reached" is answered by an actual runtime write, not a static
+  approximation -- there is no scenario where a `defer` on an untaken
+  branch spuriously fires, and no case this can miss.
+- **Interaction with the move-check:** `defer free(x);` reads `x` at the
+  point the `defer` statement is written, exactly like any other call
+  argument -- so for a `Ty::Owned` value, the existing move-check already
+  treats it as consumed there. A subsequent explicit `free(x)` (or another
+  `defer free(x);`) after that point is *already* a compile-time
+  use-after-move error, with **no new validation logic** -- this falls out
+  of the existing rule for free, the same way `free`'s bare-statement
+  legality fell out of Task 41/42's rule. For raw `Ty::Box`, there is no
+  such static check (as with everything else about raw `Box`), so the
+  same mistake is only caught by the runtime double-free trap -- entirely
+  consistent with `Owned` vs `Box`'s existing division of guarantees.
+
+**Acceptance criteria:**
+- [ ] `free` is recognized as a built-in intrinsic identical in shape to
+      `print`/`exit`/`to_str`'s existing recognition; needs no `imports`
+      entry; is legal as a bare statement via the existing generalized
+      `Stmt::Expr` rule with no new statement-legality code
+- [ ] Freeing a non-`Box`/non-`Owned` argument, or calling `free` with the
+      wrong arity, is a semantic error at validation
+- [ ] `Ty::Owned(Box<Ty>)` parses/round-trips (`{ "owned": Ty }`);
+      `Expr::Box`/`Expr::Unbox` accept it everywhere `Ty::Box` is accepted
+      today, with the same type-matching rules
+- [ ] The ADT self-reference check stops recursing at a `Ty::Owned` field,
+      not just a `Ty::Box` field (a `Box<List>`-shaped recursive variant
+      using `owned` instead of `box` is equally legal)
+- [ ] Reading an already-moved `Ty::Owned` variable is a semantic error
+      naming the variable, for each of: a second `let`/`assign` read, a
+      second call-argument read (including a second `free(x)`), a second
+      `return`, a second use inside an `AdtLit`/`ArrayLit`
+- [ ] Unboxing the same `Ty::Owned` variable more than once (without an
+      intervening move) is legal -- `Unbox` does not consume
+- [ ] A `Ty::Box` (raw, non-`Owned`) value has **no** compile-time move
+      restriction -- the exact same variable may be freed, unboxed, or
+      passed multiple times; only `Ty::Owned` gets the static check
+- [ ] Freeing a live allocation, then unboxing it, traps via `abort()`
+      (use-after-free), for both `Ty::Box` and `Ty::Owned`
+- [ ] Freeing the same pointer twice traps via `abort()` (double-free),
+      for both `Ty::Box` and `Ty::Owned`
+- [ ] A fixture allocating, using, and correctly freeing a `Ty::Owned`
+      recursive ADT (e.g. freeing a linked list node-by-node while walking
+      it) compiles, links, and runs correctly with no trap (offline e2e)
+- [ ] A malformed fixture demonstrating each new semantic error (free of a
+      non-pointer type, use-after-move) has its own distinct error-message
+      test
+- [ ] `Stmt::Defer` parses; its `expr` must be a `unit`-typed call, same
+      rule and same error message as an ordinary `Stmt::Expr` -- reusing
+      the check, not duplicating it
+- [ ] A function with one `defer` runs the deferred call before its
+      `return`, proven via an observable side effect (a `print` inside the
+      deferred call, or a freed-then-immediately-retried allocation
+      succeeding) in an offline e2e fixture
+- [ ] A function with multiple `return` statements (via `cond_jump`
+      branches) runs the deferred call before *each* reachable `return`,
+      not just the last one
+- [ ] Multiple `defer`s in one function run in LIFO order, proven by an
+      e2e fixture asserting the observable order of their side effects
+- [ ] A `defer` registered on a branch that is *not* taken at runtime does
+      **not** run -- proven by an e2e fixture with a `cond_jump` where one
+      branch's `defer` must not fire
+- [ ] `exit()` does not run any pending `defer` -- an e2e fixture calling
+      `exit(code)` after registering a `defer` asserts the deferred call's
+      side effect never happens
+- [ ] `defer free(x);` followed by a manual `free(x)` (or a second
+      `defer free(x);`) on the same `Ty::Owned` variable is a compile-time
+      use-after-move error, identical in shape to any other double-free-
+      via-move-check case above -- no new error message needed, same one
+- [ ] A fixture demonstrates a plain-English "build a list that grows as
+      you add to it" input compiling into a local mutable buffer
+      (`Box`/`Owned`-allocated array, a length local, manual
+      free-and-reallocate-bigger on growth via `assign`) that correctly
+      grows past its initial capacity and prints the right elements --
+      concrete proof that growable-collection-shaped behavior is already
+      expressible in IR/HIR terms once this feature ships, without a
+      dedicated `Vec` type or stdlib entry
+- [ ] `SYSTEM_PROMPT` documents `free`, `Ty::Owned`, the move-check rule,
+      and `defer` (including its function-scoped-not-block-scoped
+      semantics and that it doesn't run on `exit()`), with few-shot
+      examples for both `free` and `defer`; prompt/schema sync tests
+      updated for the new `Ty`/intrinsic/`Stmt` kind (no-wildcard matches
+      force this)
+- [ ] `cargo test` offline-green; `cargo clippy -- -D warnings` clean
+
+**Boundaries specific to this feature:**
+- **Always:** apply the runtime live/freed check to *every* `Unbox`/`free`
+  regardless of `Box` vs `Owned` -- the safety net is not something
+  `Owned` opts into, it's the language's baseline. Keep the move-check as
+  a single uniform rule (every read except `Unbox`'s direct operand
+  consumes) rather than special-casing it per statement/expression kind.
+- **Ask first:** any move toward proving a `Ty::Owned` value is freed on
+  every code path (real liveness/dominance analysis) -- explicitly out of
+  scope, same "documented gap" stance the project already takes on
+  variable scoping; borrows (`&`/`&mut`), lifetime parameters, or any
+  aliasing analysis -- explicitly not this feature, and likely never,
+  given the project's LLM-reliability risk posture; a garbage collector or
+  arena-based alternative reclamation strategy -- this feature's answer to
+  Open Question 6 is the manual-`free`-intrinsic option specifically, not
+  a revisit of the other candidates; block-scoped `defer` (would need real
+  scope/block structure this language deliberately doesn't have) or
+  `errdefer`-style error-path-only cleanup (there is no `Result`/error-
+  signaling type system yet for "on error" to mean anything distinct from
+  "on any return") -- both are natural Zig features this pass deliberately
+  doesn't attempt; user-defined destructors/a `Drop` trait -- explicitly
+  never planned, `defer` is the entire cleanup story, on purpose, to avoid
+  the vtable/trait-object machinery a real `Drop` mechanism would need.
+- **Never:** let a `Box`/`Owned` type mismatch, a non-pointer `free`
+  argument, a use-after-move, or a non-`unit`-typed `defer` expression
+  reach lowering instead of being caught at validation; silently allow a
+  double-free or use-after-free to corrupt memory instead of trapping --
+  the runtime check is not optional; run a `defer` whose statement was
+  never actually reached at runtime, or skip one that was -- the flag-
+  based mechanism exists specifically to make this impossible without
+  needing static reachability analysis.
+
+**Dependencies:** builds on the existing `Ty::Box`/`Expr::Box`/`Expr::Unbox`
+mechanism from "Turing-Complete Core" §2, resolves Open Question 6 above,
+and reuses Task 41/42's generalized unit-typed-call-statement rule for both
+`free`'s and `defer`'s legality checks. **Files likely touched:**
+`src/hir.rs` (`FREE_INTRINSIC`, `Ty::Owned`, `Expr::Box`/`Expr::Unbox`
+widening, the move-check pass, `Stmt::Defer`, reserved-identifier list),
+`src/lower.rs` (header-word allocation/check codegen, `free`'s lowering,
+`declare void @free(ptr)`, the per-`defer` flag + per-`return`
+conditional-call codegen), `src/frontend/prompt.rs` (new intrinsic + `Ty`
+variant + `Stmt` kind + few-shot examples), `tests/fixtures/*`,
+`tests/hir_validate.rs`, `tests/e2e_backend.rs`.
+
+## LLM Evaluation Harness (Post-MVP, confirmed 2026-07-17)
+
+**Objective:** the project's own documented top risk -- can the LLM front
+end reliably emit correct HIR from plain English -- has no systematic way
+to be measured today. Every feature so far has been "verified" by one
+ad hoc manual run per checkpoint (`tasks/todo.md`'s long list of `Live
+check (user-run) still pending` items), which doesn't scale, isn't
+repeatable, and gives no signal about whether a `SYSTEM_PROMPT` edit made
+things better or worse -- exactly the class of regression Task 33 already
+found the hard way (a self-contradictory `calculator.md` routing table
+silently "fixed" and reported as `Warning` instead of `Error`). This
+feature builds a repeatable, scriptable live-check harness -- it does not
+touch the HIR schema, the validator, or lowering; it is pure tooling
+around the existing pipeline, run by the user (never by an agent tool
+call, same boundary as every other live check). It also directly fulfills
+Task 12's long-pending `scripts/smoke.sh` requirement, generalized from
+one narrow MVP gate to a repeatable harness over every example.
+
+- **Cases live alongside `examples/`.** A case is an existing (or new)
+  `examples/<name>.md`/`.txt` input (or, for multi-module cases, the
+  existing `examples/multi/<name>/` directory convention from Task 10)
+  plus a sibling `<name>.expect.json` (single-module) or `expect.json`
+  inside the module directory (multi-module) -- JSON, not a new file
+  format, matching the project's existing HIR/config convention (no `toml`
+  or other new dependency).
+- **Expectation schema checks observable behavior, not HIR shape** --
+  deliberately robust against equally-valid alternate encodings between
+  models/runs, the same reasoning that already governs how this project's
+  own tests assert on `.ll` text (specific substrings/absence, not exact
+  byte equality where avoidable):
+  ```json
+  {
+    "compiles": true,
+    "exit_code": 0,
+    "stdout_contains": ["Hello, world!"]
+  }
+  ```
+  or, for a case that should be *rejected*:
+  ```json
+  { "compiles": false, "expect_error_diagnostic": true }
+  ```
+  `compiles` is required. When `true`: `exit_code` is required; `stdout_
+  contains` is an optional list of substrings (order-independent, all must
+  appear somewhere in captured stdout; default `[]`, meaning "don't check
+  stdout"). When `false`: the harness only asserts the CLI invocation
+  exited non-zero; `expect_error_diagnostic` (optional, default `false`)
+  additionally greps stderr for `": error: "` (`Diagnostic`'s own `Display`
+  format, `src/diag.rs`) -- this is what makes a case like the Task 33
+  finding a regression test: a self-contradictory input must produce a
+  reported `Severity::Error`, not merely fail some other way (a crash, a
+  provider HTTP error, a malformed-JSON parse failure) that happens to also
+  exit non-zero.
+- **Driver:** `scripts/harness.sh` (bash, matches the already-planned
+  `scripts/smoke.sh` convention) discovers every `*.expect.json`/
+  `expect.json` under `examples/`, resolves its input file(s), and for each
+  **provider whose API key is actually set in the environment**
+  (`ANTHROPIC_API_KEY`/`OPENAI_API_KEY`/`GEMINI_API_KEY` -- same env vars
+  the compiler itself already reads) runs `naturalc <input(s)> -o
+  <tmp> --provider <p> --no-cache`, checks the result against the
+  expectation, and prints one `PASS`/`FAIL`/`SKIP` line per
+  (case, provider) pair -- `SKIP` for a provider with no key set, not a
+  failure. `--no-cache` is deliberate: the harness exists to measure live
+  model behavior, not a cached response from a prior run. Ends with a
+  summary count and a non-zero exit if anything `FAIL`ed.
+- **v1 is terminal output only** -- no persisted report file. If tracking
+  results across runs (e.g. diffing before/after a `SYSTEM_PROMPT` edit)
+  proves useful in practice, that's a natural follow-up once the harness
+  itself is proven useful, not built speculatively now.
+
+**Acceptance criteria:**
+- [ ] `scripts/harness.sh` discovers every case under `examples/`
+      (single-module and multi-module) with no case list hardcoded into
+      the script itself -- adding a new `*.expect.json` file is sufficient
+      to add a case
+- [ ] A `compiles: true` case correctly PASSes when the binary's exit code
+      and captured stdout match, and FAILs (naming the mismatch) when
+      either doesn't
+- [ ] A `compiles: false` case correctly PASSes when the CLI invocation
+      exits non-zero, and additionally checks for `": error: "` in stderr
+      when `expect_error_diagnostic` is set
+- [ ] A provider with no API key set in the environment is SKIPped, not
+      FAILed, and does not affect the overall exit code
+- [ ] Every existing `examples/*` input (including the multi-module
+      directories) has at least one case authored against it
+- [ ] A regression case exists reproducing the Task 33 finding's shape (a
+      self-contradictory routing table, `expect_error_diagnostic: true`)
+- [ ] `scripts/harness.sh` exits non-zero if any case `FAIL`ed, zero
+      otherwise -- suitable as Task 12's `scripts/smoke.sh` gate
+- [ ] `readme.md` documents how to run the harness and what API keys it
+      needs
+
+**Boundaries specific to this feature:**
+- **Always:** skip (not fail) a provider whose key isn't set; use
+  `--no-cache` for every harness run, since the point is measuring live
+  behavior; keep expectation checks behavioral (exit code, stdout
+  substrings, error-vs-not) -- never assert on exact HIR JSON or exact
+  `.ll` text, which would make the harness brittle against any equally-
+  correct model output.
+- **Ask first:** a persisted/diffable report format -- deliberately out of
+  v1's scope, revisit only once the harness has been used enough to know
+  what's actually worth tracking; running the harness as part of any CI
+  pipeline -- it needs live API keys, which is a different trust boundary
+  than `cargo test`'s hermetic requirement, and isn't assumed here.
+- **Never:** invoke the harness (or any live LLM call) from an agent tool
+  call -- this is exactly the boundary every other live check already
+  respects; let the harness silently swallow a case's failure instead of
+  reporting it in the final non-zero exit code.
+
+**Dependencies:** none outstanding; supersedes/fulfills Task 12's
+`scripts/smoke.sh` acceptance criterion. **Files likely touched:**
+`scripts/harness.sh` (new), `examples/*.expect.json`/`examples/multi/*/
+expect.json` (new, one per existing example), `readme.md`.
+
 ## Project Structure
 
 ```
@@ -1537,9 +1909,11 @@ all remain post-MVP — none are part of the MVP Success Criteria below.
    **resolved 2026-07-16:** stderr message (via `dprintf(2, ...)`) +
    `exit(1)`, not `abort()` — see "Post-MVP Language Features" §5 and §6
    below.
-6. **Heap reclamation strategy for `Box`-allocated ADTs:** GC, an
-   arena freed at process exit (today's decision: heap grows monotonically,
-   never freed), a scope-exit-free discipline, or a manual `free`-style
-   intrinsic — deliberately deferred in "Turing-Complete Core" above;
-   revisit once real recursive-ADT programs show whether monotonic growth
-   is actually a problem in practice, not before.
+6. ~~**Heap reclamation strategy for `Box`-allocated ADTs:**~~ —
+   **resolved 2026-07-17:** a manual `free` intrinsic (the option this
+   question always named as a candidate), plus an always-on runtime
+   live/freed check so use-after-free and double-free trap instead of
+   corrupting memory, plus an opt-in `Ty::Owned` wrapper adding one
+   compile-time check (use-after-move) on top — GC, arena-at-exit, and a
+   scope-exit-free discipline were the roads not taken. See "Memory
+   Control" above.

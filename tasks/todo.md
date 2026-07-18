@@ -166,3 +166,57 @@ and verification per task: `tasks/plan.md`.
       `examples/void_call.md` via `gemini-2.5-flash`) confirmed: model
       produced a bare-statement call to the void `log_greeting` helper,
       execution continued past it, output was `Hello, world!\n42`
+
+## Phase 15: Memory Control -- explicit `free`, ownership tracking, and RAII-style cleanup via `defer` (post-MVP; SPEC "Memory Control", confirmed 2026-07-17)
+
+`Box`/`Unbox` exist today only for ADT recursion, `malloc`-backed and
+never freed (Open Question 6, deliberately deferred). Adds a `free`
+intrinsic + always-on runtime use-after-free/double-free detection (a
+header word on every allocation, both for raw `Box` and the new opt-in
+`Ty::Owned`); an opt-in `Ty::Owned` wrapper adding one compile-time
+check (use-after-move, not a full borrow checker); and `Stmt::Defer` for
+Zig-style function-scoped RAII cleanup, implemented via a runtime flag per
+defer rather than control-flow analysis (avoids the "no dominance/liveness
+analysis" limitation this project has twice already declined to lift).
+Resolves Open Question 6. Details, acceptance criteria, and verification
+per task: `tasks/plan.md`.
+
+- [ ] Task 43: Runtime safety net (header word) + `free` intrinsic (raw
+      `Box` only) (M)
+- [ ] Task 44: `Ty::Owned(Box<Ty>)` + move-check (L) -- depends on Task 43
+- [ ] Task 45: `Stmt::Defer` (M) -- depends on Task 43
+- [ ] Task 46: Growable-buffer composability proof (S) -- depends on
+      Tasks 43-45
+- [ ] **Checkpoint T:** backend complete; `cargo test` offline-green;
+      clippy clean; every new node kind has a lowering test; human review
+      before touching `SYSTEM_PROMPT`
+- [ ] Task 47: `SYSTEM_PROMPT` update for `free`/`Ty::Owned`/`defer` (M)
+      -- depends on Tasks 43-46
+- [ ] **Checkpoint U:** all SPEC.md "Memory Control" acceptance criteria
+      met; `cargo test` offline-green; clippy clean; live check (user-run)
+      that plain-English allocation/freeing/deferred-cleanup input
+      produces correct HIR from a real provider
+
+## Phase 16: LLM Evaluation Harness (post-MVP; SPEC "LLM Evaluation Harness", confirmed 2026-07-17)
+
+No systematic way exists today to measure the project's own top risk (can
+the LLM front end reliably emit correct HIR) -- every feature so far has
+been "verified" by one ad hoc manual run per checkpoint. Adds
+`scripts/harness.sh`: discovers `*.expect.json` cases next to
+`examples/*`, runs each against every provider with an API key set,
+checks behavioral properties (compiles/exit code/stdout substrings/error-
+diagnostic presence) -- not exact HIR/`.ll` equality, which would be
+brittle against equally-valid model output. Pure tooling, no HIR/schema
+changes. Supersedes Task 12's long-pending `scripts/smoke.sh`
+requirement. Details, acceptance criteria, and verification per task:
+`tasks/plan.md`.
+
+- [ ] Task 48: `scripts/harness.sh` driver + expectation schema +
+      representative cases (M)
+- [ ] Task 49: Backfill cases + Task 33 regression case + README docs (S)
+      -- depends on Task 48
+- [ ] **Checkpoint V:** `scripts/harness.sh` exists, self-tests pass
+      (hermetic, stub-based -- no live call needed to verify the script's
+      own logic), every example has a case; fulfills Task 12's
+      `scripts/smoke.sh` acceptance criterion; a live pass against real
+      providers is the harness's actual purpose and remains user-run
