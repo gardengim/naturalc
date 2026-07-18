@@ -258,8 +258,8 @@ bump). Details, acceptance criteria, and verification per task:
       review before touching `SYSTEM_PROMPT`
 - [x] Task 55: `SYSTEM_PROMPT` update for skeleton-then-body generation
       (M) -- depends on Tasks 50-54
-- [ ] **Checkpoint X:** all SPEC.md "Agentic Frontend" acceptance
-      criteria met; `cargo test` offline-green; clippy clean; live check
-      (user-run) that a multi-module plain-English input produces a
-      Pass 2 call visibly consistent with another module's Pass 1
-      skeleton
+- [~] **Checkpoint X:** all SPEC.md "Agentic Frontend" acceptance
+      criteria met; `cargo test` offline-green; clippy clean (all done) --
+      live check (user-run) that a multi-module plain-English input
+      produces a Pass 2 call visibly consistent with another module's
+      Pass 1 skeleton still pending

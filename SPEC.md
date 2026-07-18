@@ -1853,34 +1853,34 @@ guessing:
   reliability gain, not an oversight -- stated plainly, not hidden.
 
 **Acceptance criteria:**
-- [ ] `ModuleSkeleton` (new type, `src/hir.rs`) parses/serializes; has no
+- [x] `ModuleSkeleton` (new type, `src/hir.rs`) parses/serializes; has no
       `body` field on its function entries; is never accepted by
       `hir::validate` (a compile-time type distinction, not a runtime
       check, since it is not a `Module`)
-- [ ] `hir::validate_skeleton_linkage` catches a duplicate export and a
+- [x] `hir::validate_skeleton_linkage` catches a duplicate export and a
       mismatched import signature at the skeleton stage, with the same
       distinct error shapes `validate_linkage` already produces for the
       equivalent full-`Module` cases
-- [ ] `Frontend::compile_to_skeleton` and the widened `compile_to_hir`
+- [x] `Frontend::compile_to_skeleton` and the widened `compile_to_hir`
       exist identically across `ClaudeFrontend`, the `GenericFrontend`-
       backed OpenAI path, `GeminiFrontend`, and `MockFrontend`
-- [ ] `pipeline::compile_modules_to_hir` runs Pass 1 (every file's
+- [x] `pipeline::compile_modules_to_hir` runs Pass 1 (every file's
       skeleton, own retry budget) fully before Pass 2 (every file's body,
       own retry budget, given every *other* file's confirmed skeleton)
-- [ ] A skeleton-linkage mismatch fails the compile after Pass 1, before
+- [x] A skeleton-linkage mismatch fails the compile after Pass 1, before
       any Pass 2 call is made (proven by a `MockFrontend`-based pipeline
       test asserting Pass 2 was never invoked)
-- [ ] A multi-module fixture where module B's body-generation input
+- [x] A multi-module fixture where module B's body-generation input
       includes module A's confirmed skeleton (`MockFrontend` asserts on
       what context it actually received) proves the cross-module
       visibility this feature exists to add
-- [ ] `CachingFrontend` caches Pass 1 by source alone and Pass 2 by
+- [x] `CachingFrontend` caches Pass 1 by source alone and Pass 2 by
       `(source, other_skeletons)`; changing *another* file's content
       invalidates only Pass 2's cache entries for files that depend on
       it, not Pass 1's; `CACHE_FORMAT_VERSION` bumped
-- [ ] `SYSTEM_PROMPT` documents both response shapes; prompt/schema sync
+- [x] `SYSTEM_PROMPT` documents both response shapes; prompt/schema sync
       tests extended to cover `ModuleSkeleton`
-- [ ] `cargo test` offline-green; `cargo clippy -- -D warnings` clean
+- [x] `cargo test` offline-green; `cargo clippy -- -D warnings` clean
 
 **Boundaries specific to this feature:**
 - **Always:** run Pass 1 to completion for every file before starting

@@ -241,7 +241,7 @@ wire-format open question resolved first — see SPEC Open Question 4).
 - [x] Task 54: `CachingFrontend` two-dimensional cache key
 - [x] Checkpoint W: backend complete
 - [x] Task 55: `SYSTEM_PROMPT` update for skeleton-then-body generation
-- [ ] Checkpoint X: feature complete
+- [~] Checkpoint X: feature complete (offline criteria met; live check pending)
 
 ## Task Details
 
@@ -2899,14 +2899,26 @@ clippy clean.
 
 ---
 
-## Checkpoint X: Agentic Frontend feature complete
+## Checkpoint X: Agentic Frontend feature complete (offline criteria met; live check pending)
 
-- [ ] All `SPEC.md` "Agentic Frontend" acceptance criteria checked off
-- [ ] `cargo test` offline-green; clippy clean
-- [ ] Live check (user-run, same protocol as every prior checkpoint): a
-      multi-module plain-English input produces a Pass 2 body-generation
-      call that's visibly consistent with another module's Pass 1
-      skeleton -- exact verification mechanism to confirm at Task-55 time
+- [x] All `SPEC.md` "Agentic Frontend" acceptance criteria checked off
+- [x] `cargo test` offline-green; clippy clean
+- [ ] Live check (user-run -- per CLAUDE.md, never from an agent tool
+      call): compile a two-file plain-English program where one file
+      (e.g. a `math.md` helper) exports a function the other file (e.g.
+      `main.md`) calls, with a live provider key set, e.g.:
+      `cargo run -- math.md main.md -o out -v`
+      Under `-v`, token usage should now reflect 2 live calls per file
+      (skeleton + body) instead of 1 -- 4 total for two files. To see the
+      actual skeleton exchange directly, also try
+      `cargo run -- math.md main.md --emit=hir -v` and inspect that
+      `main`'s `"imports"` entry for the helper matches the helper's own
+      exported signature exactly (this is what Pass 2 seeing Pass 1's
+      confirmed skeleton is meant to guarantee). Also worth trying: edit
+      only `math.md`'s function signature and recompile -- `main.md`'s
+      Pass 2 cache entry should miss (regenerated) even though `main.md`'s
+      own source didn't change, proving Task 54's cross-file cache
+      invalidation.
 
 ---
 
