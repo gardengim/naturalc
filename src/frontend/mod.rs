@@ -181,15 +181,14 @@ impl Effort {
 }
 
 /// One model a provider is known to support -- used by `--list-models`.
-/// Static today (each provider's single hardcoded default), but the
-/// `Result`-returning functions that produce these (`claude::known_models`
-/// etc.) are shaped so a later live version (an actual call to the
-/// provider's models-list endpoint) can replace the body without touching
-/// any call site.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Live when an API key is available (an actual call to that provider's
+/// models-list endpoint); falls back to a single hardcoded default entry
+/// when no key is set, so `--list-models` still works with zero
+/// configuration.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelInfo {
-    pub name: &'static str,
-    pub description: &'static str,
+    pub name: String,
+    pub description: String,
 }
 
 /// (provider, its API key environment variable) for every provider, in a
@@ -273,10 +272,19 @@ pub fn build_frontend(
 }
 
 /// List known model(s) for `provider`, or for all three providers (in
-/// `PROVIDER_ENV_VARS`'s fixed order) if `None`. Needs no API key and
-/// constructs no `Frontend` -- `--list-models` must work with zero
-/// configuration, before the user has picked a provider/key.
-pub fn list_models(provider: Option<Provider>) -> Result<Vec<(Provider, Vec<ModelInfo>)>, FrontendError> {
+/// `PROVIDER_ENV_VARS`'s fixed order) if `None`. Constructs no `Frontend`
+/// -- `--list-models` still works with zero configuration, before the user
+/// has picked a provider/key: with no key available for a given provider,
+/// that provider's listing falls back to a single hardcoded default entry
+/// instead of failing. `explicit_api_key` (from `--api-key`) is only used
+/// when `provider` is also given explicitly -- with no `provider`, listing
+/// all three, there is no single provider an explicit key could
+/// unambiguously belong to, so it's ignored and each provider's own
+/// environment variable is used instead.
+pub fn list_models(
+    provider: Option<Provider>,
+    explicit_api_key: Option<&str>,
+) -> Result<Vec<(Provider, Vec<ModelInfo>)>, FrontendError> {
     let providers: Vec<Provider> = match provider {
         Some(p) => vec![p],
         None => PROVIDER_ENV_VARS.iter().map(|(p, _)| *p).collect(),
@@ -284,10 +292,16 @@ pub fn list_models(provider: Option<Provider>) -> Result<Vec<(Provider, Vec<Mode
     providers
         .into_iter()
         .map(|p| {
+            let env_var = PROVIDER_ENV_VARS.iter().find(|(pp, _)| *pp == p).map(|(_, v)| *v).unwrap_or_else(|| unreachable!("every Provider has an entry in PROVIDER_ENV_VARS"));
+            let key = if provider.is_some() {
+                explicit_api_key.map(str::to_string).or_else(|| std::env::var(env_var).ok())
+            } else {
+                std::env::var(env_var).ok()
+            };
             let models = match p {
-                Provider::Claude => claude::known_models()?,
-                Provider::OpenAI => openai::known_models()?,
-                Provider::Gemini => gemini::known_models()?,
+                Provider::Claude => claude::known_models(key.as_deref())?,
+                Provider::OpenAI => openai::known_models(key.as_deref())?,
+                Provider::Gemini => gemini::known_models(key.as_deref())?,
             };
             Ok((p, models))
         })
@@ -883,7 +897,7 @@ mod tests {
 
     #[test]
     fn list_models_with_no_provider_lists_all_three_in_fixed_order() {
-        let listing = list_models(None).expect("static listing never fails");
+        let listing = list_models(None, None).expect("fallback listing never fails");
         let providers: Vec<Provider> = listing.iter().map(|(p, _)| *p).collect();
         assert_eq!(providers, vec![Provider::Claude, Provider::OpenAI, Provider::Gemini]);
         for (_, models) in &listing {
@@ -893,7 +907,8 @@ mod tests {
 
     #[test]
     fn list_models_with_a_provider_lists_only_that_provider() {
-        let listing = list_models(Some(Provider::Gemini)).expect("static listing never fails");
+        let listing =
+            list_models(Some(Provider::Gemini), None).expect("fallback listing never fails");
         assert_eq!(listing.len(), 1);
         assert_eq!(listing[0].0, Provider::Gemini);
     }
@@ -927,9 +942,10 @@ mod tests {
     #[test]
     fn list_models_needs_no_api_key() {
         // Unlike build_frontend, list_models must succeed with zero
-        // configuration -- it doesn't touch the environment at all.
+        // configuration -- with no key available, it falls back to a
+        // static default entry per provider instead of failing.
         for provider in [Provider::Claude, Provider::OpenAI, Provider::Gemini] {
-            assert!(list_models(Some(provider)).is_ok());
+            assert!(list_models(Some(provider), None).is_ok());
         }
     }
 }

@@ -22,7 +22,7 @@ fn main() {
     }
 
     if args.list_models {
-        print_model_list(args.provider);
+        print_model_list(args.provider, args.api_key.clone());
         return;
     }
 
@@ -196,9 +196,12 @@ fn exit_on_error<T, E: std::fmt::Display>(result: Result<T, E>) -> T {
 }
 
 /// `--list-models`: print known model(s) per provider (or just `provider`
-/// if given) and let `main` return -- needs no API key and no `<INPUT>`.
-fn print_model_list(provider: Option<naturalc::frontend::Provider>) {
-    let listing = exit_on_error(frontend::list_models(provider));
+/// if given) and let `main` return -- no `<INPUT>` needed; works with no
+/// API key too (falls back to a static default per provider), but prints
+/// the real live listing when a key is available (`--api-key`, or that
+/// provider's own environment variable).
+fn print_model_list(provider: Option<naturalc::frontend::Provider>, api_key: Option<String>) {
+    let listing = exit_on_error(frontend::list_models(provider, api_key.as_deref()));
     for (provider, models) in listing {
         for model in models {
             println!(

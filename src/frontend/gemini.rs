@@ -21,13 +21,83 @@ const DEFAULT_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1beta
 /// than this file does.
 const DEFAULT_MODEL: &str = "gemini-2.5-pro";
 
-/// Known model(s) for `--list-models`. Static today (this provider's single
-/// hardcoded default); needs no API key.
-pub fn known_models() -> Result<Vec<ModelInfo>, FrontendError> {
-    Ok(vec![ModelInfo {
-        name: DEFAULT_MODEL,
-        description: "Default Gemini model used by naturalc's front end",
-    }])
+/// Known model(s) for `--list-models`. Live when `api_key` is given (a real
+/// call to Gemini's own `models.list` endpoint); falls back to a single
+/// hardcoded default entry with no key, so `--list-models` still works with
+/// zero configuration.
+pub fn known_models(api_key: Option<&str>) -> Result<Vec<ModelInfo>, FrontendError> {
+    let Some(api_key) = api_key else {
+        return Ok(vec![default_model_info()]);
+    };
+    let client = Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .map_err(|e| FrontendError::Failed(format!("failed to build client: {e}")))?;
+    let url = format!(
+        "{}/models?key={api_key}",
+        DEFAULT_BASE_URL.trim_end_matches('/')
+    );
+    let response = client.get(url).send().map_err(|e| {
+        FrontendError::Failed(format!("request to Gemini models list failed: {}", e.without_url()))
+    })?;
+    let status = response.status().as_u16();
+    let body_text = super::read_response_body(response, "list-models")?;
+    parse_models_list(status, &body_text)
+}
+
+fn default_model_info() -> ModelInfo {
+    ModelInfo {
+        name: DEFAULT_MODEL.to_string(),
+        description: "Default Gemini model used by naturalc's front end (no API key set -- \
+                       pass --api-key or set GEMINI_API_KEY to list live models)"
+            .to_string(),
+    }
+}
+
+#[derive(Deserialize)]
+struct ListModelsResponse {
+    #[serde(default)]
+    models: Vec<GeminiModel>,
+}
+
+#[derive(Deserialize)]
+struct GeminiModel {
+    name: String,
+    #[serde(rename = "displayName", default)]
+    display_name: String,
+    #[serde(rename = "supportedGenerationMethods", default)]
+    supported_generation_methods: Vec<String>,
+}
+
+/// Parses Gemini's `models.list` response into [`ModelInfo`]s -- pure, so
+/// every shape (success, an API error, malformed JSON) is unit-testable
+/// with canned text, no live network call. Only models supporting
+/// `generateContent` are kept (the list includes embedding/other-method-
+/// only models this compiler never calls); each model's `"models/"` name
+/// prefix is stripped so the printed name matches what `--model` expects.
+fn parse_models_list(status: u16, body: &str) -> Result<Vec<ModelInfo>, FrontendError> {
+    if status != 200 {
+        let message = serde_json::from_str::<serde_json::Value>(body)
+            .ok()
+            .and_then(|v| v.get("error")?.get("message")?.as_str().map(str::to_string))
+            .unwrap_or_else(|| body.to_string());
+        return Err(FrontendError::Failed(format!(
+            "Gemini API error: {message} (HTTP {status})"
+        )));
+    }
+    let parsed: ListModelsResponse = serde_json::from_str(body).map_err(|e| {
+        FrontendError::Failed(format!("failed to parse Gemini models list response: {e}"))
+    })?;
+    Ok(parsed
+        .models
+        .into_iter()
+        .filter(|m| m.supported_generation_methods.iter().any(|m| m == "generateContent"))
+        .map(|m| ModelInfo {
+            name: m.name.strip_prefix("models/").unwrap_or(&m.name).to_string(),
+            description: m.display_name,
+        })
+        .collect())
 }
 
 #[derive(Debug)]
@@ -416,11 +486,36 @@ mod tests {
     }
 
     #[test]
-    fn known_models_lists_the_default_and_needs_no_api_key() {
-        let models = known_models().expect("static listing never fails");
+    fn known_models_falls_back_to_the_default_with_no_api_key() {
+        let models = known_models(None).expect("fallback listing never fails");
         assert_eq!(models.len(), 1);
         assert_eq!(models[0].name, DEFAULT_MODEL);
         assert!(!models[0].description.is_empty());
+    }
+
+    #[test]
+    fn parse_models_list_keeps_only_generate_content_models_and_strips_the_prefix() {
+        let body = r#"{
+            "models": [
+                { "name": "models/gemini-2.5-pro", "displayName": "Gemini 2.5 Pro", "supportedGenerationMethods": ["generateContent"] },
+                { "name": "models/embedding-001", "displayName": "Embedding 001", "supportedGenerationMethods": ["embedContent"] },
+                { "name": "models/gemini-3-pro-preview", "displayName": "Gemini 3 Pro Preview", "supportedGenerationMethods": ["generateContent", "countTokens"] }
+            ]
+        }"#;
+        let models = parse_models_list(200, body).expect("should parse");
+        assert_eq!(models.len(), 2);
+        assert_eq!(models[0].name, "gemini-2.5-pro");
+        assert_eq!(models[0].description, "Gemini 2.5 Pro");
+        assert_eq!(models[1].name, "gemini-3-pro-preview");
+    }
+
+    #[test]
+    fn parse_models_list_surfaces_a_non_200_status_as_a_clear_error() {
+        let body = r#"{"error": {"message": "API key not valid"}}"#;
+        let err = parse_models_list(400, body).expect_err("should fail");
+        let message = err.to_string();
+        assert!(message.contains("API key not valid"));
+        assert!(message.contains("400"));
     }
 
     #[test]

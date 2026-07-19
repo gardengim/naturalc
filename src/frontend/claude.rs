@@ -31,13 +31,78 @@ const CLAUDE_SPEC: ProviderSpec = ProviderSpec {
          `export ANTHROPIC_API_KEY=sk-ant-...`",
 };
 
-/// Known model(s) for `--list-models`. Static today (this provider's single
-/// hardcoded default); needs no API key.
-pub fn known_models() -> Result<Vec<ModelInfo>, FrontendError> {
-    Ok(vec![ModelInfo {
-        name: CLAUDE_SPEC.default_model,
-        description: "Default Claude model used by naturalc's front end",
-    }])
+const MODELS_URL: &str = "https://api.anthropic.com/v1/models";
+const ANTHROPIC_VERSION: &str = "2023-06-01";
+
+/// Known model(s) for `--list-models`. Live when `api_key` is given (a real
+/// call to Anthropic's own Models API); falls back to a single hardcoded
+/// default entry with no key, so `--list-models` still works with zero
+/// configuration.
+pub fn known_models(api_key: Option<&str>) -> Result<Vec<ModelInfo>, FrontendError> {
+    let Some(api_key) = api_key else {
+        return Ok(vec![default_model_info()]);
+    };
+    let client = reqwest::blocking::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .map_err(|e| FrontendError::Failed(format!("failed to build client: {e}")))?;
+    let response = client
+        .get(MODELS_URL)
+        .header("x-api-key", api_key)
+        .header("anthropic-version", ANTHROPIC_VERSION)
+        .send()
+        .map_err(|e| {
+            FrontendError::Failed(format!("request to Claude models list failed: {}", e.without_url()))
+        })?;
+    let status = response.status().as_u16();
+    let body_text = super::read_response_body(response, "list-models")?;
+    parse_models_list(status, &body_text)
+}
+
+fn default_model_info() -> ModelInfo {
+    ModelInfo {
+        name: CLAUDE_SPEC.default_model.to_string(),
+        description: "Default Claude model used by naturalc's front end (no API key set -- \
+                       pass --api-key or set ANTHROPIC_API_KEY to list live models)"
+            .to_string(),
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct ListModelsResponse {
+    #[serde(default)]
+    data: Vec<ClaudeModel>,
+}
+
+#[derive(serde::Deserialize)]
+struct ClaudeModel {
+    id: String,
+    #[serde(default)]
+    display_name: String,
+}
+
+/// Parses Anthropic's Models API response into [`ModelInfo`]s -- pure, so
+/// every shape (success, an API error, malformed JSON) is unit-testable
+/// with canned text, no live network call.
+fn parse_models_list(status: u16, body: &str) -> Result<Vec<ModelInfo>, FrontendError> {
+    if status != 200 {
+        let message = serde_json::from_str::<serde_json::Value>(body)
+            .ok()
+            .and_then(|v| v.get("error")?.get("message")?.as_str().map(str::to_string))
+            .unwrap_or_else(|| body.to_string());
+        return Err(FrontendError::Failed(format!(
+            "Claude API error: {message} (HTTP {status})"
+        )));
+    }
+    let parsed: ListModelsResponse = serde_json::from_str(body).map_err(|e| {
+        FrontendError::Failed(format!("failed to parse Claude models list response: {e}"))
+    })?;
+    Ok(parsed
+        .data
+        .into_iter()
+        .map(|m| ModelInfo { name: m.id, description: m.display_name })
+        .collect())
 }
 
 #[derive(Debug)]
@@ -152,11 +217,32 @@ mod tests {
     }
 
     #[test]
-    fn known_models_lists_the_default_and_needs_no_api_key() {
-        let models = known_models().expect("static listing never fails");
+    fn known_models_falls_back_to_the_default_with_no_api_key() {
+        let models = known_models(None).expect("fallback listing never fails");
         assert_eq!(models.len(), 1);
         assert_eq!(models[0].name, DEFAULT_MODEL);
         assert!(!models[0].description.is_empty());
+    }
+
+    #[test]
+    fn parse_models_list_maps_id_and_display_name() {
+        let body = r#"{"data": [
+            { "id": "claude-opus-4-8", "display_name": "Claude Opus 4.8", "type": "model" },
+            { "id": "claude-sonnet-5", "display_name": "Claude Sonnet 5", "type": "model" }
+        ]}"#;
+        let models = parse_models_list(200, body).expect("should parse");
+        assert_eq!(models.len(), 2);
+        assert_eq!(models[0].name, "claude-opus-4-8");
+        assert_eq!(models[0].description, "Claude Opus 4.8");
+    }
+
+    #[test]
+    fn parse_models_list_surfaces_a_non_200_status_as_a_clear_error() {
+        let body = r#"{"error": {"type": "authentication_error", "message": "invalid x-api-key"}}"#;
+        let err = parse_models_list(401, body).expect_err("should fail");
+        let message = err.to_string();
+        assert!(message.contains("invalid x-api-key"));
+        assert!(message.contains("401"));
     }
 
     #[test]

@@ -608,29 +608,44 @@ all three providers' requests.
   an invalid name surfaces as whatever error the provider's API returns for
   it (same posture as today's behavior for a bad API key).
 
-### 2. `--list-models` (static now, scaffolded for a live version later)
+### 2. `--list-models` (live when a key is available; confirmed 2026-07-19)
 
 - **CLI:** new `--list-models` flag. When passed, prints known models and
   exits 0 — **does not compile anything and does not require `<INPUT>`**.
   `Args::inputs` becomes `required_unless_present = "list_models"` in
   `cli.rs` (currently unconditionally `required = true`); `main.rs` checks
   `args.list_models` before touching `args.inputs`.
-- **No API key required.** Listing must work with zero configuration —
-  it's the tool a user reaches for *before* they've decided which
-  provider/key to use.
+- **Live when a key is available, zero-config fallback otherwise.**
+  `ModelInfo { name: String, description: String }`; each provider's
+  `known_models(api_key: Option<&str>)` makes a real call to that
+  provider's own models-list endpoint when `api_key` is `Some`
+  (Anthropic's `GET /v1/models`, OpenAI's `GET /v1/models`, Gemini's
+  `GET /v1beta/models`) and falls back to a single hardcoded default
+  entry (that provider's `DEFAULT_MODEL`) when `api_key` is `None` --
+  `--list-models` still works with zero configuration, it just shows
+  less than the live listing would. Superseded the original "static
+  now, scaffolded for a live version later" design once actually
+  building it turned out not to need new machinery: every provider
+  already has a public models-list endpoint, and the existing
+  `Result`-returning, `Frontend`-free signature was already shaped for
+  exactly this swap.
+- **Key resolution:** with an explicit `--provider`, `--api-key` (if
+  given) or that provider's own env var supplies the key. With no
+  `--provider` (listing all three), an explicit `--api-key` is ignored
+  (ambiguous which provider it's for) -- each provider's own env var is
+  used instead.
+- **OpenAI's response needs filtering** -- `/v1/models` lists every
+  model family (embeddings, audio, image, moderation), not just chat-
+  capable ones, and the endpoint has no field marking that. Filtered by
+  a substring exclude-list on `id` (`whisper`, `tts`, `dall-e`,
+  `embedding`, `moderation`, `davinci-002`, `babbage-002`) -- a known
+  heuristic, not a guarantee; a future non-chat family this list
+  doesn't name could still slip through. Claude's and Gemini's
+  responses need no such filtering (Gemini's does filter to
+  `supportedGenerationMethods` containing `generateContent`, which
+  *is* a real capability field, not a heuristic).
 - **Scope with `--provider`:** if `--provider` is also given, list only that
   provider's model(s); otherwise list all three.
-- **Static implementation, live-shaped signature:** a new `ModelInfo { name:
-  &'static str, description: &'static str }` and a per-provider function
-  returning `Result<Vec<ModelInfo>, FrontendError>` (fallible signature even
-  though the static body is always `Ok`) — today's body just returns a
-  one-entry `Vec` built from that provider's `DEFAULT_MODEL`. The `Result`
-  and the fact that it's a method callable without constructing a
-  `Frontend` (no API key needed) are the two things that let a future live
-  version (an actual call to each provider's models-list endpoint) replace
-  the function body without changing any call site. That live version is
-  explicitly **not** built now — a real implementation needs per-provider
-  auth-for-listing and response-schema work this pass doesn't do.
 - **Output:** one line per model, `<provider>: <name> — <description>`,
   sorted by provider in the same fixed order used elsewhere
   (`PROVIDER_ENV_VARS`'s order: claude, openai, gemini).
@@ -672,8 +687,12 @@ all three providers' requests.
 - [x] `--list-models` with no `--provider` prints all three, in
       claude/openai/gemini order
 - [x] Every provider's `known_models`-style function returns
-      `Result<Vec<ModelInfo>, FrontendError>` even though today's body is
-      infallible — verified by the type signature, not a runtime check
+      `Result<Vec<ModelInfo>, FrontendError>`
+- [x] With an API key available, `--list-models` returns that provider's
+      real live model list (a pure `parse_models_list` function per
+      provider, unit-tested with canned JSON, no live network call
+      needed to test); with no key, falls back to the static default
+      entry -- both paths offline-verifiable
 - [x] `--effort` is parsed and threaded into all three providers' request
       construction (exact per-provider wire mapping resolved 2026-07-17 —
       see Open Questions §4)
@@ -2405,13 +2424,12 @@ all remain post-MVP — none are part of the MVP Success Criteria below.
      Task 23 targets `thinkingBudget` for the default-model case: map
      `--effort low|medium|high` to `thinkingBudget` `1024`/`8192`/`24576`
      respectively (arbitrary but ordered token budgets — effort is a
-     behavioral signal, not a precise contract). **Known limitation,
-     accepted:** if `--model`/`GEMINI_MODEL` is overridden to a
-     Gemini-3-generation model, `thinkingBudget` is not the right field for
-     that model and `--effort` will silently have no effect there (falls
-     under the existing "unsupported case: accepted, no error" boundary in
-     "Model Selection & Reasoning Effort" §3) — revisit only if that
-     override case proves to matter in practice.
+     behavioral signal, not a precise contract). **Resolved 2026-07-19,
+     no longer a limitation:** see "Provider Registry" below —
+     `is_gemini_3_generation` dispatches a `--model`/`GEMINI_MODEL`
+     override to `thinkingConfig.thinkingLevel` instead, so `--effort`
+     works correctly for Gemini 3-generation models too, not just the
+     2.5-generation default.
    - **Default:** `--effort`'s CLI default leaves the field unset for all
      three providers unless the user passes `--effort` explicitly — this
      preserves Claude's current observed behavior exactly (omitting
