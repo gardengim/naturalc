@@ -327,7 +327,7 @@ library can call directly, via a new unchecked `Ty::Ptr`. Does not
 unblock Part 4b (byte-level access still missing -- separate follow-up).
 Details, acceptance criteria, and verification per task: `tasks/plan.md`.
 
-- [ ] Task 72: `hir.rs` -- `Ty::Ptr` (S)
+- [x] Task 72: `hir.rs` -- `Ty::Ptr` (S)
 - [ ] Task 73: `hir.rs`/`lower.rs` -- `Expr::Alloc` (S) -- depends on
       Task 72
 - [ ] Task 74: `hir.rs`/`lower.rs` -- `Expr::Load` + `Stmt::Store` (M)

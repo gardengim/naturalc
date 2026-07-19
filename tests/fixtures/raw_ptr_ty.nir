@@ -1,0 +1,66 @@
+{
+  "name": "raw_ptr_ty",
+  "adts": [
+    {
+      "name": "Holder",
+      "variants": [
+        { "name": "Holder", "fields": [ { "name": "p", "ty": "ptr" } ] }
+      ]
+    }
+  ],
+  "functions": [
+    {
+      "name": "identity",
+      "params": [ { "name": "p", "ty": "ptr" } ],
+      "ret_ty": "ptr",
+      "body": [
+        { "kind": "return", "value": { "kind": "var", "name": "p", "ty": "ptr" } }
+      ]
+    },
+    {
+      "name": "pair",
+      "params": [ { "name": "p", "ty": "ptr" } ],
+      "ret_ty": { "array": { "elem": "ptr", "len": 2 } },
+      "body": [
+        {
+          "kind": "return",
+          "value": {
+            "kind": "array_lit",
+            "elements": [
+              { "kind": "var", "name": "p", "ty": "ptr" },
+              { "kind": "var", "name": "p", "ty": "ptr" }
+            ],
+            "ty": { "array": { "elem": "ptr", "len": 2 } }
+          }
+        }
+      ]
+    },
+    {
+      "name": "wrap",
+      "params": [ { "name": "p", "ty": "ptr" } ],
+      "ret_ty": { "adt": "Holder" },
+      "body": [
+        {
+          "kind": "return",
+          "value": {
+            "kind": "adt_lit",
+            "adt": "Holder",
+            "variant": "Holder",
+            "fields": [
+              { "name": "p", "value": { "kind": "var", "name": "p", "ty": "ptr" } }
+            ],
+            "ty": { "adt": "Holder" }
+          }
+        }
+      ]
+    },
+    {
+      "name": "main",
+      "params": [],
+      "ret_ty": "i64",
+      "body": [
+        { "kind": "return", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } }
+      ]
+    }
+  ]
+}

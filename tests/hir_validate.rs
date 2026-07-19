@@ -738,6 +738,16 @@ fn module_without_main_still_validates_semantically() {
 }
 
 #[test]
+fn ty_ptr_is_representable_as_a_param_return_array_element_and_adt_field() {
+    // SPEC.md "Native Primitives, Part 2": `Ty::Ptr` is a raw, untyped
+    // pointer with none of `Ty::Box`/`Ty::Owned`'s safety net -- this only
+    // proves it's representable everywhere any other scalar `Ty` already
+    // is; no `Expr` produces one yet (that's `Expr::Alloc`, a later task).
+    let json = fixture("raw_ptr_ty.nir");
+    hir::parse_module(&json).expect("a ptr param/return/array-elem/adt-field should validate");
+}
+
+#[test]
 fn kitchen_sink_fixture_using_every_v1_node_kind_parses_and_validates() {
     let json = fixture("kitchen_sink.nir");
     hir::parse_module(&json).expect("kitchen_sink fixture should parse and validate");

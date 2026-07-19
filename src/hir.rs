@@ -85,6 +85,14 @@ pub enum Ty {
     /// `check_owned_moves`). Raw `Ty::Box` has no such restriction --
     /// ownership is opt-in, not the default.
     Owned(Box<Ty>),
+    /// A raw, untyped heap address (SPEC.md "Native Primitives, Part 2").
+    /// Unlike `Ty::Box`/`Ty::Owned`, carries no payload type at the HIR
+    /// level and gets none of their safety net -- no header word, no
+    /// live/freed sentinel, no move-check. Produced by `Expr::Alloc`,
+    /// read/written via `Expr::Load`/`Stmt::Store`, released via
+    /// `dealloc` (which calls libc `free` directly for this type, with no
+    /// header-word check -- there is no header to check).
+    Ptr,
 }
 
 /// A binary operator. Arithmetic operators (`Add`..`Rem`) require operands

@@ -3867,14 +3867,33 @@ adding the variant, since every existing `Ty`-generic check (type
 equality, array/ADT field validation) already works structurally.
 
 **Acceptance criteria:**
-- [ ] `Ty::Ptr` parses/round-trips as the bare string `"ptr"`
-- [ ] A function param/return, `let` binding, array element, and ADT
+- [x] `Ty::Ptr` parses/round-trips as the bare string `"ptr"`
+- [x] A function param/return, `let` binding, array element, and ADT
       field typed `Ty::Ptr` all parse and validate successfully
-- [ ] `cargo test` offline-green; clippy clean
+- [x] `cargo test` offline-green; clippy clean
 
 **Dependencies:** None.
 **Files likely touched:** `src/hir.rs`, `tests/hir_validate.rs`.
 **Estimated scope:** S
+
+**Implementation note (plan deviation):** `lower.rs`'s `map_ty`/
+`ty_byte_size` and `prompt.rs`'s `#[cfg(test)] ty_kind_name` are
+exhaustive matches over `Ty` with no wildcard arm (CLAUDE.md's
+"`SYSTEM_PROMPT`/schema stay in sync by construction" convention) --
+adding `Ty::Ptr` to `hir.rs` alone doesn't compile until both are
+updated too, and `prompt.rs`'s `prompt_mentions_every_hir_node_kind`
+test additionally requires the literal string `"ptr"` to actually
+appear in `SYSTEM_PROMPT`, not just in the match arm. So this task, as
+actually landed, touches `src/lower.rs` (`"ptr"` maps to LLVM `ptr`,
+8-byte size, same as `Str`/`Box`/`Owned`) and `src/frontend/prompt.rs`
+(real doc text: `Ty::Ptr` added to the six-lowercase-strings list, plus
+a short paragraph contrasting its lack of safety net with `box`/
+`owned`) -- not deferred to Checkpoint AD/Task 77 as the original plan
+assumed. This will recur for Tasks 73-75 too (each adds an `Expr`/
+`Stmt` variant with the same forcing structure); expect each of those
+tasks' actual diff to include a minimal, real `prompt.rs` doc addition
+for its own new node, with Task 77 doing the fuller few-shot-example
+pass on top, not the first mention.
 
 ---
 
