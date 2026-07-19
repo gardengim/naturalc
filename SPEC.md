@@ -1941,7 +1941,8 @@ own future spec once this phase lands):**
   `extern`/memory ops a library could also use. **Memory management stays
   a compiler intrinsic through this and every later part** -- `alloc`/
   `dealloc`/the ownership checks are core language semantics, never a
-  library concern (see "`core` vs `std`" below).
+  library concern (see "`core` vs `std`" below). See "Native Primitives,
+  Part 2" below.
 - **Part 3:** two compiler-enforced, safety-checked reference kinds
   built on top of Part 2's raw primitives -- **unique** (renamed from
   today's `Ty::Owned`; same ownership-transfer-checked, single-owner
@@ -1992,6 +1993,148 @@ at any point on this roadmap.
   ordinary exported functions a user file `imports`, exactly like
   `lib/std/math.nir`'s wrappers today. `free`/`dealloc` has no `std`
   replacement -- it stays the built-in intrinsic it is today, permanently.
+
+## Native Primitives, Part 2: raw `alloc`/`load`/`store` (Proposed)
+
+**Objective:** decompose today's `Expr::Box`/`Expr::Unbox` (a single
+Rust-hardcoded "allocate space for a typed value, GEP-and-store it,
+GEP-and-load it back" operation) into three smaller, plainly-named
+primitives a *library* can also call directly: `alloc(size) -> ptr`, and
+typed `load`/`store` through a raw pointer. This is the first half of
+the roadmap Part 1 named ("decompose `Box`/`Unbox`... so allocation
+stops being one Rust-hardcoded operation"); Part 3 then rebuilds
+`unique`/`shared` reference kinds on top of these primitives instead of
+their own hardcoded lowering. **Memory management stays a compiler
+intrinsic through this phase and every later one** -- `alloc`/`dealloc`
+are core language semantics, never a library concern (see "`core` vs
+`std`" above); what moves to a plainly-callable primitive is the
+*mechanism*, not the "this is compiler-owned" boundary.
+
+**Scope note -- this phase does not unblock Part 4b.** Part 4b's
+`to_str` needs byte-level (sub-`i64`) writes to build a decimal string
+one ASCII digit at a time; naturalc has no byte-sized scalar type today
+(smallest int is `I64`). This phase deliberately does **not** add one --
+Part 4b stays blocked until a separate follow-up (a `Ty::Byte`/i8-access
+extension, or equivalent) lands on top of this one. Not part of this
+phase's acceptance criteria.
+
+- **New `Ty::Ptr`** -- a raw, untyped heap address. Serializes as the
+  bare string `"ptr"` (same convention as `"i64"`/`"bool"`/etc, not
+  `{ "ptr": Ty }` -- unlike `Ty::Box`/`Ty::Owned`, a raw pointer carries
+  no payload type at the HIR level; that's the whole point of it being
+  "raw"). No header word, no live/freed sentinel, no move-check --
+  `Ty::Ptr` gets none of `Ty::Box`/`Ty::Owned`'s safety net, and is
+  exactly as unchecked as a C `void*`. `Ty::Box`/`Ty::Owned` are
+  unaffected by this phase -- still their own types, still checked,
+  still lowered exactly as today; Part 3 is where they get rebuilt in
+  terms of these new primitives, not this one.
+- **New `Expr::Alloc { size: Box<Expr> }`** (naming note: the obvious
+  name collides with the Part 1 roadmap's still-open vocabulary rename,
+  `Expr::Box` -> `Expr::Alloc` -- if that rename lands first, this raw
+  primitive needs a different name, e.g. `Expr::RawAlloc`; exact naming
+  resolved at Task time, same as Part 1 left its own rename unresolved).
+  `size` must type-check as `I64` (bytes); result type is `Ty::Ptr`.
+  Lowers to a single `call ptr @malloc(i64 %size)` -- no header word
+  written (that's `Box`/`Owned`'s job, not raw `alloc`'s).
+- **New `Expr::Load { ptr: Box<Expr>, offset: Box<Expr>, ty: Ty }`** --
+  reads a `ty`-typed value from `ptr + offset` bytes. `ptr` must
+  type-check as `Ty::Ptr`; `offset` must type-check as `I64`; the
+  expression's own type is `ty`. `ty` may be anything **except `Unit`,
+  `Ty::Box`, or `Ty::Owned`** (loading either of the latter two raw,
+  bypassing their header-word check, would silently defeat the safety
+  net those types exist to provide -- if you need a checked pointer, go
+  through `Unbox`, not raw `Load`). `I64`/`F64`/`Bool`/`Str`/`Ptr`/
+  `Array`/`Adt` are all representable -- unlike `Expr::Extern`'s
+  narrower restriction, `Load`/`Store` never cross the C ABI boundary,
+  so there's no reason to exclude structured types.
+- **New `Stmt::Store { ptr: Expr, offset: Expr, value: Expr }`** --
+  writes `value` to `ptr + offset` bytes. `ptr : Ty::Ptr`,
+  `offset : I64`; `value`'s type determines the write width/shape (same
+  restriction as `Load`'s `ty` -- no `Unit`/`Box`/`Owned`). A statement,
+  not an expression -- nothing to bind, matches `Stmt::Assign`'s shape,
+  not `Stmt::Expr`'s.
+- **`dealloc` widens to accept `Ty::Ptr`.** Same intrinsic, same
+  call-site dispatch (`hir::validate` already branches on the argument's
+  static type) -- freeing a `Ty::Ptr` calls libc `free()` directly with
+  **no header-word check** (there is no header to check; raw `alloc`
+  never wrote one). Freeing an already-freed *raw* pointer is **not**
+  caught by naturalc's existing double-free trap (that trap is
+  specifically the `Box`/`Owned` header-sentinel mechanism) -- it is
+  undefined behavior at the libc level, same as C's own free-twice. This
+  is a real, documented reduction in safety relative to `Box`/`Owned`,
+  not an oversight -- raw `Ty::Ptr` is deliberately the unchecked escape
+  hatch this phase adds, matching `Expr::Extern`'s "trusted, not
+  verified" trust boundary rather than the checked-by-default posture
+  the rest of the language has.
+- **Byte-size-of-`Ty` is computed once, in `lower.rs`, reused by
+  `Load`/`Store`'s codegen** -- not a new HIR-level `sizeof` primitive. A
+  library computing its own allocation size for a structured `Ty` still
+  has no way to ask the compiler "how many bytes is one `Point`" from
+  *inside* naturalc source; that gap is real and left open (see Open
+  Questions). For this phase, whoever writes `alloc(N)` for a structured
+  payload picks `N` by hand -- the same trust-the-author posture
+  `Expr::Extern`'s declared signature already requires.
+
+**Acceptance criteria:**
+- [ ] `Ty::Ptr` parses/round-trips as the bare string `"ptr"`;
+      representable everywhere `I64`/`Bool`/etc. already are (function
+      params/return, `let`, array/ADT fields)
+- [ ] `Expr::Alloc`: `size` must type-check as `I64`; result type is
+      `Ty::Ptr`; a wrong-type `size` is a semantic error
+- [ ] `Expr::Load`/`Stmt::Store`: `ptr` must type-check as `Ty::Ptr`,
+      `offset` as `I64`; `ty`/`value`'s type may be any representable
+      type except `Unit`/`Box`/`Owned` (each rejected with a semantic
+      error naming the offending type, same pattern as `Expr::Extern`'s
+      restriction)
+- [ ] `lower.rs` emits correct IR for `Alloc` (`malloc`, no header word)
+      and for `Load`/`Store` across every representable type (`I64`/
+      `F64`/`Bool`/`Str`/`Ptr`/`Array`/`Adt`) -- at least one lowering
+      test per type
+- [ ] `dealloc` accepts a `Ty::Ptr` argument and calls `free()` directly,
+      with no header-word check emitted for that call site (contrast
+      with a `Box`/`Owned` argument, which still gets the existing
+      checked path)
+- [ ] An e2e fixture allocates raw memory, stores a value, loads it
+      back, and gets the same value -- for at least one scalar type and
+      one structured type (e.g. an `Adt`)
+- [ ] A malformed fixture per new semantic error (non-`I64` `Alloc`
+      size, non-`Ptr` `Load`/`Store` target, non-`I64` offset,
+      `Unit`/`Box`/`Owned` as `Load`/`Store`'s value type) has its own
+      distinct error-message test
+- [ ] `SYSTEM_PROMPT` documents `Ty::Ptr`, `Expr::Alloc`, `Expr::Load`,
+      `Stmt::Store`, and `dealloc`'s widened acceptance, with few-shot
+      examples; prompt/schema sync tests extended (no-wildcard-match
+      pattern)
+- [ ] `cargo test` offline-green; clippy clean
+
+**Boundaries specific to this feature:**
+- **Always:** validate `Alloc`/`Load`/`Store`'s argument types before
+  lowering, same "never let a type mismatch reach LLVM IR generation"
+  posture as every other node kind; keep `Ty::Box`/`Ty::Owned`'s
+  existing header-word safety net completely untouched by this phase --
+  `Ty::Ptr` is a new, separate, deliberately-unchecked type, not a
+  relaxation of the checked ones.
+- **Ask first:** adding a byte-sized scalar type (blocks Part 4b, out of
+  scope here -- see Scope note above); an HIR-level `sizeof(Ty)`
+  primitive (Open Question, not required for this phase's acceptance
+  criteria); Part 3's `unique`/`shared` reference-kind rebuild itself
+  (separate phase, not silently bundled here).
+- **Never:** let `Load`/`Store` read or write through a `Ty::Box`/
+  `Ty::Owned`-typed pointer directly (bypassing `Unbox`'s header check)
+  -- those types are excluded from `Load`/`Store`'s representable-type
+  list specifically to keep this impossible; silently treat a raw
+  `Ty::Ptr`'s freed-or-not state as tracked -- it isn't, and this phase
+  does not pretend otherwise.
+
+**Dependencies:** none new (builds on existing `dealloc`/`Expr::Extern`-
+style validation patterns). Blocks Part 3 (`unique`/`shared` reference
+kinds) and, together with a still-undesigned byte-access follow-up, Part
+4b. **Files likely touched:** `src/hir.rs` (`Ty::Ptr`, `Expr::Alloc`,
+`Expr::Load`, `Stmt::Store`, `dealloc`'s widened validation),
+`src/lower.rs` (byte-size-of-`Ty` helper, `Alloc`/`Load`/`Store`
+codegen, `dealloc`'s raw-pointer path), `src/frontend/prompt.rs` (new
+`Ty`/`Expr`/`Stmt` shapes + few-shot examples), `tests/fixtures/*`,
+`tests/hir_validate.rs`, `tests/e2e_backend.rs`.
 
 ## Native Primitives, Part 4a: `exit`/`print` as `std` functions (Proposed)
 
@@ -2065,14 +2208,17 @@ naturalc, not compiler-hardcoded, per the project's direction that string
 handling is a native language capability rather than a libc pass-through.
 This is a *relocation* of already-working logic, not inventing string
 ops from scratch (Part 4a did that part). Blocked on **Part 2** landing
-first: a naturalc-source implementation needs the same raw byte-buffer
-write capability Part 4a's Rust codegen used, but exposed as an HIR-level
-primitive a library file can call -- Part 2's raw `alloc(size) -> ptr` /
-store primitives are that primitive. Once they exist, `std`'s `to_str`
-calls them internally (and calls `dealloc` where it needs to) exactly
-like any user file could, without redefining either; `TO_STR_INTRINSIC`
-is removed from `hir.rs`/`lower.rs` once the `std` replacement is proven
-equivalent.
+first, and, as of Part 2's own spec, on more than that: a
+naturalc-source implementation needs byte-level (sub-`i64`) writes to
+build a decimal string one ASCII digit at a time, which Part 2
+explicitly does not add (see Part 2's "Scope note" -- it ships raw
+`alloc`/`load`/`store` for `I64`/`F64`/`Bool`/`Ptr`/`Str`/`Array`/`Adt`,
+not a byte-sized type). This phase is blocked on Part 2 **and** a
+still-undesigned byte-access follow-up on top of it. Once both exist,
+`std`'s `to_str` calls them internally (and calls `dealloc` where it
+needs to) exactly like any user file could, without redefining either;
+`TO_STR_INTRINSIC` is removed from `hir.rs`/`lower.rs` once the `std`
+replacement is proven equivalent.
 
 **Boundaries:** `free`/`dealloc` itself never migrates, regardless of
 what `std` builds on top of it (see "`core` vs `std`" above). This phase
@@ -2288,3 +2434,16 @@ all remain post-MVP — none are part of the MVP Success Criteria below.
    5" precompiled `.ll`'s paired `ModuleSkeleton` file get its own
    distinct extension, or share plain `.nir` with a full `Module`? Left
    open until Part 5's own spec is written.
+8. **Byte-level memory access:** "Native Primitives, Part 2" deliberately
+   ships without a byte-sized scalar type, leaving Part 4b
+   (`to_str`/string ops as real `std` functions) still blocked after
+   Part 2 lands. A `Ty::Byte`/i8-access extension (or equivalent) is
+   needed on top of Part 2 before Part 4b is unblockable. Left open
+   until that follow-up gets its own spec.
+9. **`sizeof(Ty)` as an HIR-level primitive:** Part 2's raw `alloc(size)`
+   takes an explicit byte count picked by the caller -- there is no way
+   for naturalc source to ask the compiler "how many bytes is one
+   `Point`" for a structured `Ty`. Not required for Part 2's acceptance
+   criteria; revisit if a `std`/library author actually needs it (e.g. a
+   generic growable-collection library allocating room for N elements of
+   an arbitrary ADT).

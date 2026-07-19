@@ -3839,6 +3839,224 @@ after every task, same discipline as every prior phase.
 
 ---
 
+## Phase 21: Native Primitives, Part 2 -- raw `alloc`/`load`/`store` (post-MVP; SPEC "Native Primitives, Part 2", proposed 2026-07-19)
+
+Decomposes today's `Expr::Box`/`Expr::Unbox` into three plainly-named
+primitives a library can call directly: `alloc(size) -> ptr`, and typed
+`load`/`store` through a raw, unchecked `Ty::Ptr`. `Ty::Box`/`Ty::Owned`
+are untouched by this phase -- still their own checked, header-worded
+types; Part 3 rebuilds them on top of these primitives later, not this
+phase. **Does not unblock Part 4b** (`to_str`'s real implementation still
+needs byte-level writes this phase deliberately omits -- see SPEC.md's
+Part 2 "Scope note" and Open Question 8). Back-end-before-front-end,
+same discipline as every prior phase: schema -> validate -> lower -> e2e
+test against hand-written fixtures, before `SYSTEM_PROMPT` is touched.
+Details, acceptance criteria, and boundaries per task: `SPEC.md`'s
+"Native Primitives, Part 2" section.
+
+## Task 72: `hir.rs` -- `Ty::Ptr`
+
+**Description:** New `Ty::Ptr` variant -- a raw, untyped heap address,
+serializing as the bare string `"ptr"` (unit-variant convention, not
+`{ "ptr": Ty }` -- it carries no payload type, unlike `Ty::Box`/
+`Ty::Owned`). No header word, no live/freed sentinel, no move-check --
+none of `Ty::Box`/`Ty::Owned`'s safety net applies. Representable
+everywhere any other scalar `Ty` already is (function params/return,
+`let`, array element, ADT field) -- no special-casing needed beyond
+adding the variant, since every existing `Ty`-generic check (type
+equality, array/ADT field validation) already works structurally.
+
+**Acceptance criteria:**
+- [ ] `Ty::Ptr` parses/round-trips as the bare string `"ptr"`
+- [ ] A function param/return, `let` binding, array element, and ADT
+      field typed `Ty::Ptr` all parse and validate successfully
+- [ ] `cargo test` offline-green; clippy clean
+
+**Dependencies:** None.
+**Files likely touched:** `src/hir.rs`, `tests/hir_validate.rs`.
+**Estimated scope:** S
+
+---
+
+## Task 73: `hir.rs`/`lower.rs` -- `Expr::Alloc`
+
+**Description:** New `Expr::Alloc { size: Box<Expr> }` (working name --
+see SPEC.md's naming note on the `Expr::Box`-rename collision; keep
+`Alloc` unless Task 73 discovers the rename already landed, in which
+case use `RawAlloc`). `size` must type-check as `I64`; result type is
+`Ty::Ptr`; wrong-type `size` is a semantic error, same "reject at
+validate" posture as every other intrinsic. Lowers to a single
+`call ptr @malloc(i64 %size)` -- no header word (that's `Box`/`Owned`'s
+mechanism, untouched by this task).
+
+**Acceptance criteria:**
+- [ ] `Expr::Alloc` parses; `size` must type-check as `I64`; the
+      expression's own type is `Ty::Ptr`
+- [ ] A non-`I64` `size` is a semantic error at validation, with its own
+      malformed-fixture test
+- [ ] `lower.rs` emits a correct `malloc` call for `Expr::Alloc`, with no
+      header word written -- at least one lowering test
+- [ ] `cargo test` offline-green; clippy clean
+
+**Dependencies:** Task 72.
+**Files likely touched:** `src/hir.rs`, `src/lower.rs`,
+`tests/hir_validate.rs`, `tests/fixtures/*`.
+**Estimated scope:** S
+
+---
+
+## Task 74: `hir.rs`/`lower.rs` -- `Expr::Load` + `Stmt::Store`
+
+**Description:** New `Expr::Load { ptr: Box<Expr>, offset: Box<Expr>,
+ty: Ty }` and `Stmt::Store { ptr: Expr, offset: Expr, value: Expr }` --
+typed read/write through a raw pointer at a byte offset. `ptr` must
+type-check as `Ty::Ptr`, `offset` as `I64`. `ty`/`value`'s type may be
+any representable type **except `Unit`, `Ty::Box`, or `Ty::Owned`**
+(the latter two excluded specifically so `Load`/`Store` can never bypass
+`Unbox`'s header-word check -- `I64`/`F64`/`Bool`/`Str`/`Ptr`/`Array`/
+`Adt` are all fine, unlike `Expr::Extern`'s narrower C-ABI restriction,
+since `Load`/`Store` never cross the native-call boundary). `lower.rs`
+gains a byte-size-of-`Ty` helper (not a new HIR primitive -- purely
+internal to codegen) used by both `Load` and `Store`'s GEP-and-typed-
+access lowering. Two node kinds in one task because they're mirror
+images sharing the same offset/pointer-arithmetic lowering logic and the
+same representable-type restriction -- meaningfully hard to test one
+without the other (an e2e round-trip needs both).
+
+**Acceptance criteria:**
+- [ ] `Expr::Load`/`Stmt::Store` parse; `ptr` must type-check as
+      `Ty::Ptr`, `offset` as `I64`
+- [ ] `ty`/`value`'s type may be any representable type except
+      `Unit`/`Box`/`Owned`; each rejected case (`Unit`, `Box`, `Owned` as
+      the load/store type; non-`Ptr` `ptr`; non-`I64` `offset`) is a
+      semantic error at validation with its own malformed-fixture test
+- [ ] `lower.rs`'s byte-size-of-`Ty` helper and `Load`/`Store` codegen
+      are correct for every representable type (`I64`/`F64`/`Bool`/
+      `Str`/`Ptr`/`Array`/`Adt`) -- at least one lowering test per type
+- [ ] `cargo test` offline-green; clippy clean
+
+**Dependencies:** Task 73 (needs `Expr::Alloc` to produce a real
+`Ty::Ptr` value for lowering-test fixtures).
+**Files likely touched:** `src/hir.rs`, `src/lower.rs`,
+`tests/hir_validate.rs`, `tests/fixtures/*`.
+**Estimated scope:** M
+
+---
+
+## Task 75: `hir.rs`/`lower.rs` -- `dealloc` widens to accept `Ty::Ptr`
+
+**Description:** `dealloc`'s existing call-site validation (already
+dispatching on the argument's static type for `Box`/`Owned`) widens to
+also accept a `Ty::Ptr` argument. Lowering branches on that same static
+type: `Box`/`Owned` keep today's checked path (header-word live/freed
+check, then real `free()`); `Ty::Ptr` calls `free()` directly with **no
+header-word check** -- there is no header, since raw `alloc` never wrote
+one. Freeing an already-freed raw pointer is real, documented, *not*
+caught -- undefined behavior at the libc level, same as C's own
+free-twice. This is the deliberate unchecked-escape-hatch trade-off
+`Ty::Ptr` makes throughout this phase, not a gap specific to `dealloc`.
+
+**Acceptance criteria:**
+- [ ] `dealloc` accepts a `Ty::Ptr` argument without a semantic error
+- [ ] Lowering emits a direct `free()` call for a `Ty::Ptr` argument,
+      with no header-word load/check in the emitted IR for that call
+      site -- a lowering test asserting on the `.ll` text, same
+      "assert on generated IR" convention `lower.rs`'s existing tests use
+- [ ] A `Box`/`Owned` argument to `dealloc` is unaffected -- still gets
+      the existing checked path, proven by an existing/updated test
+      still passing unmodified
+- [ ] `cargo test` offline-green; clippy clean
+
+**Dependencies:** Task 73 (needs `Ty::Ptr`/`Expr::Alloc` to construct a
+freeable raw pointer for the test).
+**Files likely touched:** `src/hir.rs`, `src/lower.rs`,
+`tests/hir_validate.rs`.
+**Estimated scope:** S
+
+---
+
+## Task 76: e2e round-trip fixture -- alloc, store, load, dealloc
+
+**Description:** Hand-written HIR fixture(s) (`tests/fixtures/*.nir`)
+proving the full primitive set works together end to end, offline: raw
+`alloc` a block, `store` a value, `load` it back, assert equality
+(printed), `dealloc` it. One fixture for a scalar type (`I64` or `F64`),
+one for a structured type (`Adt`) -- SPEC.md's acceptance criteria
+explicitly calls for at least one of each. This is the vertical-slice
+proof point that gates `SYSTEM_PROMPT` work, same role Task 68's fixture
+migration and Task 46's growable-buffer fixture played for their
+features.
+
+**Acceptance criteria:**
+- [ ] An e2e fixture allocates raw memory, stores a scalar value, loads
+      it back, and prints the same value it stored (offline e2e test)
+- [ ] An e2e fixture does the same for a structured (`Adt`) value
+- [ ] Both fixtures `dealloc` what they allocated; no trap, no leak
+      detectable by the existing double-free/use-after-free test
+      machinery misfiring on an unrelated `Box`/`Owned` value in the
+      same run
+- [ ] `cargo test` offline-green; clippy clean
+
+**Dependencies:** Tasks 73, 74, 75.
+**Files likely touched:** `tests/fixtures/*.nir` (new), `tests/e2e_backend.rs`.
+**Estimated scope:** S
+
+---
+
+## Checkpoint AD: Native Primitives Part 2 backend complete
+
+- [ ] All of Tasks 72-76's acceptance criteria checked off
+- [ ] `cargo test` offline-green; clippy clean
+- [ ] Every new/changed lowering path (`Alloc`, `Load`, `Store`,
+      `dealloc`'s raw-pointer path) has a dedicated test, same "no
+      lowering path ships untested" bar as Checkpoint AA
+- [ ] Human review before touching `SYSTEM_PROMPT` -- same gate
+      Checkpoint AA held for Part 4a
+
+---
+
+## Task 77: `SYSTEM_PROMPT` update for `Ty::Ptr`/`Expr::Alloc`/`Expr::Load`/`Stmt::Store`/widened `dealloc`
+
+**Description:** Document the new type and three new node kinds in
+`src/frontend/prompt.rs`'s `SYSTEM_PROMPT`, plus `dealloc`'s widened
+acceptance -- same shape/depth as Part 1's `Expr::Extern` documentation
+and Memory Control's `free`/`defer` few-shot examples. `prompt.rs`'s
+no-wildcard matches over `Ty`/`Expr`/`Stmt` (per CLAUDE.md's
+"`SYSTEM_PROMPT`/schema stay in sync by construction" convention) force
+this to compile-fail until every new variant is covered -- extend those
+matches as part of this task, don't work around them.
+
+**Acceptance criteria:**
+- [ ] `SYSTEM_PROMPT` documents `Ty::Ptr`'s shape and unchecked
+      semantics (explicitly contrasted with `Box`/`Owned`), `Expr::Alloc`,
+      `Expr::Load`, `Stmt::Store` (including the excluded-type list), and
+      `dealloc`'s widened acceptance
+- [ ] At least one few-shot example exercises `alloc`/`load`/`store`
+      together
+- [ ] `prompt.rs`'s no-wildcard-match tests pass for every new `Ty`/
+      `Expr`/`Stmt` variant added this phase
+- [ ] `cargo test` offline-green; clippy clean
+
+**Dependencies:** Checkpoint AD.
+**Files likely touched:** `src/frontend/prompt.rs`.
+**Estimated scope:** M
+
+---
+
+## Checkpoint AE: Native Primitives Part 2 feature complete
+
+- [ ] All `SPEC.md` "Native Primitives, Part 2" acceptance criteria
+      checked off
+- [ ] `cargo test` offline-green; clippy clean
+- [ ] Live check (user-run): an LLM-generated file using `alloc`/`load`/
+      `store` (and `dealloc` on the resulting raw pointer) compiles and
+      runs correctly through the real CLI binary against a live model --
+      same protocol as every prior checkpoint's live check, **pending,
+      needs to be run by you** (per this project's boundary: live LLM
+      calls are never made from a tool call)
+
+---
+
 ## Risks and Mitigations
 
 **Biggest open risk: prompt engineering and LLM usage optimization.** Every

@@ -319,3 +319,26 @@ acceptance criteria, and verification per task: `tasks/plan.md`.
 - [x] **Checkpoint AC:** all SPEC.md "Native Primitives, Part 5"
       acceptance criteria met; `cargo test` offline-green; clippy clean;
       live check confirmed 2026-07-19
+
+## Phase 21: Native Primitives, Part 2 -- raw `alloc`/`load`/`store` (post-MVP; SPEC "Native Primitives, Part 2", proposed 2026-07-19)
+
+Decomposes `Expr::Box`/`Unbox` into `alloc`/`load`/`store` primitives a
+library can call directly, via a new unchecked `Ty::Ptr`. Does not
+unblock Part 4b (byte-level access still missing -- separate follow-up).
+Details, acceptance criteria, and verification per task: `tasks/plan.md`.
+
+- [ ] Task 72: `hir.rs` -- `Ty::Ptr` (S)
+- [ ] Task 73: `hir.rs`/`lower.rs` -- `Expr::Alloc` (S) -- depends on
+      Task 72
+- [ ] Task 74: `hir.rs`/`lower.rs` -- `Expr::Load` + `Stmt::Store` (M)
+      -- depends on Task 73
+- [ ] Task 75: `hir.rs`/`lower.rs` -- `dealloc` widens to accept
+      `Ty::Ptr` (S) -- depends on Task 73
+- [ ] Task 76: e2e round-trip fixture -- alloc/store/load/dealloc (S)
+      -- depends on Tasks 73-75
+- [ ] **Checkpoint AD:** Part 2 backend complete; every new/changed
+      lowering path tested; human review before touching `SYSTEM_PROMPT`
+- [ ] Task 77: `SYSTEM_PROMPT` update (M) -- depends on Checkpoint AD
+- [ ] **Checkpoint AE:** all SPEC.md "Native Primitives, Part 2"
+      acceptance criteria met; `cargo test` offline-green; clippy clean;
+      live check pending (user-run)
