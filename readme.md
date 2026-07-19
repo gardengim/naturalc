@@ -68,53 +68,12 @@ naturalc <INPUT>... [-o <OUTPUT>]     compile and link to an executable
   --effort <LEVEL>        low | medium | high reasoning effort, if the provider supports it
   --no-cache              bypass HIR caching for this invocation
   -v, --verbose           print pipeline stage timings and token usage
-  --harness               run the LLM evaluation harness -- no key or <INPUT> needed up front
-  --examples-dir <DIR>    case directory for --harness (default: examples)
 ```
 
 Multiple input files compile as multiple modules, linked together (symbol
 export/import resolved across them -- see `examples/multi/`).
 
 Run `cargo run -- --help` for the authoritative, always-up-to-date list.
-
-## Evaluating the LLM front end (harness)
-
-`cargo test` proves the deterministic back end; it can't prove the LLM
-reliably turns plain English into correct HIR, since that needs a real
-provider call. `--harness` closes that gap: it runs every
-`examples/*.expect.json` (and `examples/multi/*/expect.json`) case through
-the compiler against every provider that has an API key set, and checks
-observable behavior -- does it compile, exit code, stdout substrings,
-whether a compile failure was correctly reported as an error diagnostic --
-never exact HIR/`.ll` equality, since that would fail on any equally-valid
-alternate encoding a model might produce. It's a native part of the
-compiler (`src/harness.rs`), not a separate script -- it reuses the same
-`Frontend`/`pipeline` code every ordinary compile goes through.
-
-```sh
-# Build first
-cargo build
-
-# At least one provider key set (same env vars as above)
-export ANTHROPIC_API_KEY=...   # or OPENAI_API_KEY / GEMINI_API_KEY
-cargo run -- --harness
-```
-
-Each line printed is `PASS`/`FAIL <case> [<provider>]` (or one `SKIP <case>`
-line per case if no provider key is set at all). Exits non-zero if
-anything failed. This makes real network calls -- run it yourself, never
-from an agent tool call.
-
-To add a case: drop a `<name>.expect.json` next to `examples/<name>.md`
-(or `.txt`), or an `expect.json` inside an `examples/multi/<name>/`
-directory. See `SPEC.md`'s "LLM Evaluation Harness" section for the exact
-schema. The harness's own pass/fail/skip logic (`check_success`/
-`check_failure` in `src/harness.rs`) is covered by ordinary, hermetic
-`cargo test` -- no fake stub binary or separate self-test script needed.
-
-Known gap: examples whose `main` reads CLI arguments (`cli_args.md`,
-`calculator.md`) aren't covered yet -- the expectation schema has no field
-for passing runtime arguments to the compiled binary.
 
 ## Writing input files
 
@@ -134,8 +93,7 @@ src/link.rs          object emission, linking via clang
 src/frontend/        Frontend trait, per-provider clients, SYSTEM_PROMPT, HIR caching
 src/cli.rs           command-line argument surface
 src/pipeline.rs       frontend retry policy, diagnostic gating, lower+link orchestration
-src/harness.rs        --harness: LLM front-end evaluation harness (live, user-run)
-examples/            sample input programs (+ *.expect.json harness cases)
+examples/            sample input programs (+ *.expect.json expectation cases)
 tests/               fixture-driven integration tests (no live API needed)
 docs/writing-input.md   guide to the language + phrasing guidelines
 SPEC.md              the full technical spec (contract, all features, open questions)

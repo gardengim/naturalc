@@ -27,11 +27,6 @@ fn main() {
         return;
     }
 
-    if args.harness {
-        run_harness(&args.examples_dir);
-        return;
-    }
-
     if args.inputs.iter().all(|p| is_hir_json(p)) {
         // The dev-path never calls an LLM, so there's nothing to cache --
         // and never wrapping it means it never creates `.naturalc/`.
@@ -185,20 +180,6 @@ fn print_model_list(provider: Option<naturalc::frontend::Provider>) {
                 model.description
             );
         }
-    }
-}
-
-/// `--harness`: run every `examples/*.expect.json` case in `examples_dir`
-/// against every provider with an API key set, printing PASS/FAIL/SKIP
-/// and exiting non-zero if any case failed. See `harness.rs`'s module doc
-/// comment -- makes real network calls, never invoked from an agent tool
-/// call.
-fn run_harness(examples_dir: &Path) {
-    let (passed, failed, skipped) = exit_on_error(naturalc::harness::run(examples_dir));
-    println!();
-    println!("== {passed} passed, {failed} failed, {skipped} skipped ==");
-    if failed > 0 {
-        std::process::exit(1);
     }
 }
 
@@ -409,8 +390,6 @@ mod tests {
             effort: None,
             no_cache,
             verbose: false,
-            harness: false,
-            examples_dir: PathBuf::from("examples"),
         }
     }
 

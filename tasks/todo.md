@@ -199,33 +199,6 @@ per task: `tasks/plan.md`.
       a real provider still pending, same protocol as every prior
       checkpoint
 
-## Phase 16: LLM Evaluation Harness (post-MVP; SPEC "LLM Evaluation Harness", confirmed 2026-07-17)
-
-No systematic way exists today to measure the project's own top risk (can
-the LLM front end reliably emit correct HIR) -- every feature so far has
-been "verified" by one ad hoc manual run per checkpoint. Adds
-`scripts/harness.sh`: discovers `*.expect.json` cases next to
-`examples/*`, runs each against every provider with an API key set,
-checks behavioral properties (compiles/exit code/stdout substrings/error-
-diagnostic presence) -- not exact HIR/`.ll` equality, which would be
-brittle against equally-valid model output. Pure tooling, no HIR/schema
-changes. Supersedes Task 12's long-pending `scripts/smoke.sh`
-requirement. Details, acceptance criteria, and verification per task:
-`tasks/plan.md`.
-
-- [x] Task 48: `scripts/harness.sh` driver + expectation schema +
-      representative cases (M)
-- [x] Task 49: Backfill cases + Task 33 regression case + README docs (S)
-      -- depends on Task 48
-- [~] **Checkpoint V:** `scripts/harness.sh` exists, self-tests pass
-      (hermetic, stub-based -- no live call needed to verify the script's
-      own logic), every example (bar `cli_args.md`/`calculator.md`,
-      documented gap -- schema has no field for CLI args to the compiled
-      binary) has a case, 18 total; fulfills Task 12's
-      `scripts/smoke.sh` acceptance criterion -- done. A live pass against
-      real providers is the harness's actual purpose and remains user-run,
-      same protocol as every prior checkpoint
-
 ## Phase 17: Agentic Frontend -- skeleton-then-body two-stage generation (post-MVP; SPEC "Agentic Frontend", confirmed 2026-07-18)
 
 Every frontend call today is one shot: full `SYSTEM_PROMPT` + input in,
@@ -297,25 +270,3 @@ in scope here. Details, acceptance criteria, and verification per task:
       `naturalc lib/std/math.json main.md -o out` compiles a live
       LLM-generated file against the hand-authored library and runs
       correctly (`sqrt_f64(25)` printed `5.000000`)
-
-## Phase 19: Native LLM Evaluation Harness -- `--harness` (post-MVP; SPEC "LLM Evaluation Harness" > "Native rewrite", confirmed 2026-07-18)
-
-Supersedes Task 48/49's `scripts/harness.sh`/`scripts/harness_selftest.sh`
-bash+jq driver with a `--harness` CLI flag (`src/harness.rs`) that does
-the identical job -- same expectation schema, same case discovery, same
-`PASS`/`FAIL`/`SKIP` output, same non-zero exit on failure -- but reuses
-`pipeline::compile_modules`/`frontend::build_frontend` directly inside
-the compiler, instead of shelling out to a separately-built `naturalc`
-process per case. The self-test that used to need a fake stub binary is
-now just ordinary, hermetic `cargo test` coverage over the pure
-`check_success`/`check_failure` functions.
-
-- [x] Task 61: `--harness` CLI flag + `src/harness.rs` (case discovery,
-      pure success/failure checkers, live-calling glue reusing
-      `pipeline`/`frontend` directly) (M)
-- [x] **Checkpoint AA:** `scripts/harness.sh`/`scripts/harness_selftest.sh`
-      removed; `SPEC.md`/`readme.md` updated; `cargo test` offline-green
-      (369 passed, up from 355); clippy clean; `cargo run -- --harness`
-      manually confirmed offline (no key set -> 18 `SKIP` lines, correct
-      case discovery across single- and multi-module examples) -- full
-      live run (`PASS`/`FAIL` against a real provider) still pending user
