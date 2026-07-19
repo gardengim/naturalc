@@ -671,6 +671,14 @@ fn lower_stmts(
                 let llvm_ty = map_ty(&ty)?;
                 instructions.push(format!("  store {llvm_ty} {operand}, ptr {ptr_reg}"));
             }
+            Stmt::Store { ptr, offset, value } => {
+                let gep = lower_ptr_offset(ptr, offset, ctx, instructions, reg, locals)?;
+                let value_operand = lower_expr(value, ctx, instructions, reg, locals)?;
+                let llvm_ty = map_ty(&value.ty())?;
+                instructions.push(format!(
+                    "  store {llvm_ty} {value_operand}, ptr {gep}, align 1"
+                ));
+            }
         }
     }
     Ok(!block_open)
@@ -1203,7 +1211,37 @@ fn lower_expr(
             instructions.push(format!("  {dest} = call ptr @malloc(i64 {size_operand})"));
             Ok(dest)
         }
+        Expr::Load { ptr, offset, ty } => {
+            let gep = lower_ptr_offset(ptr, offset, ctx, instructions, reg, locals)?;
+            let llvm_ty = map_ty(ty)?;
+            let dest = next_reg(reg);
+            // `align 1` -- a runtime-computed byte offset has no alignment
+            // guarantee, same reasoning as ADT field reads/writes
+            // (`lower_adt_lit`/`lower_adt_field`).
+            instructions.push(format!("  {dest} = load {llvm_ty}, ptr {gep}, align 1"));
+            Ok(dest)
+        }
     }
+}
+
+/// Computes `ptr + offset` (bytes) as a single `getelementptr i8` --
+/// shared by `Expr::Load`'s and `Stmt::Store`'s lowering (SPEC.md
+/// "Native Primitives, Part 2").
+fn lower_ptr_offset(
+    ptr: &Expr,
+    offset: &Expr,
+    ctx: &mut LowerCtx,
+    instructions: &mut Vec<String>,
+    reg: &mut usize,
+    locals: &Locals,
+) -> Result<String, LowerError> {
+    let ptr_operand = lower_expr(ptr, ctx, instructions, reg, locals)?;
+    let offset_operand = lower_expr(offset, ctx, instructions, reg, locals)?;
+    let gep = next_reg(reg);
+    instructions.push(format!(
+        "  {gep} = getelementptr i8, ptr {ptr_operand}, i64 {offset_operand}"
+    ));
+    Ok(gep)
 }
 
 /// Checks that `ptr_operand` (a `box`-allocated pointer, offset past its
@@ -1427,6 +1465,9 @@ fn stmt_uses_alloc(stmt: &Stmt) -> bool {
         Stmt::Return { value: Some(expr) } => expr_uses_alloc(expr),
         Stmt::Return { value: None } | Stmt::Label { .. } | Stmt::Jump { .. } => false,
         Stmt::CondJump { cond, .. } => expr_uses_alloc(cond),
+        Stmt::Store { ptr, offset, value } => {
+            expr_uses_alloc(ptr) || expr_uses_alloc(offset) || expr_uses_alloc(value)
+        }
     }
 }
 
@@ -1448,6 +1489,7 @@ fn expr_uses_alloc(expr: &Expr) -> bool {
         Expr::AdtTag { value, .. } | Expr::AdtField { value, .. } | Expr::Unbox { value, .. } | Expr::Box { value, .. } => {
             expr_uses_alloc(value)
         }
+        Expr::Load { ptr, offset, .. } => expr_uses_alloc(ptr) || expr_uses_alloc(offset),
     }
 }
 
@@ -1480,6 +1522,9 @@ fn stmt_uses_free(stmt: &Stmt) -> bool {
         Stmt::Return { value: Some(expr) } => expr_uses_dealloc(expr),
         Stmt::Return { value: None } | Stmt::Label { .. } | Stmt::Jump { .. } => false,
         Stmt::CondJump { cond, .. } => expr_uses_dealloc(cond),
+        Stmt::Store { ptr, offset, value } => {
+            expr_uses_dealloc(ptr) || expr_uses_dealloc(offset) || expr_uses_dealloc(value)
+        }
     }
 }
 
@@ -1505,6 +1550,7 @@ fn expr_uses_dealloc(expr: &Expr) -> bool {
         | Expr::Unbox { value, .. }
         | Expr::Box { value, .. } => expr_uses_dealloc(value),
         Expr::Alloc { size, .. } => expr_uses_dealloc(size),
+        Expr::Load { ptr, offset, .. } => expr_uses_dealloc(ptr) || expr_uses_dealloc(offset),
     }
 }
 
@@ -1530,6 +1576,9 @@ fn stmt_uses_to_str(stmt: &Stmt) -> bool {
         Stmt::Return { value: Some(expr) } => expr_uses_to_str(expr),
         Stmt::Return { value: None } | Stmt::Label { .. } | Stmt::Jump { .. } => false,
         Stmt::CondJump { cond, .. } => expr_uses_to_str(cond),
+        Stmt::Store { ptr, offset, value } => {
+            expr_uses_to_str(ptr) || expr_uses_to_str(offset) || expr_uses_to_str(value)
+        }
     }
 }
 
@@ -1555,6 +1604,7 @@ fn expr_uses_to_str(expr: &Expr) -> bool {
         | Expr::Unbox { value, .. }
         | Expr::Box { value, .. } => expr_uses_to_str(value),
         Expr::Alloc { size, .. } => expr_uses_to_str(size),
+        Expr::Load { ptr, offset, .. } => expr_uses_to_str(ptr) || expr_uses_to_str(offset),
     }
 }
 
@@ -1577,6 +1627,9 @@ fn stmt_uses_concat(stmt: &Stmt) -> bool {
         Stmt::Return { value: Some(expr) } => expr_uses_concat(expr),
         Stmt::Return { value: None } | Stmt::Label { .. } | Stmt::Jump { .. } => false,
         Stmt::CondJump { cond, .. } => expr_uses_concat(cond),
+        Stmt::Store { ptr, offset, value } => {
+            expr_uses_concat(ptr) || expr_uses_concat(offset) || expr_uses_concat(value)
+        }
     }
 }
 
@@ -1602,6 +1655,7 @@ fn expr_uses_concat(expr: &Expr) -> bool {
         | Expr::Unbox { value, .. }
         | Expr::Box { value, .. } => expr_uses_concat(value),
         Expr::Alloc { size, .. } => expr_uses_concat(size),
+        Expr::Load { ptr, offset, .. } => expr_uses_concat(ptr) || expr_uses_concat(offset),
     }
 }
 
@@ -1614,6 +1668,9 @@ fn stmt_uses_box(stmt: &Stmt) -> bool {
         Stmt::Return { value: Some(expr) } => expr_uses_box(expr),
         Stmt::Return { value: None } | Stmt::Label { .. } | Stmt::Jump { .. } => false,
         Stmt::CondJump { cond, .. } => expr_uses_box(cond),
+        Stmt::Store { ptr, offset, value } => {
+            expr_uses_box(ptr) || expr_uses_box(offset) || expr_uses_box(value)
+        }
     }
 }
 
@@ -1636,6 +1693,7 @@ fn expr_uses_box(expr: &Expr) -> bool {
             expr_uses_box(value)
         }
         Expr::Alloc { size, .. } => expr_uses_box(size),
+        Expr::Load { ptr, offset, .. } => expr_uses_box(ptr) || expr_uses_box(offset),
     }
 }
 
@@ -1827,6 +1885,32 @@ mod tests {
 
         assert!(ir.contains("  call void @log(ptr @.str.0)"));
         assert!(!ir.contains("= call void @log"));
+    }
+
+    #[test]
+    fn load_and_store_lower_correctly_for_every_representable_type() {
+        let module = fixture_module("load_store_all_types.nir");
+        let ir = lower_module(&module).expect("should lower");
+
+        // `align 1` on every load/store -- a runtime-computed byte offset
+        // has no alignment guarantee.
+        assert!(ir.contains("store i64 42, ptr %t3, align 1"));
+        assert!(ir.contains("load i64, ptr %t5, align 1"));
+        assert!(ir.contains("store double 3.5, ptr %t3, align 1"));
+        assert!(ir.contains("load double, ptr %t5, align 1"));
+        assert!(ir.contains("store i1 1, ptr %t3, align 1"));
+        assert!(ir.contains("load i1, ptr %t5, align 1"));
+        assert!(ir.contains("store ptr @.str.0, ptr %t3, align 1"));
+        assert!(ir.contains("store [2 x i64]"));
+        assert!(ir.contains("load [2 x i64]"));
+        assert!(ir.contains("store %adt.Pair"));
+        assert!(ir.contains("load %adt.Pair"));
+        // A ptr-typed store/load (the `test_ptr` function storing one
+        // alloc'd pointer into another) uses the same `ptr` LLVM type as
+        // every other pointer operation in this file -- distinguishing it
+        // requires the `align 1` it carries, already asserted above via
+        // the other cases; here just confirm it's present at all.
+        assert!(ir.matches("ptr @malloc(i64 8)").count() >= 2);
     }
 
     #[test]

@@ -79,6 +79,7 @@ Stmt is a tagged union on "kind":
   - { "kind": "label", "name": string } -- marks a jump target. Names must be unique within a function.
   - { "kind": "jump", "target": string } -- unconditionally jumps to a "label" in the same function (forward or backward).
   - { "kind": "cond_jump", "cond": Expr, "if_true": string, "if_false": string } -- "cond" must have type "bool"; "if_true"/"if_false" must each name a "label" in the same function. There is no "if"/"while" -- express all control flow (branches, loops) with "label"/"jump"/"cond_jump", the way you would with labeled goto statements. A function's "body" is a single flat list of statements; every "return"/"jump"/"cond_jump" must be immediately followed by a "label" or be the last statement in "body" -- never followed directly by another ordinary statement.
+  - { "kind": "store", "ptr": Expr, "offset": Expr, "value": Expr } -- writes "value" to "ptr" ("ptr"-typed) plus "offset" ("i64") bytes. "value"'s type is restricted the same way "load"'s "ty" is (no "unit"/"box"/"owned"). A statement, not an expression -- there is nothing to bind.
   - { "kind": "defer", "expr": Expr } -- schedules "expr" (same "unit"-typed-call rule as "kind": "expr" above) to run automatically, exactly once, immediately before EVERY "return" in this function -- not just the next one, every one, however many the function has. This is function-scoped, not block-scoped -- there is no narrower scope, since this language has no nested blocks. Multiple "defer"s in one function run in reverse order of how they're written (the last "defer" written runs first). A "defer" does NOT run if the function ends via "exit" instead of "return" (exit terminates the whole process immediately, it does not unwind). Use "defer" for cleanup described as happening "no matter how this function returns" or "before returning, always..." -- most commonly `{ "kind": "defer", "expr": { "kind": "call", "callee": "dealloc", "args": [...], "ty": "unit" } }` right after allocating something with "box"/"owned", so the release is written once, next to the allocation, instead of duplicated before every "return".
 
 Expr is a tagged union on "kind", and every variant carries "ty":
@@ -99,6 +100,7 @@ Expr is a tagged union on "kind", and every variant carries "ty":
   - { "kind": "unbox", "value": Expr, "ty": Ty } -- dereferences a "box"- or "owned"-typed "value", reading the pointee. "ty" must equal the inner Ty of "value"'s type. Reading an "owned" value this way does NOT consume it -- unbox the same "owned" variable as many times as needed (e.g. repeatedly while walking a structure) before eventually freeing it.
   - { "kind": "extern", "symbol": string, "args": [Expr], "param_tys": [Ty], "ty": Ty } -- calls a native (C ABI) function named "symbol" directly, with the given argument/return types. "param_tys"/"ty" may ONLY be "i64", "f64", "bool", "str", or "unit" (return only, never inside "param_tys") -- never an array/ADT/box/owned type, since those have no meaning outside this compiler. You will essentially never write this yourself: it exists so a pre-compiled library file (declared in "imports" like any other function) can wrap a native function -- when the input describes calling a function that a library/"imports" entry already provides, call it the ordinary way ({ "kind": "call", "callee": <the imported name>, ... }), NOT with "extern" directly.
   - { "kind": "alloc", "size": Expr, "ty": "ptr" } -- raw-allocates "size" ("i64", in bytes) bytes on the heap and produces a "ptr" pointer, with NONE of "box"/"owned"'s safety net (no header word, no double-free/use-after-free trap, no move-check -- see the "ptr" Ty form above). Prefer "box"/"owned" for a recursive data structure; reach for "alloc" only when the input specifically describes raw/manual memory manipulation (writing bytes at a computed offset into a buffer you manage yourself).
+  - { "kind": "load", "ptr": Expr, "offset": Expr, "ty": Ty } -- reads a "ty"-typed value from "ptr" ("ptr"-typed) plus "offset" ("i64") bytes. "ty" may be any representable type EXCEPT "unit", "box", or "owned" (those two specifically excluded -- use "unbox" for a checked pointer, never "load"). Pairs with "alloc"/"store" for raw, manual buffer manipulation only.
 
 Arrays are read-only once built: there is no syntax for reassigning a single element (no "array[i] = x"). To change what an array holds, build and assign a whole new array value. ADTs are the same way: there is no syntax for reassigning a single field (no "base.field = x"); build and assign a whole new ADT value instead.
 
@@ -835,6 +837,7 @@ fn expr_kind_name(expr: &Expr) -> &'static str {
         Expr::Unary { .. } => "unary",
         Expr::Extern { .. } => "extern",
         Expr::Alloc { .. } => "alloc",
+        Expr::Load { .. } => "load",
     }
 }
 
@@ -849,6 +852,7 @@ fn stmt_kind_name(stmt: &Stmt) -> &'static str {
         Stmt::Jump { .. } => "jump",
         Stmt::CondJump { .. } => "cond_jump",
         Stmt::Defer { .. } => "defer",
+        Stmt::Store { .. } => "store",
     }
 }
 
@@ -950,6 +954,14 @@ mod tests {
                 ty: Ty::F64,
             },
             Expr::Alloc { size: Box::new(Expr::IntLit { value: 8, ty: Ty::I64 }), ty: Ty::Ptr },
+            Expr::Load {
+                ptr: Box::new(Expr::Alloc {
+                    size: Box::new(Expr::IntLit { value: 8, ty: Ty::I64 }),
+                    ty: Ty::Ptr,
+                }),
+                offset: Box::new(Expr::IntLit { value: 0, ty: Ty::I64 }),
+                ty: Ty::I64,
+            },
         ]
     }
 
@@ -967,6 +979,11 @@ mod tests {
                 if_false: "l0".to_string(),
             },
             Stmt::Defer { expr: Expr::Call { callee: "f".to_string(), args: vec![], ty: Ty::Unit } },
+            Stmt::Store {
+                ptr: Expr::Alloc { size: Box::new(Expr::IntLit { value: 8, ty: Ty::I64 }), ty: Ty::Ptr },
+                offset: Expr::IntLit { value: 0, ty: Ty::I64 },
+                value: Expr::IntLit { value: 0, ty: Ty::I64 },
+            },
         ]
     }
 

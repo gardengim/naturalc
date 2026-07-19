@@ -239,6 +239,13 @@ pub enum Expr {
     /// `Expr::Box`, which does write one; SPEC.md "Native Primitives,
     /// Part 2"). `size` must be `Ty::I64`; `ty` must be `Ty::Ptr`.
     Alloc { size: Box<Expr>, ty: Ty },
+    /// Reads a `ty`-typed value from `ptr + offset` bytes (SPEC.md
+    /// "Native Primitives, Part 2"). `ptr` must be `Ty::Ptr`; `offset`
+    /// must be `Ty::I64`; `ty` may be any representable type except
+    /// `Unit`, `Ty::Box`, or `Ty::Owned` (excluded so this can never
+    /// bypass `Unbox`'s header-word check -- see
+    /// `is_load_store_representable`).
+    Load { ptr: Box<Expr>, offset: Box<Expr>, ty: Ty },
 }
 
 impl Expr {
@@ -261,7 +268,8 @@ impl Expr {
             | Expr::Box { ty, .. }
             | Expr::Unbox { ty, .. }
             | Expr::Extern { ty, .. }
-            | Expr::Alloc { ty, .. } => ty.clone(),
+            | Expr::Alloc { ty, .. }
+            | Expr::Load { ty, .. } => ty.clone(),
         }
     }
 }
@@ -321,6 +329,15 @@ pub enum Stmt {
     /// run in reverse (LIFO) order of their textual position.
     Defer {
         expr: Expr,
+    },
+    /// Writes `value` to `ptr + offset` bytes (SPEC.md "Native
+    /// Primitives, Part 2"). `ptr` must be `Ty::Ptr`; `offset` must be
+    /// `Ty::I64`; `value`'s type is restricted the same way
+    /// `Expr::Load`'s `ty` is (see `is_load_store_representable`).
+    Store {
+        ptr: Expr,
+        offset: Expr,
+        value: Expr,
     },
 }
 
@@ -957,6 +974,10 @@ fn check_owned_moves<'a>(
             check_owned_moves(value, moved, in_function, true)
         }
         Expr::Alloc { size, .. } => check_owned_moves(size, moved, in_function, true),
+        Expr::Load { ptr, offset, .. } => {
+            check_owned_moves(ptr, moved, in_function, true)?;
+            check_owned_moves(offset, moved, in_function, true)
+        }
     }
 }
 
@@ -1133,6 +1154,32 @@ fn validate_function_body<'a>(
                 // same "reassigning a moved-from binding makes it usable
                 // again" behavior real ownership systems have).
                 moved.remove(name.as_str());
+            }
+            Stmt::Store { ptr, offset, value } => {
+                validate_expr(ptr, scope, local_sigs, import_sigs, adt_sigs, in_function)?;
+                validate_expr(offset, scope, local_sigs, import_sigs, adt_sigs, in_function)?;
+                validate_expr(value, scope, local_sigs, import_sigs, adt_sigs, in_function)?;
+                check_owned_moves(ptr, &mut moved, in_function, true)?;
+                check_owned_moves(offset, &mut moved, in_function, true)?;
+                check_owned_moves(value, &mut moved, in_function, true)?;
+                if ptr.ty() != Ty::Ptr {
+                    return Err(HirError::Semantic(format!(
+                        "in function `{in_function}`: store pointer has type {:?}, expected ptr",
+                        ptr.ty()
+                    )));
+                }
+                if offset.ty() != Ty::I64 {
+                    return Err(HirError::Semantic(format!(
+                        "in function `{in_function}`: store offset has type {:?}, expected i64",
+                        offset.ty()
+                    )));
+                }
+                if !is_load_store_representable(&value.ty()) {
+                    return Err(HirError::Semantic(format!(
+                        "in function `{in_function}`: store value type {:?} is not representable (unit, box, and owned are excluded -- use dealloc for a checked pointer)",
+                        value.ty()
+                    )));
+                }
             }
         }
 
@@ -1593,7 +1640,38 @@ fn validate_expr(
             }
             Ok(())
         }
+        Expr::Load { ptr, offset, ty } => {
+            validate_expr(ptr, scope, local_sigs, import_sigs, adt_sigs, in_function)?;
+            validate_expr(offset, scope, local_sigs, import_sigs, adt_sigs, in_function)?;
+            if ptr.ty() != Ty::Ptr {
+                return Err(HirError::Semantic(format!(
+                    "in function `{in_function}`: load pointer has type {:?}, expected ptr",
+                    ptr.ty()
+                )));
+            }
+            if offset.ty() != Ty::I64 {
+                return Err(HirError::Semantic(format!(
+                    "in function `{in_function}`: load offset has type {:?}, expected i64",
+                    offset.ty()
+                )));
+            }
+            if !is_load_store_representable(ty) {
+                return Err(HirError::Semantic(format!(
+                    "in function `{in_function}`: load type {ty:?} is not representable (unit, box, and owned are excluded -- use unbox for a checked pointer)"
+                )));
+            }
+            Ok(())
+        }
     }
+}
+
+/// Whether `ty` may be `Expr::Load`'s `ty` / `Stmt::Store`'s `value` type
+/// -- any representable type except `Unit` (nothing to load/store),
+/// `Ty::Box`, or `Ty::Owned` (excluded specifically so raw `load`/`store`
+/// can never bypass `Unbox`'s header-word check; SPEC.md "Native
+/// Primitives, Part 2").
+fn is_load_store_representable(ty: &Ty) -> bool {
+    !matches!(ty, Ty::Unit | Ty::Box(_) | Ty::Owned(_))
 }
 
 /// Whether `ty` has an unambiguous C ABI mapping and may cross an

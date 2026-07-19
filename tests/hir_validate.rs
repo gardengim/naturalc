@@ -753,6 +753,57 @@ fn alloc_basic_fixture_parses_and_validates() {
 }
 
 #[test]
+fn load_with_a_non_ptr_target_is_a_semantic_error() {
+    let json = fixture("malformed_load_non_ptr_target.nir");
+    let err = hir::parse_module(&json).expect_err("a non-ptr load target should fail validation");
+
+    assert!(matches!(err, HirError::Semantic(_)));
+    assert!(err.to_string().contains("load pointer"));
+}
+
+#[test]
+fn load_with_a_non_i64_offset_is_a_semantic_error() {
+    let json = fixture("malformed_load_non_i64_offset.nir");
+    let err = hir::parse_module(&json).expect_err("a bool load offset should fail validation");
+
+    assert!(matches!(err, HirError::Semantic(_)));
+    assert!(err.to_string().contains("load offset"));
+}
+
+#[test]
+fn load_with_a_unit_ty_is_a_semantic_error() {
+    let json = fixture("malformed_load_unit_ty.nir");
+    let err = hir::parse_module(&json).expect_err("a unit-typed load should fail validation");
+
+    assert!(matches!(err, HirError::Semantic(_)));
+    assert!(err.to_string().contains("load type"));
+}
+
+#[test]
+fn load_with_a_box_ty_is_a_semantic_error() {
+    let json = fixture("malformed_load_box_ty.nir");
+    let err = hir::parse_module(&json).expect_err("a box-typed load should fail validation");
+
+    assert!(matches!(err, HirError::Semantic(_)));
+    assert!(err.to_string().contains("load type"));
+}
+
+#[test]
+fn store_with_a_non_ptr_target_is_a_semantic_error() {
+    let json = fixture("malformed_store_non_ptr_target.nir");
+    let err = hir::parse_module(&json).expect_err("a non-ptr store target should fail validation");
+
+    assert!(matches!(err, HirError::Semantic(_)));
+    assert!(err.to_string().contains("store pointer"));
+}
+
+#[test]
+fn load_store_all_types_fixture_parses_and_validates() {
+    let json = fixture("load_store_all_types.nir");
+    hir::parse_module(&json).expect("load_store_all_types fixture should parse and validate");
+}
+
+#[test]
 fn ty_ptr_is_representable_as_a_param_return_array_element_and_adt_field() {
     // SPEC.md "Native Primitives, Part 2": `Ty::Ptr` is a raw, untyped
     // pointer with none of `Ty::Box`/`Ty::Owned`'s safety net -- this only

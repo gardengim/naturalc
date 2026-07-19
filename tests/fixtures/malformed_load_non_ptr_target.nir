@@ -1,0 +1,21 @@
+{
+  "name": "malformed_load_non_ptr_target",
+  "functions": [
+    {
+      "name": "main",
+      "params": [],
+      "ret_ty": "i64",
+      "body": [
+        {
+          "kind": "return",
+          "value": {
+            "kind": "load",
+            "ptr": { "kind": "int_lit", "value": 0, "ty": "i64" },
+            "offset": { "kind": "int_lit", "value": 0, "ty": "i64" },
+            "ty": "i64"
+          }
+        }
+      ]
+    }
+  ]
+}

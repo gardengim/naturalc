@@ -1,0 +1,121 @@
+{
+  "name": "load_store_all_types",
+  "adts": [
+    {
+      "name": "Pair",
+      "variants": [
+        { "name": "Pair", "fields": [ { "name": "x", "ty": "i64" }, { "name": "y", "ty": "i64" } ] }
+      ]
+    }
+  ],
+  "functions": [
+    {
+      "name": "test_i64",
+      "params": [],
+      "ret_ty": "i64",
+      "body": [
+        { "kind": "let", "name": "p", "ty": "ptr", "value": { "kind": "alloc", "size": { "kind": "int_lit", "value": 8, "ty": "i64" }, "ty": "ptr" } },
+        { "kind": "store", "ptr": { "kind": "var", "name": "p", "ty": "ptr" }, "offset": { "kind": "int_lit", "value": 0, "ty": "i64" }, "value": { "kind": "int_lit", "value": 42, "ty": "i64" } },
+        { "kind": "return", "value": { "kind": "load", "ptr": { "kind": "var", "name": "p", "ty": "ptr" }, "offset": { "kind": "int_lit", "value": 0, "ty": "i64" }, "ty": "i64" } }
+      ]
+    },
+    {
+      "name": "test_f64",
+      "params": [],
+      "ret_ty": "f64",
+      "body": [
+        { "kind": "let", "name": "p", "ty": "ptr", "value": { "kind": "alloc", "size": { "kind": "int_lit", "value": 8, "ty": "i64" }, "ty": "ptr" } },
+        { "kind": "store", "ptr": { "kind": "var", "name": "p", "ty": "ptr" }, "offset": { "kind": "int_lit", "value": 0, "ty": "i64" }, "value": { "kind": "float_lit", "value": 3.5, "ty": "f64" } },
+        { "kind": "return", "value": { "kind": "load", "ptr": { "kind": "var", "name": "p", "ty": "ptr" }, "offset": { "kind": "int_lit", "value": 0, "ty": "i64" }, "ty": "f64" } }
+      ]
+    },
+    {
+      "name": "test_bool",
+      "params": [],
+      "ret_ty": "bool",
+      "body": [
+        { "kind": "let", "name": "p", "ty": "ptr", "value": { "kind": "alloc", "size": { "kind": "int_lit", "value": 1, "ty": "i64" }, "ty": "ptr" } },
+        { "kind": "store", "ptr": { "kind": "var", "name": "p", "ty": "ptr" }, "offset": { "kind": "int_lit", "value": 0, "ty": "i64" }, "value": { "kind": "bool_lit", "value": true, "ty": "bool" } },
+        { "kind": "return", "value": { "kind": "load", "ptr": { "kind": "var", "name": "p", "ty": "ptr" }, "offset": { "kind": "int_lit", "value": 0, "ty": "i64" }, "ty": "bool" } }
+      ]
+    },
+    {
+      "name": "test_str",
+      "params": [],
+      "ret_ty": "str",
+      "body": [
+        { "kind": "let", "name": "p", "ty": "ptr", "value": { "kind": "alloc", "size": { "kind": "int_lit", "value": 8, "ty": "i64" }, "ty": "ptr" } },
+        { "kind": "store", "ptr": { "kind": "var", "name": "p", "ty": "ptr" }, "offset": { "kind": "int_lit", "value": 0, "ty": "i64" }, "value": { "kind": "str_lit", "value": "hi", "ty": "str" } },
+        { "kind": "return", "value": { "kind": "load", "ptr": { "kind": "var", "name": "p", "ty": "ptr" }, "offset": { "kind": "int_lit", "value": 0, "ty": "i64" }, "ty": "str" } }
+      ]
+    },
+    {
+      "name": "test_ptr",
+      "params": [],
+      "ret_ty": "ptr",
+      "body": [
+        { "kind": "let", "name": "p", "ty": "ptr", "value": { "kind": "alloc", "size": { "kind": "int_lit", "value": 8, "ty": "i64" }, "ty": "ptr" } },
+        { "kind": "let", "name": "inner", "ty": "ptr", "value": { "kind": "alloc", "size": { "kind": "int_lit", "value": 8, "ty": "i64" }, "ty": "ptr" } },
+        { "kind": "store", "ptr": { "kind": "var", "name": "p", "ty": "ptr" }, "offset": { "kind": "int_lit", "value": 0, "ty": "i64" }, "value": { "kind": "var", "name": "inner", "ty": "ptr" } },
+        { "kind": "return", "value": { "kind": "load", "ptr": { "kind": "var", "name": "p", "ty": "ptr" }, "offset": { "kind": "int_lit", "value": 0, "ty": "i64" }, "ty": "ptr" } }
+      ]
+    },
+    {
+      "name": "test_array",
+      "params": [],
+      "ret_ty": { "array": { "elem": "i64", "len": 2 } },
+      "body": [
+        { "kind": "let", "name": "p", "ty": "ptr", "value": { "kind": "alloc", "size": { "kind": "int_lit", "value": 16, "ty": "i64" }, "ty": "ptr" } },
+        {
+          "kind": "store",
+          "ptr": { "kind": "var", "name": "p", "ty": "ptr" },
+          "offset": { "kind": "int_lit", "value": 0, "ty": "i64" },
+          "value": {
+            "kind": "array_lit",
+            "elements": [ { "kind": "int_lit", "value": 1, "ty": "i64" }, { "kind": "int_lit", "value": 2, "ty": "i64" } ],
+            "ty": { "array": { "elem": "i64", "len": 2 } }
+          }
+        },
+        {
+          "kind": "return",
+          "value": { "kind": "load", "ptr": { "kind": "var", "name": "p", "ty": "ptr" }, "offset": { "kind": "int_lit", "value": 0, "ty": "i64" }, "ty": { "array": { "elem": "i64", "len": 2 } } }
+        }
+      ]
+    },
+    {
+      "name": "test_adt",
+      "params": [],
+      "ret_ty": { "adt": "Pair" },
+      "body": [
+        { "kind": "let", "name": "p", "ty": "ptr", "value": { "kind": "alloc", "size": { "kind": "int_lit", "value": 20, "ty": "i64" }, "ty": "ptr" } },
+        {
+          "kind": "store",
+          "ptr": { "kind": "var", "name": "p", "ty": "ptr" },
+          "offset": { "kind": "int_lit", "value": 0, "ty": "i64" },
+          "value": {
+            "kind": "adt_lit",
+            "adt": "Pair",
+            "variant": "Pair",
+            "fields": [
+              { "name": "x", "value": { "kind": "int_lit", "value": 1, "ty": "i64" } },
+              { "name": "y", "value": { "kind": "int_lit", "value": 2, "ty": "i64" } }
+            ],
+            "ty": { "adt": "Pair" }
+          }
+        },
+        {
+          "kind": "return",
+          "value": { "kind": "load", "ptr": { "kind": "var", "name": "p", "ty": "ptr" }, "offset": { "kind": "int_lit", "value": 0, "ty": "i64" }, "ty": { "adt": "Pair" } }
+        }
+      ]
+    },
+    {
+      "name": "main",
+      "params": [],
+      "ret_ty": "i64",
+      "body": [
+        { "kind": "return", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } }
+      ]
+    }
+  ]
+}

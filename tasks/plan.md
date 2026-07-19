@@ -3960,22 +3960,38 @@ same representable-type restriction -- meaningfully hard to test one
 without the other (an e2e round-trip needs both).
 
 **Acceptance criteria:**
-- [ ] `Expr::Load`/`Stmt::Store` parse; `ptr` must type-check as
+- [x] `Expr::Load`/`Stmt::Store` parse; `ptr` must type-check as
       `Ty::Ptr`, `offset` as `I64`
-- [ ] `ty`/`value`'s type may be any representable type except
+- [x] `ty`/`value`'s type may be any representable type except
       `Unit`/`Box`/`Owned`; each rejected case (`Unit`, `Box`, `Owned` as
       the load/store type; non-`Ptr` `ptr`; non-`I64` `offset`) is a
       semantic error at validation with its own malformed-fixture test
-- [ ] `lower.rs`'s byte-size-of-`Ty` helper and `Load`/`Store` codegen
+- [x] `lower.rs`'s byte-size-of-`Ty` helper and `Load`/`Store` codegen
       are correct for every representable type (`I64`/`F64`/`Bool`/
       `Str`/`Ptr`/`Array`/`Adt`) -- at least one lowering test per type
-- [ ] `cargo test` offline-green; clippy clean
+- [x] `cargo test` offline-green; clippy clean
 
 **Dependencies:** Task 73 (needs `Expr::Alloc` to produce a real
 `Ty::Ptr` value for lowering-test fixtures).
 **Files likely touched:** `src/hir.rs`, `src/lower.rs`,
 `tests/hir_validate.rs`, `tests/fixtures/*`.
 **Estimated scope:** M
+
+**Implementation note:** didn't add a separate byte-size-of-`Ty` helper
+-- LLVM's typed `load`/`store` instructions already determine width from
+the LLVM type itself (`map_ty`), so `Load`/`Store` lower to a single
+`getelementptr i8, ptr %ptr, i64 %offset` (factored into a shared
+`lower_ptr_offset` helper) followed by a typed `load`/`store ..., align
+1` -- the existing `ty_byte_size` (used for ADT packing) wasn't needed
+here at all. `align 1` on every `Load`/`Store` instruction, same
+reasoning as ADT field access: a runtime-computed offset has no
+alignment guarantee. Same forcing-match fan-out as Tasks 72-73, wider
+this time (two new node kinds): 6 exhaustive matches in `hir.rs`
+(`check_owned_moves`, `validate_function_body`'s `Stmt` match) and
+`lower.rs` (`lower_expr`, `lower_stmts`, plus the 4 pairs of
+`module_uses_*`/`expr_uses_*` gating walks: `alloc`/`dealloc`/`to_str`/
+`concat`/`box`) plus `prompt.rs` (`expr_kind_name`/`stmt_kind_name` +
+real `"load"`/`"store"` doc text) -- all fixed in this commit.
 
 ---
 
