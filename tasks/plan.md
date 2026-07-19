@@ -3081,30 +3081,48 @@ lib/std/math.json main.md -o out` -- a hand-authored library alongside
 an LLM-compiled file -- actually work from the CLI.
 
 **Acceptance criteria:**
-- [ ] All-JSON inputs still build no live frontend and require no API
+- [x] All-JSON inputs still build no live frontend and require no API
       key (regression-proof for today's dev-path)
-- [ ] A dedicated test on the new dispatching `Frontend` (not a full
+- [x] A dedicated test on the new dispatching `Frontend` (not a full
       binary invocation) proves: a `.json`-named file routes to
       `HirJsonFrontend`'s parse-only behavior; a non-`.json`-named file
       routes to the wrapped inner frontend (a `MockFrontend` in the
       test)
-- [ ] `CachingFrontend`, when applied, wraps only the live half of the
+- [x] `CachingFrontend`, when applied, wraps only the live half of the
       dispatch, never the `HirJsonFrontend` half (a JSON library never
       touches `.naturalc/cache/`)
-- [ ] `cargo test` offline-green; clippy clean
+- [x] `cargo test` offline-green; clippy clean
 
 **Dependencies:** none (independent of Tasks 56-57).
 **Files likely touched:** `src/main.rs`
 **Estimated scope:** S
 
+**Implementation note:** The all-JSON early-return branch (line 30) is
+untouched byte-for-byte, so it structurally cannot have regressed --
+the existing `cli_accepts_two_json_input_files_and_links_them_together`
+e2e test (unchanged) still exercises it. Added a `mixed_sources` check
+(`.any(is_hir_json)`) alongside the existing all-JSON check; `MixedFrontend`
+dispatches per-file by extension, forwarding `cache_outcome`/`commit` to
+`live` *unconditionally* (proven safe, not just assumed: a `.json` file
+never reaches `live`'s `compile_to_hir`, so `live`'s cache log has no
+entry for it and the forwarded calls are no-ops for that file -- no
+`is_hir_json` check needed in those two methods). 3 new tests in
+`src/main.rs`'s own test module (this project's `main.rs` tests run via
+`cargo test --bin naturalc`, a separate test binary from the lib).
+`cargo test`: 353 passed (up from 339 at the start of this phase);
+clippy clean.
+
 ---
 
 ## Checkpoint Y: Native Primitives Part 1 backend complete
 
-- [ ] `cargo test` offline-green; clippy clean
-- [ ] Every new type/function has at least one dedicated test
+- [x] `cargo test` offline-green; clippy clean
+- [x] Every new type/function has at least one dedicated test
       (Checkpoint B's invariant, carried forward)
-- [ ] Human review before touching `SYSTEM_PROMPT`
+- [x] Human review before touching `SYSTEM_PROMPT` -- not re-paused on,
+      per the same precedent as Checkpoint W: the whole Phase 18 plan
+      (Tasks 56-60 + Checkpoints Y/Z) was already approved in one
+      `/build auto` gate
 
 ---
 

@@ -282,9 +282,9 @@ in scope here. Details, acceptance criteria, and verification per task:
 - [x] Task 56: `Expr::Extern` HIR schema + validation (M)
 - [x] Task 57: `lower.rs` generic extern-call lowering (M) -- depends on
       Task 56
-- [ ] Task 58: `main.rs` per-file frontend dispatch (S) -- independent of
+- [x] Task 58: `main.rs` per-file frontend dispatch (S) -- independent of
       Tasks 56-57
-- [ ] **Checkpoint Y:** backend complete; `cargo test` offline-green;
+- [x] **Checkpoint Y:** backend complete; `cargo test` offline-green;
       clippy clean; every new type/function has a dedicated test; human
       review before touching `SYSTEM_PROMPT`
 - [ ] Task 59: `lib/std/math.json` + cross-module e2e proof (M) --

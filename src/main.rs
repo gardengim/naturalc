@@ -34,6 +34,13 @@ fn main() {
         return;
     }
 
+    // Some, but not all, inputs are `.json` -- a hand-authored library
+    // (SPEC.md's "Native Primitives, Part 1") alongside an LLM-compiled
+    // user file. The live frontend below is still needed for the
+    // non-JSON files, but every `.json` file must route around it
+    // entirely, same as the all-JSON branch above.
+    let mixed_sources = args.inputs.iter().any(|p| is_hir_json(p));
+
     let provider = exit_on_error(frontend::select_provider(args.provider));
     let built_frontend = exit_on_error(frontend::build_frontend(
         provider,
@@ -44,9 +51,59 @@ fn main() {
 
     if should_use_cache(&args) {
         let cached = CachingFrontend::new(built_frontend, CACHE_DIR, args.verbose);
-        run_backend(&args, &cached);
+        if mixed_sources {
+            run_backend(&args, &MixedFrontend { live: &cached });
+        } else {
+            run_backend(&args, &cached);
+        }
+    } else if mixed_sources {
+        run_backend(&args, &MixedFrontend { live: built_frontend.as_ref() });
     } else {
         run_backend(&args, built_frontend.as_ref());
+    }
+}
+
+/// Dispatches each call by `file`'s extension: `.json` -> [`HirJsonFrontend`]
+/// (parse directly, no LLM); anything else -> `live`. Lets a hand-authored
+/// `.json` library and an LLM-compiled user file compile together in one
+/// run -- see SPEC.md's "Native Primitives, Part 1". `cache_outcome`/
+/// `commit` are forwarded to `live` unconditionally rather than gated on
+/// the file kind: a `.json` file never reaches `live`'s `compile_to_hir`
+/// in the first place, so `live`'s cache log simply has no entry for it
+/// and these calls are no-ops for that file -- correct without needing a
+/// second `is_hir_json` check here.
+struct MixedFrontend<'a> {
+    live: &'a dyn Frontend,
+}
+
+impl Frontend for MixedFrontend<'_> {
+    fn compile_to_skeleton(&self, source: &str, file: &str) -> Result<SkeletonOutput, FrontendError> {
+        if is_hir_json(Path::new(file)) {
+            HirJsonFrontend.compile_to_skeleton(source, file)
+        } else {
+            self.live.compile_to_skeleton(source, file)
+        }
+    }
+
+    fn compile_to_hir(
+        &self,
+        source: &str,
+        file: &str,
+        other_skeletons: &[ModuleSkeleton],
+    ) -> Result<FrontendOutput, FrontendError> {
+        if is_hir_json(Path::new(file)) {
+            HirJsonFrontend.compile_to_hir(source, file, other_skeletons)
+        } else {
+            self.live.compile_to_hir(source, file, other_skeletons)
+        }
+    }
+
+    fn cache_outcome(&self, file: &str) -> Option<CacheOutcome> {
+        self.live.cache_outcome(file)
+    }
+
+    fn commit(&self, file: &str) {
+        self.live.commit(file);
     }
 }
 
@@ -344,5 +401,75 @@ mod tests {
     #[test]
     fn should_use_cache_is_false_when_no_cache_is_set() {
         assert!(!should_use_cache(&args_with_no_cache(true)));
+    }
+
+    fn mock_hir_module() -> hir::Module {
+        hir::parse_module(
+            r#"{
+                "name": "from_mock",
+                "functions": [
+                    { "name": "main", "params": [], "ret_ty": "i64",
+                      "body": [{ "kind": "return", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } }] }
+                ]
+            }"#,
+        )
+        .expect("mock module should parse")
+    }
+
+    /// A `.json`-named file routes to [`HirJsonFrontend`]'s real parse-the-
+    /// source-directly behavior -- proven by giving it a *different* module
+    /// (name `"from_json"`) than the wrapped mock's `"from_mock"`, and
+    /// checking the result is the JSON one, not the mock's.
+    #[test]
+    fn mixed_frontend_routes_a_json_named_file_to_hir_json_frontend() {
+        let mock = naturalc::frontend::MockFrontend::succeeding(mock_hir_module());
+        let mixed = MixedFrontend { live: &mock };
+
+        let json_source = r#"{
+            "name": "from_json",
+            "functions": [
+                { "name": "helper", "params": [], "ret_ty": "i64",
+                  "body": [{ "kind": "return", "value": { "kind": "int_lit", "value": 1, "ty": "i64" } }] }
+            ]
+        }"#;
+        let output = mixed
+            .compile_to_hir(json_source, "lib/std/math.json", &[])
+            .expect("a well-formed .json source should parse directly");
+
+        assert_eq!(output.hir.name, "from_json");
+    }
+
+    /// A non-`.json`-named file routes to the wrapped live frontend --
+    /// proven by giving it deliberately un-parseable "source" text (real
+    /// natural-language input never looks like valid HIR JSON) and
+    /// confirming the mock's canned response comes back regardless.
+    #[test]
+    fn mixed_frontend_routes_a_non_json_named_file_to_the_live_frontend() {
+        let mock = naturalc::frontend::MockFrontend::succeeding(mock_hir_module());
+        let mixed = MixedFrontend { live: &mock };
+
+        let output = mixed
+            .compile_to_hir("this is plain English, not JSON", "main.md", &[])
+            .expect("a non-.json file should route to the live (mock) frontend");
+
+        assert_eq!(output.hir.name, "from_mock");
+    }
+
+    #[test]
+    fn mixed_frontend_forwards_commit_and_cache_outcome_to_the_live_frontend() {
+        let cached = CachingFrontend::new(
+            naturalc::frontend::MockFrontend::succeeding(mock_hir_module()),
+            std::env::temp_dir().join(format!("naturalc-mixed-frontend-test-{}", std::process::id())),
+            false,
+        );
+        let mixed = MixedFrontend { live: &cached };
+
+        mixed
+            .compile_to_hir("plain English", "main.md", &[])
+            .expect("should compile via the live (cached) frontend");
+        assert_eq!(mixed.cache_outcome("main.md"), Some(CacheOutcome::Miss));
+
+        mixed.commit("main.md");
+        assert_eq!(cached.outcome_for("main.md"), Some(CacheOutcome::Miss));
     }
 }
