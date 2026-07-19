@@ -1,0 +1,30 @@
+{
+  "name": "main",
+  "exports": [],
+  "imports": [],
+  "functions": [
+    {
+      "name": "main",
+      "params": [],
+      "ret_ty": "i64",
+      "body": [
+        {
+          "kind": "let",
+          "name": "root",
+          "ty": "f64",
+          "value": {
+            "kind": "extern",
+            "symbol": "sqrt",
+            "args": [{ "kind": "int_lit", "value": 16, "ty": "i64" }],
+            "param_tys": ["f64"],
+            "ty": "f64"
+          }
+        },
+        {
+          "kind": "return",
+          "value": { "kind": "int_lit", "value": 0, "ty": "i64" }
+        }
+      ]
+    }
+  ]
+}

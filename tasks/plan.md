@@ -2978,23 +2978,35 @@ through `check_identifier`'s reserved-name collision check, since it
 names an external function, not something the user is declaring.
 
 **Acceptance criteria:**
-- [ ] `Expr::Extern` parses and round-trips through `serde_json` like
+- [x] `Expr::Extern` parses and round-trips through `serde_json` like
       every other `Expr` variant (`deny_unknown_fields`)
-- [ ] Arity mismatch (args.len() != param_tys.len()) is a semantic error
+- [x] Arity mismatch (args.len() != param_tys.len()) is a semantic error
       naming the mismatch
-- [ ] An argument whose type doesn't exactly match its `param_tys` entry
+- [x] An argument whose type doesn't exactly match its `param_tys` entry
       is a semantic error naming the mismatch (same shape as `BinOp`'s
       existing operand-type-mismatch check)
-- [ ] `Array`/`Adt`/`Owned`/`Box` anywhere in `param_tys` or as `ty` is a
+- [x] `Array`/`Adt`/`Owned`/`Box` anywhere in `param_tys` or as `ty` is a
       semantic error naming the offending type; `Unit` is accepted as
       `ty` but rejected inside `param_tys`
-- [ ] A well-formed `Extern` call (all-representable types, matching
+- [x] A well-formed `Extern` call (all-representable types, matching
       arity) passes validation and reports the correct `ty`
-- [ ] `cargo test` offline-green; clippy clean
+- [x] `cargo test` offline-green; clippy clean
 
 **Dependencies:** none.
 **Files likely touched:** `src/hir.rs`, `tests/hir_validate.rs`
 **Estimated scope:** M
+
+**Implementation note:** Added `is_extern_representable` (matches
+`I64`/`F64`/`Bool`/`Str`/`Unit`) shared by the return-type check; `Unit`
+is additionally excluded explicitly for `param_tys` entries. `symbol` is
+untouched by `check_identifier`, as planned. `prompt.rs`'s `#[cfg(test)]`
+`expr_kind_name` needed one mechanical arm to keep `cargo test` compiling
+(same pattern as Task 39/`Expr::Unary`) -- `SYSTEM_PROMPT` itself is
+untouched; see Task 60. 4 fixtures added (`extern_math.json` + three
+`malformed_extern_*.json`), `extern_math.json` doubles as Task 57's
+lowering/e2e fixture (shared with Task 57, landing in the same PR pass).
+`cargo test`: 347 passed total (up from 339 at the start of this phase);
+clippy clean.
 
 ---
 
@@ -3015,24 +3027,41 @@ code path handles every `(param_tys, ty)` combination, no per-function
 special-casing.
 
 **Acceptance criteria:**
-- [ ] Exactly one `declare` per distinct `symbol` per module, regardless
+- [x] Exactly one `declare` per distinct `symbol` per module, regardless
       of how many times it's called (proven via a fixture calling the
       same extern symbol twice)
-- [ ] A lowering test for each representable `ty` (`I64`, `F64`, `Bool`,
+- [x] A lowering test for each representable `ty` (`I64`, `F64`, `Bool`,
       `Str`, `Unit`) as the return type, and at least one multi-argument
       case
-- [ ] Two `Expr::Extern` nodes naming the same `symbol` with different
+- [x] Two `Expr::Extern` nodes naming the same `symbol` with different
       signatures is caught (either a validation or a lowering error --
       never silently emits two conflicting `declare`s, and never emits
       IR that would fail to assemble)
-- [ ] A module that never uses `Expr::Extern` emits no extern-related
+- [x] A module that never uses `Expr::Extern` emits no extern-related
       `declare`s beyond what it already emits today (no regression to
       existing "no malloc anywhere in the IR" style assertions)
-- [ ] `cargo test` offline-green; clippy clean
+- [x] `cargo test` offline-green; clippy clean
 
 **Dependencies:** Task 56.
 **Files likely touched:** `src/lower.rs`
 **Estimated scope:** M
+
+**Implementation note:** `LowerCtx` gained `extern_decls: Vec<(String,
+Vec<Ty>, Ty)>` (mirrors `string_constants`'s "interned in encounter
+order" shape) and a `declare_extern` method that both interns and checks
+for a same-symbol signature conflict (a `LowerError`, chosen over adding
+this to `hir::validate` since it's a per-module lowering-time concern,
+not a per-expression semantic one). `Expr::Extern` with `ty == Unit`
+lowered as a sub-expression is rejected with the same "not yet supported"
+error shape the module doc comment already documents for an ordinary
+unit-returning `Call`. `expr_uses_free`/`expr_uses_box` extended to
+recurse into `Extern`'s `args` (no regression to the existing malloc/free
+gating). The `extern_math.json` e2e test (`tests/e2e_backend.rs`) is a
+genuine link+run proof: naturalc-compiled HIR calling real libm `sqrt`
+and libc `labs`, printing `4.0000007` (sqrt(16)=4.0 via `%f`, labs(-7)=7)
+via an actual compiled-and-executed binary, not just IR-text assertions.
+`cargo test`: 350 passed (up from 339 at the start of this phase);
+clippy clean.
 
 ---
 

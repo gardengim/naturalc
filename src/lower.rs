@@ -67,6 +67,7 @@ pub fn lower_module(module: &Module) -> Result<String, LowerError> {
         string_constants: Vec::new(),
         function_sigs,
         adt_defs,
+        extern_decls: Vec::new(),
     };
     let mut function_bodies = String::new();
 
@@ -148,6 +149,19 @@ pub fn lower_module(module: &Module) -> Result<String, LowerError> {
         out.push_str("declare void @free(ptr)\n");
     }
 
+    // One `declare` per distinct native symbol reached via `Expr::Extern`
+    // -- collected during body lowering above (see `LowerCtx::
+    // declare_extern`), so every call to the same symbol shares one
+    // declaration regardless of how many times it's called.
+    for (symbol, param_tys, ty) in &ctx.extern_decls {
+        let params = param_tys
+            .iter()
+            .map(map_ty)
+            .collect::<Result<Vec<_>, LowerError>>()?
+            .join(", ");
+        out.push_str(&format!("declare {} @{symbol}({params})\n", map_ty(ty)?));
+    }
+
     // Other modules' exported functions this module calls -- resolved
     // deterministically at link time against another module's `define`,
     // never re-inferred by the LLM (see hir::validate_linkage).
@@ -183,6 +197,13 @@ struct LowerCtx {
     /// lowering can look up a variant's field list (and thus each field's
     /// byte offset within the tagged union's payload buffer) by name.
     adt_defs: HashMap<String, AdtDef>,
+    /// Distinct `Expr::Extern` symbols encountered so far, in first-
+    /// encounter order, each with the `(param_tys, ty)` signature it was
+    /// first called with -- populated during body lowering (see
+    /// `declare_extern`), emitted as one `declare` per entry in the module
+    /// preamble (see `lower_module`). Mirrors `string_constants`'s
+    /// "interned in encounter order, emitted once at the end" shape.
+    extern_decls: Vec<(String, Vec<Ty>, Ty)>,
 }
 
 impl LowerCtx {
@@ -192,6 +213,26 @@ impl LowerCtx {
         let (escaped, len) = escape_llvm_string(value);
         self.string_constants.push((name.clone(), escaped, len));
         name
+    }
+
+    /// Records `symbol` as needing a `declare` with the given signature,
+    /// the first time it's seen. A later call to the same `symbol` with a
+    /// different `(param_tys, ty)` is a [`LowerError`] -- naturalc has no
+    /// way to declare one native symbol under two conflicting signatures
+    /// in the same module (LLVM wouldn't accept it either).
+    fn declare_extern(&mut self, symbol: &str, param_tys: &[Ty], ty: &Ty) -> Result<(), LowerError> {
+        if let Some((_, existing_params, existing_ty)) =
+            self.extern_decls.iter().find(|(s, _, _)| s == symbol)
+        {
+            if existing_params != param_tys || existing_ty != ty {
+                return Err(LowerError::Unsupported(format!(
+                    "extern `{symbol}` is called with two different signatures in the same module"
+                )));
+            }
+            return Ok(());
+        }
+        self.extern_decls.push((symbol.to_string(), param_tys.to_vec(), ty.clone()));
+        Ok(())
     }
 }
 
@@ -1180,6 +1221,29 @@ fn lower_expr(
             ));
             Ok(dest)
         }
+        Expr::Extern { symbol, args, param_tys, ty } => {
+            if *ty == Ty::Unit {
+                // Same limitation as an ordinary Call returning unit (see
+                // this file's module doc comment): there is no legal way
+                // to hold a `void` value in LLVM IR as a sub-expression.
+                return Err(LowerError::Unsupported(format!(
+                    "calling extern `{symbol}`, which returns unit, as a sub-expression is not yet supported"
+                )));
+            }
+            ctx.declare_extern(symbol, param_tys, ty)?;
+            let mut arg_operands = Vec::with_capacity(args.len());
+            for (arg, param_ty) in args.iter().zip(param_tys) {
+                let operand = lower_expr(arg, ctx, instructions, reg, locals)?;
+                arg_operands.push(format!("{} {operand}", map_ty(param_ty)?));
+            }
+            let llvm_ret_ty = map_ty(ty)?;
+            let joined_args = arg_operands.join(", ");
+            let dest = next_reg(reg);
+            instructions.push(format!(
+                "  {dest} = call {llvm_ret_ty} @{symbol}({joined_args})"
+            ));
+            Ok(dest)
+        }
     }
 }
 
@@ -1398,7 +1462,9 @@ fn expr_uses_free(expr: &Expr) -> bool {
         | Expr::BoolLit { .. }
         | Expr::StrLit { .. }
         | Expr::Var { .. } => false,
-        Expr::ArrayLit { elements: args, .. } => args.iter().any(expr_uses_free),
+        Expr::ArrayLit { elements: args, .. } | Expr::Extern { args, .. } => {
+            args.iter().any(expr_uses_free)
+        }
         Expr::Binary { lhs, rhs, .. } => expr_uses_free(lhs) || expr_uses_free(rhs),
         Expr::Unary { value, .. } => expr_uses_free(value),
         Expr::Index { array, index, .. } => expr_uses_free(array) || expr_uses_free(index),
@@ -1430,7 +1496,7 @@ fn expr_uses_box(expr: &Expr) -> bool {
         | Expr::BoolLit { .. }
         | Expr::StrLit { .. }
         | Expr::Var { .. } => false,
-        Expr::Call { args, .. } | Expr::ArrayLit { elements: args, .. } => {
+        Expr::Call { args, .. } | Expr::ArrayLit { elements: args, .. } | Expr::Extern { args, .. } => {
             args.iter().any(expr_uses_box)
         }
         Expr::Binary { lhs, rhs, .. } => expr_uses_box(lhs) || expr_uses_box(rhs),
@@ -1656,6 +1722,185 @@ mod tests {
         let ir = lower_module(&module).expect("should lower");
 
         assert!(!ir.contains("@free"));
+    }
+
+    #[test]
+    fn lowered_ir_declares_and_calls_each_distinct_extern_symbol_exactly_once() {
+        let module = fixture_module("extern_math.json");
+        let ir = lower_module(&module).expect("should lower");
+
+        assert_eq!(ir.matches("declare double @sqrt(double)").count(), 1);
+        assert_eq!(ir.matches("declare i64 @labs(i64)").count(), 1);
+        assert!(ir.contains("= call double @sqrt(double 16.0"));
+        assert!(ir.contains("= call i64 @labs(i64 -7)"));
+    }
+
+    #[test]
+    fn extern_call_returning_bool_lowers_correctly() {
+        let module = Module {
+            name: "m".to_string(),
+            exports: vec![],
+            imports: vec![],
+            adts: vec![],
+            functions: vec![Function {
+                name: "main".to_string(),
+                params: vec![],
+                ret_ty: Ty::I64,
+                body: vec![
+                    Stmt::Let {
+                        name: "flag".to_string(),
+                        ty: Ty::Bool,
+                        value: Expr::Extern {
+                            symbol: "is_ready".to_string(),
+                            args: vec![],
+                            param_tys: vec![],
+                            ty: Ty::Bool,
+                        },
+                    },
+                    Stmt::Return { value: Some(Expr::IntLit { value: 0, ty: Ty::I64 }) },
+                ],
+            }],
+        };
+        let ir = lower_module(&module).expect("should lower");
+
+        assert!(ir.contains("declare i1 @is_ready()"));
+        assert!(ir.contains("= call i1 @is_ready()"));
+    }
+
+    #[test]
+    fn extern_call_with_a_str_argument_and_return_lowers_correctly() {
+        let module = Module {
+            name: "m".to_string(),
+            exports: vec![],
+            imports: vec![],
+            adts: vec![],
+            functions: vec![Function {
+                name: "main".to_string(),
+                params: vec![],
+                ret_ty: Ty::I64,
+                body: vec![
+                    Stmt::Let {
+                        name: "upper".to_string(),
+                        ty: Ty::Str,
+                        value: Expr::Extern {
+                            symbol: "shout".to_string(),
+                            args: vec![Expr::StrLit { value: "hi".to_string(), ty: Ty::Str }],
+                            param_tys: vec![Ty::Str],
+                            ty: Ty::Str,
+                        },
+                    },
+                    Stmt::Return { value: Some(Expr::IntLit { value: 0, ty: Ty::I64 }) },
+                ],
+            }],
+        };
+        let ir = lower_module(&module).expect("should lower");
+
+        assert!(ir.contains("declare ptr @shout(ptr)"));
+        assert!(ir.contains("= call ptr @shout(ptr"));
+    }
+
+    #[test]
+    fn extern_call_returning_unit_as_a_sub_expression_is_rejected_not_mis_lowered() {
+        let module = Module {
+            name: "m".to_string(),
+            exports: vec![],
+            imports: vec![],
+            adts: vec![],
+            functions: vec![Function {
+                name: "helper".to_string(),
+                params: vec![],
+                ret_ty: Ty::I64,
+                body: vec![
+                    Stmt::Let {
+                        name: "discard".to_string(),
+                        ty: Ty::Unit,
+                        value: Expr::Extern {
+                            symbol: "log_it".to_string(),
+                            args: vec![],
+                            param_tys: vec![],
+                            ty: Ty::Unit,
+                        },
+                    },
+                    Stmt::Return { value: Some(Expr::IntLit { value: 0, ty: Ty::I64 }) },
+                ],
+            }],
+        };
+
+        let err = lower_module(&module).expect_err("a unit-returning extern used as a sub-expression should be rejected");
+        assert!(matches!(err, LowerError::Unsupported(_)));
+        assert!(err.to_string().contains("log_it"));
+    }
+
+    #[test]
+    fn calling_the_same_extern_symbol_twice_emits_only_one_declare() {
+        let call = |arg: i64| Expr::Extern {
+            symbol: "labs".to_string(),
+            args: vec![Expr::IntLit { value: arg, ty: Ty::I64 }],
+            param_tys: vec![Ty::I64],
+            ty: Ty::I64,
+        };
+        let module = Module {
+            name: "m".to_string(),
+            exports: vec![],
+            imports: vec![],
+            adts: vec![],
+            functions: vec![Function {
+                name: "main".to_string(),
+                params: vec![],
+                ret_ty: Ty::I64,
+                body: vec![
+                    Stmt::Let { name: "a".to_string(), ty: Ty::I64, value: call(-1) },
+                    Stmt::Let { name: "b".to_string(), ty: Ty::I64, value: call(-2) },
+                    Stmt::Return { value: Some(Expr::Var { name: "a".to_string(), ty: Ty::I64 }) },
+                ],
+            }],
+        };
+        let ir = lower_module(&module).expect("should lower");
+
+        assert_eq!(ir.matches("declare i64 @labs(i64)").count(), 1);
+        assert_eq!(ir.matches("call i64 @labs(i64").count(), 2);
+    }
+
+    #[test]
+    fn calling_the_same_extern_symbol_with_two_different_signatures_is_a_lower_error() {
+        let module = Module {
+            name: "m".to_string(),
+            exports: vec![],
+            imports: vec![],
+            adts: vec![],
+            functions: vec![Function {
+                name: "main".to_string(),
+                params: vec![],
+                ret_ty: Ty::I64,
+                body: vec![
+                    Stmt::Let {
+                        name: "a".to_string(),
+                        ty: Ty::I64,
+                        value: Expr::Extern {
+                            symbol: "same_name".to_string(),
+                            args: vec![Expr::IntLit { value: 1, ty: Ty::I64 }],
+                            param_tys: vec![Ty::I64],
+                            ty: Ty::I64,
+                        },
+                    },
+                    Stmt::Let {
+                        name: "b".to_string(),
+                        ty: Ty::F64,
+                        value: Expr::Extern {
+                            symbol: "same_name".to_string(),
+                            args: vec![Expr::FloatLit { value: 1.0, ty: Ty::F64 }],
+                            param_tys: vec![Ty::F64],
+                            ty: Ty::F64,
+                        },
+                    },
+                    Stmt::Return { value: Some(Expr::Var { name: "a".to_string(), ty: Ty::I64 }) },
+                ],
+            }],
+        };
+
+        let err = lower_module(&module).expect_err("conflicting signatures for one symbol should be a lower error");
+        assert!(matches!(err, LowerError::Unsupported(_)));
+        assert!(err.to_string().contains("same_name"));
     }
 
     #[test]

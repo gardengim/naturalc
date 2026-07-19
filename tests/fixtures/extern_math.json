@@ -1,0 +1,60 @@
+{
+  "name": "main",
+  "exports": [],
+  "imports": [],
+  "functions": [
+    {
+      "name": "main",
+      "params": [],
+      "ret_ty": "i64",
+      "body": [
+        {
+          "kind": "let",
+          "name": "root",
+          "ty": "f64",
+          "value": {
+            "kind": "extern",
+            "symbol": "sqrt",
+            "args": [{ "kind": "float_lit", "value": 16.0, "ty": "f64" }],
+            "param_tys": ["f64"],
+            "ty": "f64"
+          }
+        },
+        {
+          "kind": "expr",
+          "expr": {
+            "kind": "call",
+            "callee": "print",
+            "args": [{ "kind": "var", "name": "root", "ty": "f64" }],
+            "ty": "unit"
+          }
+        },
+        {
+          "kind": "let",
+          "name": "magnitude",
+          "ty": "i64",
+          "value": {
+            "kind": "extern",
+            "symbol": "labs",
+            "args": [{ "kind": "int_lit", "value": -7, "ty": "i64" }],
+            "param_tys": ["i64"],
+            "ty": "i64"
+          }
+        },
+        {
+          "kind": "expr",
+          "expr": {
+            "kind": "call",
+            "callee": "print",
+            "args": [{ "kind": "var", "name": "magnitude", "ty": "i64" }],
+            "ty": "unit"
+          }
+        },
+        {
+          "kind": "return",
+          "value": { "kind": "int_lit", "value": 0, "ty": "i64" }
+        }
+      ]
+    }
+  ]
+}

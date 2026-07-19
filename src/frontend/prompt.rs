@@ -801,6 +801,10 @@ fn expr_kind_name(expr: &Expr) -> &'static str {
         Expr::Box { .. } => "box",
         Expr::Unbox { .. } => "unbox",
         Expr::Unary { .. } => "unary",
+        // Task 56/57 (HIR/lowering only): this arm is required for
+        // exhaustiveness, but `every_expr()`/SYSTEM_PROMPT's prose are
+        // deliberately not updated yet -- see Task 60.
+        Expr::Extern { .. } => "extern",
     }
 }
 

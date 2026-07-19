@@ -227,6 +227,16 @@ pub enum Expr {
     /// Dereferences a `Ty::Box(inner)` pointer, loading the pointee. `ty`
     /// must equal `inner`.
     Unbox { value: Box<Expr>, ty: Ty },
+    /// Calls a named native (C ABI) function with a declared signature --
+    /// see SPEC.md's "Native Primitives, Part 1". `symbol` is plain data
+    /// (the external function's name), not a HIR identifier -- it is not
+    /// checked against `check_identifier`'s reserved-name rules, since it
+    /// names something outside this module entirely, not something being
+    /// declared. `param_tys`/`ty` are restricted to types with an
+    /// unambiguous C ABI mapping (`I64`, `F64`, `Bool`, `Str`, and `Unit`
+    /// for `ty` only) -- `Array`/`Adt`/`Owned`/`Box` have naturalc-
+    /// specific layout a foreign function can't be assumed to understand.
+    Extern { symbol: String, args: Vec<Expr>, param_tys: Vec<Ty>, ty: Ty },
 }
 
 impl Expr {
@@ -247,7 +257,8 @@ impl Expr {
             | Expr::AdtTag { ty, .. }
             | Expr::AdtField { ty, .. }
             | Expr::Box { ty, .. }
-            | Expr::Unbox { ty, .. } => ty.clone(),
+            | Expr::Unbox { ty, .. }
+            | Expr::Extern { ty, .. } => ty.clone(),
         }
     }
 }
@@ -894,7 +905,9 @@ fn check_owned_moves<'a>(
             Ok(())
         }
         Expr::Unbox { value, .. } => check_owned_moves(value, moved, in_function, false),
-        Expr::Call { args, .. } | Expr::ArrayLit { elements: args, .. } => args
+        Expr::Call { args, .. }
+        | Expr::ArrayLit { elements: args, .. }
+        | Expr::Extern { args, .. } => args
             .iter()
             .try_for_each(|arg| check_owned_moves(arg, moved, in_function, true)),
         Expr::Binary { lhs, rhs, .. } => {
@@ -1589,6 +1602,49 @@ fn validate_expr(
             }
             Ok(())
         }
+        Expr::Extern { symbol: _, args, param_tys, ty } => {
+            for arg in args {
+                validate_expr(arg, scope, local_sigs, import_sigs, adt_sigs, in_function, false)?;
+            }
+            if args.len() != param_tys.len() {
+                return Err(HirError::Semantic(format!(
+                    "in function `{in_function}`: extern call expects {} argument(s), got {}",
+                    param_tys.len(),
+                    args.len()
+                )));
+            }
+            for (i, (arg, expected_ty)) in args.iter().zip(param_tys).enumerate() {
+                if arg.ty() != *expected_ty {
+                    return Err(HirError::Semantic(format!(
+                        "in function `{in_function}`: extern call argument {} has type {:?}, expected {:?}",
+                        i + 1,
+                        arg.ty(),
+                        expected_ty
+                    )));
+                }
+            }
+            for param_ty in param_tys {
+                if !is_extern_representable(param_ty) || *param_ty == Ty::Unit {
+                    return Err(HirError::Semantic(format!(
+                        "in function `{in_function}`: extern call parameter type {param_ty:?} is not representable across the extern boundary (only i64, f64, bool, str are allowed)"
+                    )));
+                }
+            }
+            if !is_extern_representable(ty) {
+                return Err(HirError::Semantic(format!(
+                    "in function `{in_function}`: extern call return type {ty:?} is not representable across the extern boundary (only i64, f64, bool, str, unit are allowed)"
+                )));
+            }
+            Ok(())
+        }
     }
+}
+
+/// Whether `ty` has an unambiguous C ABI mapping and may cross an
+/// [`Expr::Extern`] boundary -- `Unit` is valid only as a return type
+/// (checked separately by the `Expr::Extern` validation arm above, which
+/// rejects it inside `param_tys`).
+fn is_extern_representable(ty: &Ty) -> bool {
+    matches!(ty, Ty::I64 | Ty::F64 | Ty::Bool | Ty::Str | Ty::Unit)
 }
 

@@ -571,6 +571,40 @@ fn unary_ops_fixture_parses_and_validates() {
 }
 
 #[test]
+fn extern_math_fixture_parses_and_validates() {
+    let json = fixture("extern_math.json");
+    hir::parse_module(&json).expect("extern_math fixture should parse and validate");
+}
+
+#[test]
+fn extern_with_wrong_arity_is_a_semantic_error() {
+    let json = fixture("malformed_extern_wrong_arity.json");
+    let err = hir::parse_module(&json).expect_err("extern call with 0 args against a 1-param_tys signature should fail validation");
+
+    assert!(matches!(err, HirError::Semantic(_)));
+    assert!(err.to_string().contains("extern call expects 1 argument"));
+}
+
+#[test]
+fn extern_argument_type_mismatch_is_a_semantic_error() {
+    let json = fixture("malformed_extern_arg_type_mismatch.json");
+    let err = hir::parse_module(&json).expect_err("an i64 argument against an f64 param_tys entry should fail validation");
+
+    assert!(matches!(err, HirError::Semantic(_)));
+    assert!(err.to_string().contains("extern call argument 1 has type"));
+}
+
+#[test]
+fn extern_with_an_array_param_type_is_a_semantic_error() {
+    let json = fixture("malformed_extern_unrepresentable_param.json");
+    let err = hir::parse_module(&json)
+        .expect_err("an array param_tys entry is not representable across the extern boundary");
+
+    assert!(matches!(err, HirError::Semantic(_)));
+    assert!(err.to_string().contains("not representable across the extern boundary"));
+}
+
+#[test]
 fn neg_on_a_bool_operand_is_a_semantic_error() {
     let json = fixture("malformed_neg_on_bool.json");
     let err = hir::parse_module(&json).expect_err("neg on a bool operand should fail validation");

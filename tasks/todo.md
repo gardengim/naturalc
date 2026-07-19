@@ -279,8 +279,8 @@ First of several planned phases (raw alloc/store primitives; `unique`/
 in scope here. Details, acceptance criteria, and verification per task:
 `tasks/plan.md`.
 
-- [ ] Task 56: `Expr::Extern` HIR schema + validation (M)
-- [ ] Task 57: `lower.rs` generic extern-call lowering (M) -- depends on
+- [x] Task 56: `Expr::Extern` HIR schema + validation (M)
+- [x] Task 57: `lower.rs` generic extern-call lowering (M) -- depends on
       Task 56
 - [ ] Task 58: `main.rs` per-file frontend dispatch (S) -- independent of
       Tasks 56-57

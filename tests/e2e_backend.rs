@@ -490,6 +490,16 @@ fn float_arithmetic_fixture_prints_with_printf_f_formatting() {
 }
 
 #[test]
+fn extern_math_fixture_calls_libm_sqrt_and_libc_labs_correctly() {
+    // sqrt(16.0) = 4.0 ("%f", six fractional digits); labs(-7) = 7.
+    let Some((stdout, code)) = compile_and_run("extern_math.json") else {
+        return;
+    };
+    assert_eq!(stdout, "4.0000007");
+    assert_eq!(code, 0);
+}
+
+#[test]
 fn fizzbuzz_fixture_produces_correct_output_through_nested_cond_jumps_and_a_goto_loop() {
     let Some((stdout, code)) = compile_and_run("fizzbuzz.json") else {
         return;
