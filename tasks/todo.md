@@ -318,4 +318,4 @@ acceptance criteria, and verification per task: `tasks/plan.md`.
       + `-I` search-path resolution (M) -- depends on Task 69
 - [x] **Checkpoint AC:** all SPEC.md "Native Primitives, Part 5"
       acceptance criteria met; `cargo test` offline-green; clippy clean;
-      live check (user-run) pending
+      live check confirmed 2026-07-19

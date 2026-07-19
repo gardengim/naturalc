@@ -3822,9 +3822,13 @@ unchanged" -- runs once per input before classification.
 - [x] All `SPEC.md` "Native Primitives, Part 5" acceptance criteria
       checked off
 - [x] `cargo test` offline-green; clippy clean
-- [ ] Live check (user-run): `-l`/`-L`-linked native library and a
+- [x] Live check (user-run): `-l`/`-L`-linked native library and a
       precompiled `.ll`+paired-skeleton pair both compile/link correctly
-      through the real CLI binary
+      through the real CLI binary. Confirmed 2026-07-19: `tests/fixtures/
+      multi_module_app.nir` + `tests/fixtures/raw_ir_helper.ll` +
+      `tests/fixtures/raw_ir_helper_skeleton.nir` printed `42`; `tests/
+      fixtures/extern_math.nir` + `lib/std/io.nir` with `-l m` linked and
+      ran correctly.
 
 ---
 
