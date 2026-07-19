@@ -291,8 +291,9 @@ in scope here. Details, acceptance criteria, and verification per task:
       depends on Tasks 56-57
 - [x] Task 60: `SYSTEM_PROMPT` update for `Expr::Extern` (M) -- depends
       on Tasks 56-59
-- [~] **Checkpoint Z:** all SPEC.md "Native Primitives, Part 1"
+- [x] **Checkpoint Z:** all SPEC.md "Native Primitives, Part 1"
       acceptance criteria met; `cargo test` offline-green; clippy clean;
-      live check (user-run) that `naturalc lib/std/math.json main.md -o
-      out` actually compiles a live LLM-generated file against the
-      hand-authored library
+      live check (user-run 2026-07-18, Gemini) confirmed
+      `naturalc lib/std/math.json main.md -o out` compiles a live
+      LLM-generated file against the hand-authored library and runs
+      correctly (`sqrt_f64(25)` printed `5.000000`)

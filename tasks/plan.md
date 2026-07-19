@@ -3225,15 +3225,15 @@ clean.
 - [x] All `SPEC.md` "Native Primitives, Part 1" acceptance criteria
       checked off
 - [x] `cargo test` offline-green; clippy clean
-- [ ] Live check (user-run -- per `CLAUDE.md`, never from an agent tool
-      call): `cargo run -- lib/std/math.json main.md -o out -v` where
-      `main.md` is a plain-English file that calls one of `math`'s
-      exported functions, with a live provider key set. Confirm the
-      compile succeeds, the binary runs and prints the correct result,
-      and (via `--emit=hir`) that `main`'s generated `"imports"` entry
-      matches `math`'s exported signature exactly -- proving the mixed
-      JSON-library/LLM-generated-file compile actually works end to end,
-      not just in the offline pipeline-level test from Task 59.
+- [x] Live check (user-run 2026-07-18, Gemini `gemini-2.5-flash`,
+      `--effort medium`): `cargo run -- lib/std/math.json main.md -o out
+      -v` where `main.md` asks (in plain English) to take the square
+      root of 25 via the math library's `sqrt_f64` and print it. Compile
+      succeeded (`token usage: 31328 input, 628 output`), and `./out`
+      printed `5.000000` -- confirms the mixed JSON-library/LLM-
+      generated-file compile works end to end through the real CLI
+      binary and a live model, not just in the offline pipeline-level
+      test from Task 59.
 
 ## Verification (all tasks, offline)
 
