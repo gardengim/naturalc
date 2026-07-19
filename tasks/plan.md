@@ -3129,6 +3129,456 @@ clean.
       binary and a live model, not just in the offline pipeline-level
       test from Task 59.
 
+---
+
+## Phase 19: Native Primitives, Part 4a -- `exit`/`print` become `std` functions (post-MVP; SPEC "Native Primitives, Part 4a", proposed 2026-07-19)
+
+Moves `exit`/`print` off `hir.rs`'s hardcoded `EXIT_INTRINSIC`/
+`PRINT_INTRINSIC` onto ordinary `std`-provided functions a user file
+`imports`, same mechanism as `lib/std/math.nir`'s wrappers. Gives
+`to_str` a real materialized `str` result (still compiler-hand-lowered,
+not yet relocated to a library -- that's Phase 21/Part 4b, blocked on a
+not-yet-planned Part 2) so the "`concat`/`to_str` only as `print`'s
+direct argument" restriction can lift. `free`/`Box`/`Owned` are
+untouched -- memory management never migrates (SPEC "`core` vs `std`").
+Includes two prerequisite renames locked in during this phase's design
+pass: the `.nir` HIR file extension, and `free` -> `dealloc`.
+
+- [ ] Task 61: `.nir` file extension
+- [ ] Task 62: `free` -> `dealloc` rename
+- [ ] Task 63: real `to_str` materialization in `lower.rs`
+- [ ] Task 64: lift `to_str`/`concat`'s print-only restriction;
+      remove `PRINT_INTRINSIC`/`EXIT_INTRINSIC` from `hir.rs`
+- [ ] Task 65: remove `print`/`exit`'s hardcoded `lower.rs` codegen,
+      route through the generic call/extern path
+- [ ] **Checkpoint AA:** Part 4a backend complete; human review before
+      touching `SYSTEM_PROMPT`
+- [ ] Task 66: `lib/std/io.nir` + `lib/std/process.nir`
+- [ ] Task 67: `SYSTEM_PROMPT` update for library-provided `print`/`exit`
+- [ ] Task 68: fixture migration + e2e proof
+- [ ] **Checkpoint AB:** all SPEC.md "Native Primitives, Part 4a"
+      acceptance criteria met; `cargo test` offline-green; clippy clean;
+      live check (user-run) that an LLM-generated file importing
+      `lib/std/io.nir`'s `print` compiles and runs correctly
+
+---
+
+## Task 61: `.nir` file extension
+
+**Description:** `src/main.rs`'s `is_hir_json` (extension check gating
+per-file frontend dispatch) recognizes `.nir` instead of `.json`.
+Content format is unchanged -- still JSON-serialized `Module`/
+`ModuleSkeleton`, `deny_unknown_fields` and all -- this is purely an
+extension rename. Rename `lib/std/math.json` -> `lib/std/math.nir` and
+every `tests/fixtures/*.json` -> `*.nir` (scripted bulk rename, not
+hand-edited file by file); update every path reference to a renamed
+fixture across `tests/*.rs`, `tasks/plan.md`'s own Task 56-60 notes
+(historical references may stay as-is -- they describe what was true at
+the time), and `--emit=hir`'s output naming (`src/main.rs`).
+
+**Acceptance criteria:**
+- [ ] `is_hir_json` (or its renamed equivalent) recognizes `.nir`, not
+      `.json`; a bare `.json` file is no longer routed to `HirJsonFrontend`
+- [ ] `lib/std/math.nir` exists (content byte-identical to today's
+      `lib/std/math.json` besides the rename); no `lib/std/math.json`
+      remains
+- [ ] Every `tests/fixtures/*.json` is renamed to `*.nir`; every test
+      referencing a fixture by path is updated to match; no leftover
+      `.json` fixture in the tree
+- [ ] `--emit=hir` writes `.nir`, not `.json`
+- [ ] `cargo test` offline-green; clippy clean
+
+**Dependencies:** none.
+**Files likely touched:** `src/main.rs`, `lib/std/math.nir` (renamed),
+every `tests/fixtures/*.nir` (renamed), `tests/*.rs` (path references).
+**Estimated scope:** M (mechanical/scripted rename across ~90 files, not
+a design change -- low risk despite file count)
+
+---
+
+## Task 62: `free` -> `dealloc` rename
+
+**Description:** `src/hir.rs`'s `FREE_INTRINSIC` constant value
+`"free"` -> `"dealloc"` (rename the constant itself too, to
+`DEALLOC_INTRINSIC`, for consistency with its new name). Update
+`check_identifier`'s reserved-name list, every doc comment naming
+`free`, `src/lower.rs`'s matching codegen arm and its `module_uses_free`/
+`expr_uses_free` helpers (rename to `_dealloc` for consistency), and
+`SYSTEM_PROMPT`'s "Built-in intrinsic: `free`" paragraph + every few-shot
+example calling `free`. No semantic change -- `dealloc` stays exactly as
+compiler-owned as `free` is today (SPEC "`core` vs `std`" boundary
+unchanged, only the name changes). Rename every `tests/fixtures/*.nir`
+`"callee": "free"` to `"callee": "dealloc"` (scripted).
+
+**Acceptance criteria:**
+- [ ] `hir::validate` recognizes `dealloc`, not `free`, as the
+      deallocation intrinsic; a bare `free` call is treated as an
+      ordinary (unresolved) identifier, not the intrinsic
+- [ ] Every fixture/prompt/doc reference to `free`-as-intrinsic is
+      updated to `dealloc`; no leftover `"callee": "free"` in
+      `tests/fixtures/*.nir`
+- [ ] `cargo test` offline-green; clippy clean
+
+**Dependencies:** Task 61 (fixtures already renamed to `.nir`, avoids
+touching the same files twice under two different names).
+**Files likely touched:** `src/hir.rs`, `src/lower.rs`,
+`src/frontend/prompt.rs`, `tests/fixtures/*.nir` (content, not filename).
+**Estimated scope:** S
+
+---
+
+## Task 63: real `to_str` materialization in `lower.rs`
+
+**Description:** `src/lower.rs`'s `lower_to_str_piece` currently never
+produces a standalone `str` value -- it only inlines digit-conversion
+directly into an active `printf`-composition sequence, so `to_str`'s
+result has nothing to assign to a `let` or `return` today. Rewrite
+`to_str`'s lowering to `malloc` a small fixed-size buffer, write
+ASCII-digit bytes into it via hand-emitted LLVM IR (same compiler-owned
+codegen tier as `Expr::Box`'s `malloc` call -- no dependency on a
+not-yet-existing HIR-level raw-memory primitive), and yield a real `ptr`
+result usable anywhere a `str` value fits. `to_str` remains
+`TO_STR_INTRINSIC`, still hand-lowered in `lower.rs` -- this task does
+not relocate it out of the compiler (that's Phase 21/Part 4b).
+
+**Acceptance criteria:**
+- [ ] `let s: str = to_str(<i64|f64|bool>);` lowers and, at runtime,
+      `s` holds the correct digit string (proven via a fixture that
+      assigns `to_str`'s result to a `let`, then `print`s it -- not just
+      inlines it directly into `print`'s own argument, which already
+      worked before this task)
+- [ ] `to_str`'s existing print-argument-inlined usage (every current
+      fixture using it that way) still produces byte-identical output
+      -- no regression to the flattening path's existing correctness
+- [ ] `return to_str(x);` from a `str`-returning function works
+- [ ] `cargo test` offline-green; clippy clean
+
+**Dependencies:** none (independent of Task 61/62 in principle, but
+sequenced after them here since it touches fixtures those tasks also
+touch).
+**Files likely touched:** `src/lower.rs`, `tests/fixtures/*.nir` (new
+fixture(s) proving stored/returned `to_str` results), `tests/e2e_backend.rs`.
+**Estimated scope:** M
+
+---
+
+## Task 64: lift `to_str`/`concat`'s print-only restriction; remove `PRINT_INTRINSIC`/`EXIT_INTRINSIC` from `hir.rs`
+
+**Description:** `src/hir.rs`'s `validate_expr` currently has four
+back-to-back intrinsic-specific blocks (`print`, `to_str`, `exit`,
+`free`/`dealloc`) that bypass ordinary `local_sigs`/`import_sigs`
+call resolution. Remove the `print` and `exit` blocks entirely (they
+become ordinary calls, resolved the same way any `imports`-declared
+function already is). For `to_str`'s block, drop the `in_print_arg`
+requirement -- `to_str`'s result may now appear anywhere a `str`-typed
+expression is legal (a `let` value, a `return`, a function argument),
+not only as `print`'s direct argument. `BinOp::Concat`'s matching
+`in_print_arg` restriction is dropped the same way. The `in_print_arg`
+threading mechanism itself (existed solely to serve this restriction)
+is removed once nothing reads it. `is_terminator_stmt`'s exit-as-
+terminator special case, the defer-illegality-for-`exit` check, and the
+end-of-body error message naming `exit` are all removed alongside
+`EXIT_INTRINSIC` -- `exit` is no longer a terminator by name; a call to
+a `std`-provided `exit` is an ordinary unit-typed call, and the
+function it's in must still end in `return`/`jump`/`cond_jump` like any
+other function (no more special exemption). `check_identifier`'s
+reserved-name list drops `print`/`exit` (a library must be able to
+`export`/`import` functions literally named `print`/`exit`), keeps
+`dealloc`/`to_str`/the raw libc symbol names.
+
+**Acceptance criteria:**
+- [ ] `print(...)`/`exit(...)` are no longer recognized as intrinsics by
+      `hir::validate` -- a bare `print(...)` call with no matching
+      `imports` entry is an unresolved-call error, same as calling any
+      other undeclared function
+- [ ] A library `exports`/`imports` a function literally named `print`
+      or `exit` without a `check_identifier` collision
+- [ ] `to_str`/`concat` are legal in a `let`/`return`/nested expression
+      position, not just as `print`'s direct argument (proven via a
+      fixture)
+- [ ] A function whose body ends in a call to whatever function happens
+      to be named `exit` (now ordinary, not a terminator) still requires
+      an explicit `return`/`jump`/`cond_jump` to close the body --
+      confirms the terminator-exemption is really gone, not just
+      renamed
+- [ ] `cargo test` offline-green; clippy clean
+- [ ] Every removed/changed validation path has its corresponding old
+      test either deleted (if it tested removed behavior) or updated
+      (if it now exercises the new behavior) -- no orphaned test
+      asserting stale semantics
+
+**Dependencies:** Task 63 (a stored/returned `to_str` result must
+already work before the restriction blocking that usage is removed).
+**Files likely touched:** `src/hir.rs`, `tests/hir_validate.rs`.
+**Estimated scope:** M
+
+---
+
+## Task 65: remove `print`/`exit`'s hardcoded `lower.rs` codegen, route through the generic call/extern path
+
+**Description:** `src/lower.rs`'s `lower_stmt_expr` drops the
+`PRINT_INTRINSIC`/`EXIT_INTRINSIC` match arms (the `Ty`-branching
+`printf` dispatch for print, the `trunc`+`call void @exit`+`unreachable`
+sequence for exit). Both now fall through to the existing generic
+call-resolution path (the same one every `imports`-declared function --
+including `lib/std/math.nir`'s wrappers -- already uses): a call to
+whatever function is imported under the name the library exports
+(`print`, `exit`) resolves and lowers exactly like any other imported
+function call. The unconditional `declare i32 @printf`/`declare void
+@exit` prelude declarations become conditional (gated the same way
+`module_uses_box`/`module_uses_dealloc` already gate `malloc`/`free`'s
+declares) or are removed entirely if nothing in `core` still needs them
+directly (verify: does anything else in `lower.rs` call `printf`/`exit`
+directly once `to_str`'s materialization from Task 63 and this task's
+removal both land? If not, drop the unconditional declares).
+
+**Acceptance criteria:**
+- [ ] A fixture calling a `std`-provided `print`/`exit` (via ordinary
+      `imports`+`call`, no special HIR node) compiles, links, and
+      produces correct runtime output/exit code
+- [ ] No unconditional `declare @printf`/`declare @exit` remains in
+      emitted IR for a module that doesn't need them (verify via an IR-
+      text assertion, matching the existing `no_free_declaration_when_
+      the_module_never_calls_free`-style test)
+- [ ] `cargo test` offline-green; clippy clean
+
+**Dependencies:** Task 64.
+**Files likely touched:** `src/lower.rs`, `tests/fixtures/*.nir`.
+**Estimated scope:** M
+
+---
+
+## Checkpoint AA: Part 4a backend complete
+
+- [ ] `cargo test` offline-green; clippy clean
+- [ ] Every new/changed lowering path has at least one dedicated test
+- [ ] Human review before touching `SYSTEM_PROMPT` (Task 67)
+
+---
+
+## Task 66: `lib/std/io.nir` + `lib/std/process.nir`
+
+**Description:** Two new hand-authored library files (same shape as
+`lib/std/math.nir`, one-statement `return`-of-`extern` wrappers).
+`lib/std/process.nir` exports `exit(code: i64) -> unit`, wrapping
+`extern "exit", [i64] -> unit` directly. `lib/std/io.nir` exports
+`print(s: str) -> unit`, wrapping a non-variadic native call (`puts`,
+or `printf` with a fixed `"%s"` format string -- implementer's choice,
+document whichever is picked).
+
+**Acceptance criteria:**
+- [ ] Both files parse and validate as ordinary `Module`s
+      (`hir::parse_module`)
+- [ ] A fixture importing both and calling each at least once compiles,
+      links, and runs correctly (print produces the expected stdout
+      text with no trailing newline unless one is in the string,
+      matching today's `print` behavior exactly; exit produces the
+      expected process exit code)
+- [ ] `cargo test` offline-green; clippy clean
+
+**Dependencies:** Task 65.
+**Files likely touched:** `lib/std/io.nir` (new), `lib/std/process.nir`
+(new), `tests/fixtures/*.nir`, `tests/e2e_backend.rs`.
+**Estimated scope:** S
+
+---
+
+## Task 67: `SYSTEM_PROMPT` update for library-provided `print`/`exit`
+
+**Description:** `src/frontend/prompt.rs`. Remove the "Built-in
+intrinsic: `print`" and "Built-in intrinsic: `exit`" paragraphs.
+Update the "Built-in intrinsic: `to_str`" paragraph to drop the
+print-only restriction language (now: usable anywhere a `str` value
+fits). Update the "`kind`: `expr`" bare-statement rule's wording (no
+longer names `print`/`exit` as the built-in examples -- any
+`imports`-declared or local unit-typed call qualifies, already true in
+principle, just needs its prose examples swapped). Update every
+few-shot example currently calling `print`/`exit` directly to instead
+show an `imports` entry for `lib/std/io.nir`'s `print` / `lib/std/
+process.nir`'s `exit` (mirrors the existing cross-module `math`
+example already in the prompt). Extend the module-name guidance if
+needed so the model understands `print`/`exit` are ordinary imports
+now, not special syntax.
+
+**Acceptance criteria:**
+- [ ] Every `SYSTEM_PROMPT` few-shot example that used `print`/`exit`
+      directly now shows the corresponding `imports` entry
+- [ ] `prompt_mentions_every_hir_node_kind` and
+      `every_prompt_example_is_itself_a_valid_envelope` (existing
+      sync tests) still pass with zero exceptions
+- [ ] `cargo test` offline-green; clippy clean
+
+**Dependencies:** Task 66.
+**Files likely touched:** `src/frontend/prompt.rs`.
+**Estimated scope:** L (many examples touched, but each edit is
+small/mechanical -- flagged L for review time, not design complexity)
+
+---
+
+## Task 68: fixture migration + e2e proof
+
+**Description:** Every `tests/fixtures/*.nir` currently calling
+`print`/`exit` directly (roughly half the fixture corpus) gains an
+`imports` entry naming the `lib/std/io.nir`/`lib/std/process.nir`
+signature, and every e2e test driving such a fixture is updated to also
+pass the relevant `lib/std/*.nir` file as a compile input (mirrors how
+`tests/e2e_backend.rs`'s Task 59 math tests already pass `lib/std/
+math.nir` alongside the user fixture). Scripted where the edit is
+purely mechanical (adding one `imports` entry); hand-checked for any
+fixture whose intent depends on `print`/`exit`'s old intrinsic-specific
+validation (e.g. a `malformed_*` fixture testing a since-removed
+restriction -- those get deleted or rewritten to test the new
+behavior, not silently left asserting stale semantics).
+
+**Acceptance criteria:**
+- [ ] Every fixture using `print`/`exit` compiles against the new
+      `imports`-based shape; no fixture still relies on either being
+      recognized without an `imports` entry
+- [ ] Every `malformed_*` fixture that tested print/exit-specific
+      validation (the old print-only-argument restriction, the old
+      exit-terminator rule) is either deleted or rewritten against
+      current behavior -- audited, not left stale
+- [ ] `cargo test` offline-green; clippy clean
+
+**Dependencies:** Task 67.
+**Files likely touched:** `tests/fixtures/*.nir` (content), `tests/e2e_backend.rs`.
+**Estimated scope:** L (touches the largest fixture surface of this
+phase; mechanical but wide)
+
+---
+
+## Checkpoint AB: Native Primitives Part 4a feature complete
+
+- [ ] All `SPEC.md` "Native Primitives, Part 4a" acceptance criteria
+      checked off
+- [ ] `cargo test` offline-green; clippy clean
+- [ ] Live check (user-run): an LLM-generated file `imports`ing
+      `lib/std/io.nir`'s `print` (and, if the input describes it,
+      `lib/std/process.nir`'s `exit`) compiles and runs correctly
+      through the real CLI binary against a live model -- same shape as
+      Checkpoint Z's math-library live check
+
+---
+
+## Phase 20: Native Primitives, Part 5 -- `-l`/`-L`/`-I` and precompiled `.ll` inputs (post-MVP; SPEC "Native Primitives, Part 5", proposed 2026-07-19)
+
+Independently schedulable -- no dependency on Phase 19 or a not-yet-
+planned Part 2/3. Lets a library reach a native library beyond whatever
+`clang` links by default, and lets a precompiled `.ll` be referenced
+without recompiling it from source every time, with zero compiler-
+imposed naming/pairing/discovery convention (SPEC: "naturalc is not a
+build system").
+
+- [ ] Task 69: `cli.rs` -- `-l`/`-L`/`-I` flags
+- [ ] Task 70: `link.rs` -- `-l`/`-L` passthrough
+- [ ] Task 71: `main.rs` -- raw `.ll` input + paired-skeleton validation
+      + `-I` search-path resolution
+- [ ] **Checkpoint AC:** all SPEC.md "Native Primitives, Part 5"
+      acceptance criteria met; `cargo test` offline-green; clippy clean;
+      live check (user-run) that a `-l`-linked native library and a
+      precompiled `.ll` (with its paired skeleton `.nir`) both compile
+      and link correctly through the real CLI binary
+
+---
+
+## Task 69: `cli.rs` -- `-l`/`-L`/`-I` flags
+
+**Description:** `src/cli.rs`'s `Args` (clap-derived) gains three new
+repeatable flags: `-l <name>` / `--link-lib <name>` (native library to
+link, clang `-l` semantics), `-L <dir>` / `--link-search <dir>` (native
+library search path, clang `-L` semantics), `-I <dir>` /
+`--include <dir>` (naturalc compile-input search path -- see Task 71).
+All three are `Vec<...>`, repeatable, no validation beyond clap's own
+(existence/content checked later, not at parse time).
+
+**Acceptance criteria:**
+- [ ] `-l foo -l bar` parses to `["foo", "bar"]`, order preserved
+- [ ] `-L dir1 -L dir2` and `-I dir1 -I dir2` likewise
+- [ ] Omitting all three flags parses to empty vecs, no behavior change
+      from today
+- [ ] `cargo test` offline-green; clippy clean
+
+**Dependencies:** none.
+**Files likely touched:** `src/cli.rs`.
+**Estimated scope:** S
+
+---
+
+## Task 70: `link.rs` -- `-l`/`-L` passthrough
+
+**Description:** `src/link.rs`'s `clang` invocation (`link_modules_with_opt`/
+`compile_object`) appends `-l<name>` for each `Args::link_libs` entry
+and `-L<dir>` for each `Args::link_search_dirs` entry, in the order
+given, after the existing `.ll`/`-o` arguments (clap/clang argument-
+order conventions -- verify against clang's own docs whether `-L` must
+precede `-l` referencing it; order accordingly). Zero naturalc-side
+verification of what the named library actually provides -- same trust
+boundary `Expr::Extern` already documents.
+
+**Acceptance criteria:**
+- [ ] A fixture whose `extern` calls a symbol only found in a
+      non-default native library (not linked without `-l`) fails to
+      link without the flag and succeeds with it (proven via an e2e
+      test that shells a small local `.a`/`.so` test fixture, or -- if
+      not practical hermetically -- an assertion on the exact `clang`
+      argument list `link.rs` constructs, documented as the fallback if
+      a real link-time proof isn't feasible offline)
+- [ ] Omitting `-l`/`-L` produces byte-identical `clang` invocations to
+      today (no regression)
+- [ ] `cargo test` offline-green; clippy clean
+
+**Dependencies:** Task 69.
+**Files likely touched:** `src/link.rs`.
+**Estimated scope:** S
+
+---
+
+## Task 71: `main.rs` -- raw `.ll` input + paired-skeleton validation + `-I` search-path resolution
+
+**Description:** `src/main.rs`'s per-file dispatch gains a third case:
+a `.ll`-extensioned input is already-lowered IR, read as text and fed
+straight into `link.rs`, skipping frontend *and* `lower::lower_module`
+entirely for that file. Cross-module import validation against a `.ll`
+input requires an explicitly co-passed `ModuleSkeleton` `.nir` file (no
+naming/pairing convention -- both are named as ordinary compile inputs;
+the compiler does not infer one from the other) -- `hir::
+validate_skeleton_linkage`/`validate_linkage` treat it exactly like any
+other module's skeleton. A `.ll` input with no paired skeleton anywhere
+in the compile's input list is a usage error (clear message naming the
+`.ll` file and what's missing), not silently unchecked. `-I <dir>`
+(from Task 69) extends filename resolution for every compile-input
+argument: if a given input filename doesn't exist as given (relative to
+cwd or absolute), each `-I` directory is tried in order before failing.
+
+**Acceptance criteria:**
+- [ ] A `.ll` input paired with a `.nir` skeleton compiles and links
+      correctly into a multi-module binary (e2e test)
+- [ ] A `.ll` input with no paired skeleton anywhere in the compile's
+      inputs is a clear usage error, not a silent no-validation pass
+      or an unrelated panic
+- [ ] `-I dir` lets a compile input be named without its full path when
+      it exists under `dir`, resolved the same way regardless of
+      whether the resolved file is `.nir`, `.ll`, or a source file
+- [ ] `cargo test` offline-green; clippy clean
+
+**Dependencies:** Task 69; independent of Task 70.
+**Files likely touched:** `src/main.rs`, `tests/fixtures/*` (a `.ll` +
+paired-skeleton pair), `tests/e2e_backend.rs`.
+**Estimated scope:** M
+
+---
+
+## Checkpoint AC: Native Primitives Part 5 feature complete
+
+- [ ] All `SPEC.md` "Native Primitives, Part 5" acceptance criteria
+      checked off
+- [ ] `cargo test` offline-green; clippy clean
+- [ ] Live check (user-run): `-l`/`-L`-linked native library and a
+      precompiled `.ll`+paired-skeleton pair both compile/link correctly
+      through the real CLI binary
+
+---
+
 ## Verification (all tasks, offline)
 
 `cargo build`, `cargo test`, `cargo clippy --all-targets -- -D warnings`

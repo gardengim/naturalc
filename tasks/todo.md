@@ -270,3 +270,51 @@ in scope here. Details, acceptance criteria, and verification per task:
       `naturalc lib/std/math.json main.md -o out` compiles a live
       LLM-generated file against the hand-authored library and runs
       correctly (`sqrt_f64(25)` printed `5.000000`)
+
+## Phase 19: Native Primitives, Part 4a -- `exit`/`print` become `std` functions (post-MVP; SPEC "Native Primitives, Part 4a", proposed 2026-07-19)
+
+Moves `exit`/`print` off compiler intrinsics onto ordinary `lib/std`-
+provided functions; gives `to_str` a real materialized result (still
+compiler-hand-lowered, not yet relocated to a library) so the print-
+argument-only restriction on `to_str`/`concat` can lift. `free`/`Box`/
+`Owned` untouched -- memory management never migrates. Includes two
+prerequisite renames: the `.nir` HIR file extension, and `free` ->
+`dealloc`. Details, acceptance criteria, and verification per task:
+`tasks/plan.md`.
+
+- [ ] Task 61: `.nir` file extension (M) -- scripted rename, ~90 files
+- [ ] Task 62: `free` -> `dealloc` rename (S) -- depends on Task 61
+- [ ] Task 63: real `to_str` materialization in `lower.rs` (M)
+- [ ] Task 64: lift `to_str`/`concat`'s print-only restriction; remove
+      `PRINT_INTRINSIC`/`EXIT_INTRINSIC` from `hir.rs` (M) -- depends on
+      Task 63
+- [ ] Task 65: remove `print`/`exit`'s hardcoded `lower.rs` codegen (M)
+      -- depends on Task 64
+- [ ] **Checkpoint AA:** Part 4a backend complete; `cargo test`
+      offline-green; clippy clean; every new/changed lowering path has a
+      dedicated test; human review before touching `SYSTEM_PROMPT`
+- [ ] Task 66: `lib/std/io.nir` + `lib/std/process.nir` (S) -- depends
+      on Task 65
+- [ ] Task 67: `SYSTEM_PROMPT` update for library-provided `print`/
+      `exit` (L) -- depends on Task 66
+- [ ] Task 68: fixture migration + e2e proof (L) -- depends on Task 67
+- [ ] **Checkpoint AB:** all SPEC.md "Native Primitives, Part 4a"
+      acceptance criteria met; `cargo test` offline-green; clippy clean;
+      live check (user-run) pending
+
+## Phase 20: Native Primitives, Part 5 -- `-l`/`-L`/`-I` and precompiled `.ll` inputs (post-MVP; SPEC "Native Primitives, Part 5", proposed 2026-07-19)
+
+Independently schedulable -- no dependency on Phase 19. `-l`/`-L`
+native-library passthrough, `-I` compile-input search path, raw `.ll`
+inputs with an explicitly paired `ModuleSkeleton` `.nir` for
+validation -- zero compiler-imposed naming/pairing convention. Details,
+acceptance criteria, and verification per task: `tasks/plan.md`.
+
+- [ ] Task 69: `cli.rs` -- `-l`/`-L`/`-I` flags (S)
+- [ ] Task 70: `link.rs` -- `-l`/`-L` passthrough (S) -- depends on
+      Task 69
+- [ ] Task 71: `main.rs` -- raw `.ll` input + paired-skeleton validation
+      + `-I` search-path resolution (M) -- depends on Task 69
+- [ ] **Checkpoint AC:** all SPEC.md "Native Primitives, Part 5"
+      acceptance criteria met; `cargo test` offline-green; clippy clean;
+      live check (user-run) pending

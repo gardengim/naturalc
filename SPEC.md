@@ -1902,6 +1902,28 @@ term, not a naturalc invention.
   silently swept-under-the-rug gap -- documented here so it stays
   visible.
 
+**Library-to-libc linkage (the standing contract, not itself a phase):**
+`Expr::Extern` names a symbol and declares its signature; `link.rs`'s
+`clang` invocation resolves it via whatever libc/libm clang links by
+default on the host platform. naturalc performs no symbol-signature
+verification -- see the trust boundary immediately above, which this
+generalizes to every library, not just `math.json`. There is no "declare
+a native library dependency" field: everything reachable today is
+libc/libm, reached implicitly, matching the decision above not to add
+resolution machinery ahead of need. This stopped being sufficient the
+day a library needs to link a library clang doesn't pull in for free --
+see "Native Primitives, Part 5" below, which resolves it via `-l`/`-L`.
+
+**HIR file extension: `.nir`.** naturalc HIR files (hand-authored or
+frozen-from-a-live-compile) use the `.nir` extension ("natural IR"),
+not bare `.json` -- content format is unchanged (still JSON-serialized
+`Module`/`ModuleSkeleton`, `deny_unknown_fields` and all), this only
+changes what `main.rs`'s per-file dispatch recognizes, the same way
+`.ll` already names LLVM IR text distinctly from an arbitrary text file.
+`lib/std/math.json` becomes `lib/std/math.nir`; `--emit=hir` emits
+`.nir`. Whether a future skeleton-only artifact (see Part 5) gets its
+own distinct extension is open, not decided here.
+
 **Dependencies:** none (builds on existing intrinsic-call and multi-
 module machinery). **Files likely touched:** `src/hir.rs` (`Expr::Extern`
 + validation), `src/lower.rs` (generic extern-call lowering + on-demand
@@ -1916,7 +1938,10 @@ own future spec once this phase lands):**
   store) into smaller, plainly-named primitives -- raw `alloc(size) ->
   ptr` / raw load/store -- so allocation stops being one Rust-hardcoded
   operation and becomes something built from the same kind of primitive
-  `extern`/memory ops a library could also use.
+  `extern`/memory ops a library could also use. **Memory management stays
+  a compiler intrinsic through this and every later part** -- `alloc`/
+  `dealloc`/the ownership checks are core language semantics, never a
+  library concern (see "`core` vs `std`" below).
 - **Part 3:** two compiler-enforced, safety-checked reference kinds
   built on top of Part 2's raw primitives -- **unique** (renamed from
   today's `Ty::Owned`; same ownership-transfer-checked, single-owner
@@ -1926,16 +1951,180 @@ own future spec once this phase lands):**
   chosen over a compile-time-checked/zero-runtime-cost borrow scheme as
   the smaller engineering lift; revisit only if refcount overhead proves
   to matter in practice.
-- **Part 4 (maybe):** decompose `print`/`to_str`/`exit` onto Parts 1-2's
-  primitives too, once they exist -- not required for Parts 1-3 to be
-  useful on their own.
+- **Part 4a/4b:** `print`/`exit`/`to_str` move to a real naturalc `std`
+  library, `free` explicitly excluded -- see "Native Primitives, Part 4a"
+  and "Part 4b" below (supersedes the earlier "Part 4 (maybe)" note).
+- **Part 5:** `-l`/`-L`/`-I` and precompiled `.ll` inputs -- see "Native
+  Primitives, Part 5" below.
 - **Vocabulary rename** (spans Parts 2-3): `Ty::Owned` -> `Ty::Unique`,
   `Ty::Box(inner)` -> a plain "pointer" name (not decided --
   `Ty::Ptr(inner)` is the leading candidate), `Expr::Box` -> `Expr::Alloc`,
   "move-check" -> a name describing what it checks rather than Rust's
-  internal name for the mechanism. Exact names to be finalized when Part
-  2's spec is written, using the same "plain, LLM-mappable" test applied
-  to `extern` in this phase.
+  internal name for the mechanism, and `FREE_INTRINSIC`/`free` ->
+  `dealloc` (pairs with `alloc`; `free` stays exactly as compiler-owned
+  as it is today, only the name changes). Exact names to be finalized
+  when Part 2's spec is written, using the same "plain, LLM-mappable"
+  test applied to `extern` in this phase.
+
+## `core` vs `std` (naming/architecture principle, applies to Parts 2-5)
+
+Rust-flavored split, with one hard boundary: **memory management is
+language-intrinsic, full stop.** Allocation, deallocation (`dealloc`,
+above), the unique/move-check, and Part 3's future shared/refcount-check
+all stay compiler-owned (validated in `hir.rs`, lowered in `lower.rs`)
+permanently -- this is core language semantics, the same tier as control
+flow or typing, not a library feature, and does not migrate to a library
+at any point on this roadmap.
+
+- **`core`** -- the language itself: everything that exists today, plus
+  Part 1's `extern`, Part 2's raw `alloc`/load/store, and Part 3's checked
+  `unique`/`shared` reference kinds. All compiler intrinsics, always.
+  Unlike Rust's `core` (which has no allocator), naturalc's `core` has
+  one -- this project already chose runtime-checked manual memory
+  management as a core language feature (see "Memory Control" above), not
+  something to abstract away into a swappable library.
+- **`std`** (`lib/std/*.nir`, naturalc source, not compiler code) -- built
+  *on top of* `core`, free to **call** `core`'s intrinsics (`extern`,
+  eventually `alloc`/`dealloc`) the same way any user file can, but never
+  redefines them. Scope: I/O and string formatting/composition -- logic
+  built from primitives, not memory-safety mechanisms. This is where
+  `print`/`to_str`/`exit`'s replacements live (Parts 4a/4b below), as
+  ordinary exported functions a user file `imports`, exactly like
+  `lib/std/math.nir`'s wrappers today. `free`/`dealloc` has no `std`
+  replacement -- it stays the built-in intrinsic it is today, permanently.
+
+## Native Primitives, Part 4a: `exit`/`print` as `std` functions (Proposed)
+
+**Objective:** move `exit` and `print` off `hir.rs`'s hardcoded
+`EXIT_INTRINSIC`/`PRINT_INTRINSIC` and onto ordinary `std`-provided
+functions a user file `imports`, same mechanism as `lib/std/math.nir`
+today. Smallest of the print/exit/to_str migration -- both are already
+`extern`-representable with zero schema changes:
+- `exit(code: i64) -> unit` wraps `extern "exit", [i64] -> unit` directly
+  -- already legal under Part 1's existing type restriction, no change
+  needed there.
+- `print(s: str) -> unit` wraps a non-variadic native call (`puts`, or
+  `printf` with a fixed `"%s"` format) -- needs `Ty::Str`'s runtime
+  representation formalized first: a null-terminated `ptr` (C-string
+  convention), matching what `argv` parsing and `print`'s own string path
+  already assume today. **Already true in `lower.rs` for everything
+  except `to_str`'s own output**: `StrLit`/`let`/`extern` already lower
+  `str` to a real, general-purpose `ptr` (`lower_expr`'s `StrLit` arm
+  interns a global constant; nothing print-specific about it). The one
+  gap is `to_str`'s current lowering (`lower_to_str_piece`), which never
+  materializes a real `str` value -- it only inlines digit-conversion
+  directly into an active `printf`-composition, and has nothing to
+  produce if `to_str`'s result is assigned to a `let` or `return`ed
+  instead. **This phase includes giving `to_str` a real materialized
+  result** (malloc a small buffer, hand-written digit-conversion LLVM IR,
+  same category of compiler-owned codegen `Expr::Box`'s `malloc` already
+  is -- no dependency on Part 2, since this is the compiler's own Rust
+  lowering code, not a naturalc-source primitive) -- without moving
+  `to_str` out of the compiler; it stays `TO_STR_INTRINSIC`, still
+  hand-lowered in `lower.rs`, just no longer print-argument-only. Once
+  real, the "`concat`/`to_str` may only appear as `print`'s direct
+  argument" restriction lifts: `str` becomes normal storable/returnable,
+  `print` becomes an ordinary one-`str`-argument function with no special
+  call-site restriction, and "print a number" becomes `to_str` then
+  `print` -- two ordinary calls, not one intrinsic branching on argument
+  type.
+- New library files: `lib/std/io.nir` (`print`), `lib/std/process.nir`
+  (`exit`) -- or one combined file; naming to be settled when this phase's
+  own spec is written.
+
+**Boundaries:** does *not* relocate `to_str`/`concat` out of the compiler
+(Part 4b, blocked on Part 2) -- `to_str` stays a hand-lowered intrinsic
+this phase, only its result-materialization and call-site restriction
+change. Does *not* touch `free`/`Box`/`Owned` (never migrates -- see
+"`core` vs `std`" above). Does not touch `Expr::Extern`'s type-restriction
+list.
+
+**Dependencies:** none -- `Ty::Str`-as-`ptr` is already true for every
+lowering path except `to_str`'s own, fixed within this phase. No
+dependency on Part 2/3. **Files likely touched:** `src/hir.rs` (remove
+`EXIT_INTRINSIC`/`PRINT_INTRINSIC` special-casing, lift `to_str`/`concat`'s
+print-only restriction), `src/lower.rs` (remove `exit`/`print`'s hardcoded
+codegen, route through the generic extern/call path; rewrite
+`to_str`'s lowering to materialize a real `ptr` result instead of
+inlining into an active `printf` composition), `src/frontend/prompt.rs`
+(remove the `exit`/`print` "Built-in intrinsic" paragraphs, update the
+`to_str` paragraph to drop the print-only restriction, update every
+few-shot example needing `print`/`exit` to add an `imports` entry
+instead), `lib/std/io.nir`, `lib/std/process.nir` (new), every
+`tests/fixtures/*.nir` currently calling `print`/`exit` directly (largest
+mechanical surface -- roughly half the fixture corpus at time of
+writing).
+
+## Native Primitives, Part 4b: relocate `to_str`/string ops into `std` (Proposed, blocked on Part 2)
+
+**Objective:** move `to_str`'s *implementation* (real as of Part 4a, but
+still hand-lowered Rust codegen inside `lower.rs`, same tier as `Box`'s
+`malloc`) out of the compiler entirely and into naturalc source,
+`lib/std/string.nir` -- naturalc's own string handling written in
+naturalc, not compiler-hardcoded, per the project's direction that string
+handling is a native language capability rather than a libc pass-through.
+This is a *relocation* of already-working logic, not inventing string
+ops from scratch (Part 4a did that part). Blocked on **Part 2** landing
+first: a naturalc-source implementation needs the same raw byte-buffer
+write capability Part 4a's Rust codegen used, but exposed as an HIR-level
+primitive a library file can call -- Part 2's raw `alloc(size) -> ptr` /
+store primitives are that primitive. Once they exist, `std`'s `to_str`
+calls them internally (and calls `dealloc` where it needs to) exactly
+like any user file could, without redefining either; `TO_STR_INTRINSIC`
+is removed from `hir.rs`/`lower.rs` once the `std` replacement is proven
+equivalent.
+
+**Boundaries:** `free`/`dealloc` itself never migrates, regardless of
+what `std` builds on top of it (see "`core` vs `std`" above). This phase
+does not reopen Part 2/3's own design.
+
+**Dependencies:** Part 2 (raw `alloc`/load/store). **Files likely
+touched:** `src/hir.rs` (remove `TO_STR_INTRINSIC`), `src/lower.rs`
+(remove its hardcoded codegen), `src/frontend/prompt.rs`, `lib/std/
+string.nir` (new), fixtures using `to_str`.
+
+## Native Primitives, Part 5: `-l`/`-L`/`-I` and precompiled `.nir`/`.ll` inputs (Proposed)
+
+**Objective:** let a library reach a native library beyond whatever
+clang links by default (resolves the "Library-to-libc linkage" gap
+above), and let a precompiled artifact be referenced without recompiling
+it from source every time -- without the compiler itself imposing any
+naming, pairing, or discovery convention. naturalc is not a build system
+and won't act like one; a future build system is free to impose its own
+project structure on top of this, but that's a separate tool.
+
+- **`-l<name>` / `-L<dir>`** -- pure passthrough to `link.rs`'s `clang`
+  invocation, exactly like any C/C++ compiler. Zero naturalc-side
+  verification -- same trust boundary `Expr::Extern` already documents.
+- **`-I<dir>`** -- adds `dir` to the search path used when resolving a
+  compile-input filename that isn't found as given, same semantics as a
+  C compiler's header search path (generic path search, not
+  discovery-by-import-name, no assumed file pairing, no bundling format).
+- **New accepted input kind: raw `.ll`.** `main.rs`'s per-file dispatch
+  gains a third case alongside `.nir` -> `HirJsonFrontend` and
+  everything-else -> the real `Frontend`: a `.ll` input is already-lowered
+  IR, fed straight into `link.rs`, skipping frontend *and*
+  `lower::lower_module` entirely for that file.
+- **Cross-module import validation against a `.ll` input requires an
+  explicitly co-passed `ModuleSkeleton` `.nir`** (reuses the existing type
+  verbatim, no new schema) -- you pass both files yourself, however you
+  name/organize them; the compiler does not pair them by convention, it
+  just needs both named as compile inputs to validate imports against the
+  `.ll`'s module the same way it validates against any hand-authored
+  library today. A `.ll` with no paired skeleton is a usage error, not
+  silently unchecked -- keeps Part 1's "never skip a check silently"
+  posture, at the cost of one extra explicit file instead of an implicit
+  convention. Whether a skeleton-only artifact gets its own distinct
+  extension (vs. plain `.nir`) is open -- see Open Questions.
+
+**Boundaries:** no naming/pairing/discovery convention lives in the
+compiler at any point in this phase -- if a later build-system tool wants
+one, it imposes it itself, on top of this, not inside `naturalc`.
+
+**Dependencies:** none -- independently schedulable, no dependency on
+Part 2/3/4a/4b. **Files likely touched:** `src/cli.rs` (`-l`/`-L`/`-I`
+flags), `src/link.rs` (passthrough args), `src/main.rs` (three-way
+per-file dispatch, `-I` search-path resolution), `tests/*`.
 
 ## Project Structure
 
@@ -2095,3 +2284,7 @@ all remain post-MVP — none are part of the MVP Success Criteria below.
    compile-time check (use-after-move) on top — GC, arena-at-exit, and a
    scope-exit-free discipline were the roads not taken. See "Memory
    Control" above.
+7. **Skeleton-only artifact extension:** does a "Native Primitives, Part
+   5" precompiled `.ll`'s paired `ModuleSkeleton` file get its own
+   distinct extension, or share plain `.nir` with a full `Module`? Left
+   open until Part 5's own spec is written.
