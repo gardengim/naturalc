@@ -4136,9 +4136,9 @@ vectors already extended in Tasks 72-74.
 
 ## Checkpoint AE: Native Primitives Part 2 feature complete
 
-- [ ] All `SPEC.md` "Native Primitives, Part 2" acceptance criteria
+- [x] All `SPEC.md` "Native Primitives, Part 2" acceptance criteria
       checked off
-- [ ] `cargo test` offline-green; clippy clean
+- [x] `cargo test` offline-green; clippy clean
 - [ ] Live check (user-run): an LLM-generated file using `alloc`/`load`/
       `store` (and `dealloc` on the resulting raw pointer) compiles and
       runs correctly through the real CLI binary against a live model --

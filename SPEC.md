@@ -1994,7 +1994,7 @@ at any point on this roadmap.
   `lib/std/math.nir`'s wrappers today. `free`/`dealloc` has no `std`
   replacement -- it stays the built-in intrinsic it is today, permanently.
 
-## Native Primitives, Part 2: raw `alloc`/`load`/`store` (Proposed)
+## Native Primitives, Part 2: raw `alloc`/`load`/`store` (confirmed 2026-07-19)
 
 **Objective:** decompose today's `Expr::Box`/`Expr::Unbox` (a single
 Rust-hardcoded "allocate space for a typed value, GEP-and-store it,
@@ -2076,36 +2076,36 @@ phase's acceptance criteria.
   `Expr::Extern`'s declared signature already requires.
 
 **Acceptance criteria:**
-- [ ] `Ty::Ptr` parses/round-trips as the bare string `"ptr"`;
+- [x] `Ty::Ptr` parses/round-trips as the bare string `"ptr"`;
       representable everywhere `I64`/`Bool`/etc. already are (function
       params/return, `let`, array/ADT fields)
-- [ ] `Expr::Alloc`: `size` must type-check as `I64`; result type is
+- [x] `Expr::Alloc`: `size` must type-check as `I64`; result type is
       `Ty::Ptr`; a wrong-type `size` is a semantic error
-- [ ] `Expr::Load`/`Stmt::Store`: `ptr` must type-check as `Ty::Ptr`,
+- [x] `Expr::Load`/`Stmt::Store`: `ptr` must type-check as `Ty::Ptr`,
       `offset` as `I64`; `ty`/`value`'s type may be any representable
       type except `Unit`/`Box`/`Owned` (each rejected with a semantic
       error naming the offending type, same pattern as `Expr::Extern`'s
       restriction)
-- [ ] `lower.rs` emits correct IR for `Alloc` (`malloc`, no header word)
+- [x] `lower.rs` emits correct IR for `Alloc` (`malloc`, no header word)
       and for `Load`/`Store` across every representable type (`I64`/
       `F64`/`Bool`/`Str`/`Ptr`/`Array`/`Adt`) -- at least one lowering
       test per type
-- [ ] `dealloc` accepts a `Ty::Ptr` argument and calls `free()` directly,
+- [x] `dealloc` accepts a `Ty::Ptr` argument and calls `free()` directly,
       with no header-word check emitted for that call site (contrast
       with a `Box`/`Owned` argument, which still gets the existing
       checked path)
-- [ ] An e2e fixture allocates raw memory, stores a value, loads it
+- [x] An e2e fixture allocates raw memory, stores a value, loads it
       back, and gets the same value -- for at least one scalar type and
       one structured type (e.g. an `Adt`)
-- [ ] A malformed fixture per new semantic error (non-`I64` `Alloc`
+- [x] A malformed fixture per new semantic error (non-`I64` `Alloc`
       size, non-`Ptr` `Load`/`Store` target, non-`I64` offset,
       `Unit`/`Box`/`Owned` as `Load`/`Store`'s value type) has its own
       distinct error-message test
-- [ ] `SYSTEM_PROMPT` documents `Ty::Ptr`, `Expr::Alloc`, `Expr::Load`,
+- [x] `SYSTEM_PROMPT` documents `Ty::Ptr`, `Expr::Alloc`, `Expr::Load`,
       `Stmt::Store`, and `dealloc`'s widened acceptance, with few-shot
       examples; prompt/schema sync tests extended (no-wildcard-match
       pattern)
-- [ ] `cargo test` offline-green; clippy clean
+- [x] `cargo test` offline-green; clippy clean
 
 **Boundaries specific to this feature:**
 - **Always:** validate `Alloc`/`Load`/`Store`'s argument types before
