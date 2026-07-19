@@ -444,11 +444,13 @@ fn run_backend(args: &Args, frontend: &dyn Frontend) {
     }
 
     let frontend_start = Instant::now();
-    let (mut irs, diagnostics, usage) = exit_on_error(pipeline::compile_modules_to_ir_with_extra_skeletons(
-        frontend,
-        &classified.sources,
-        &classified.extra_skeletons,
-    ));
+    let (mut irs, diagnostics, usage) = exit_on_error(
+        pipeline::compile_modules_to_ir_with_extra_skeletons(
+            frontend,
+            &classified.sources,
+            &classified.extra_skeletons,
+        ),
+    );
     irs.extend(classified.raw_ir);
 
     for diagnostic in &diagnostics {
