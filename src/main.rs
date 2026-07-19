@@ -33,11 +33,11 @@ fn main() {
         return;
     }
 
-    // Some, but not all, inputs are `.json` -- a hand-authored library
+    // Some, but not all, inputs are `.nir` -- a hand-authored library
     // (SPEC.md's "Native Primitives, Part 1") alongside an LLM-compiled
     // user file. The live frontend below is still needed for the
-    // non-JSON files, but every `.json` file must route around it
-    // entirely, same as the all-JSON branch above.
+    // non-`.nir` files, but every `.nir` file must route around it
+    // entirely, same as the all-`.nir` branch above.
     let mixed_sources = args.inputs.iter().any(|p| is_hir_json(p));
 
     let provider = exit_on_error(frontend::select_provider(args.provider));
@@ -62,12 +62,12 @@ fn main() {
     }
 }
 
-/// Dispatches each call by `file`'s extension: `.json` -> [`HirJsonFrontend`]
+/// Dispatches each call by `file`'s extension: `.nir` -> [`HirJsonFrontend`]
 /// (parse directly, no LLM); anything else -> `live`. Lets a hand-authored
-/// `.json` library and an LLM-compiled user file compile together in one
+/// `.nir` library and an LLM-compiled user file compile together in one
 /// run -- see SPEC.md's "Native Primitives, Part 1". `cache_outcome`/
 /// `commit` are forwarded to `live` unconditionally rather than gated on
-/// the file kind: a `.json` file never reaches `live`'s `compile_to_hir`
+/// the file kind: a `.nir` file never reaches `live`'s `compile_to_hir`
 /// in the first place, so `live`'s cache log simply has no entry for it
 /// and these calls are no-ops for that file -- correct without needing a
 /// second `is_hir_json` check here.
@@ -212,7 +212,7 @@ fn print_model_list(provider: Option<naturalc::frontend::Provider>) {
 }
 
 fn is_hir_json(path: &Path) -> bool {
-    path.extension().and_then(|e| e.to_str()) == Some("json")
+    path.extension().and_then(|e| e.to_str()) == Some("nir")
 }
 
 /// Dev-only frontend that treats the input file as literal HIR JSON,
@@ -479,12 +479,12 @@ mod tests {
         .expect("mock module should parse")
     }
 
-    /// A `.json`-named file routes to [`HirJsonFrontend`]'s real parse-the-
+    /// A `.nir`-named file routes to [`HirJsonFrontend`]'s real parse-the-
     /// source-directly behavior -- proven by giving it a *different* module
     /// (name `"from_json"`) than the wrapped mock's `"from_mock"`, and
     /// checking the result is the JSON one, not the mock's.
     #[test]
-    fn mixed_frontend_routes_a_json_named_file_to_hir_json_frontend() {
+    fn mixed_frontend_routes_a_nir_named_file_to_hir_json_frontend() {
         let mock = naturalc::frontend::MockFrontend::succeeding(mock_hir_module());
         let mixed = MixedFrontend { live: &mock };
 
@@ -496,26 +496,45 @@ mod tests {
             ]
         }"#;
         let output = mixed
-            .compile_to_hir(json_source, "lib/std/math.json", &[])
-            .expect("a well-formed .json source should parse directly");
+            .compile_to_hir(json_source, "lib/std/math.nir", &[])
+            .expect("a well-formed .nir source should parse directly");
 
         assert_eq!(output.hir.name, "from_json");
     }
 
-    /// A non-`.json`-named file routes to the wrapped live frontend --
+    /// A non-`.nir`-named file routes to the wrapped live frontend --
     /// proven by giving it deliberately un-parseable "source" text (real
     /// natural-language input never looks like valid HIR JSON) and
     /// confirming the mock's canned response comes back regardless.
     #[test]
-    fn mixed_frontend_routes_a_non_json_named_file_to_the_live_frontend() {
+    fn mixed_frontend_routes_a_non_nir_named_file_to_the_live_frontend() {
         let mock = naturalc::frontend::MockFrontend::succeeding(mock_hir_module());
         let mixed = MixedFrontend { live: &mock };
 
         let output = mixed
             .compile_to_hir("this is plain English, not JSON", "main.md", &[])
-            .expect("a non-.json file should route to the live (mock) frontend");
+            .expect("a non-.nir file should route to the live (mock) frontend");
 
         assert_eq!(output.hir.name, "from_mock");
+    }
+
+    /// The `.nir` extension rename must be exclusive, not additive -- a
+    /// bare `.json` file (the format's old extension) no longer routes to
+    /// [`HirJsonFrontend`]; it's an ordinary non-JSON-input file now.
+    #[test]
+    fn mixed_frontend_no_longer_routes_a_bare_json_named_file_to_hir_json_frontend() {
+        let mock = naturalc::frontend::MockFrontend::succeeding(mock_hir_module());
+        let mixed = MixedFrontend { live: &mock };
+
+        let json_source = r#"{"name": "from_json", "functions": []}"#;
+        let output = mixed
+            .compile_to_hir(json_source, "lib/std/math.json", &[])
+            .expect("routes to the live frontend regardless of source content");
+
+        assert_eq!(
+            output.hir.name, "from_mock",
+            "a bare .json file should no longer be treated as HIR JSON"
+        );
     }
 
     #[test]

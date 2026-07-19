@@ -3177,22 +3177,42 @@ fixture across `tests/*.rs`, `tasks/plan.md`'s own Task 56-60 notes
 the time), and `--emit=hir`'s output naming (`src/main.rs`).
 
 **Acceptance criteria:**
-- [ ] `is_hir_json` (or its renamed equivalent) recognizes `.nir`, not
+- [x] `is_hir_json` (or its renamed equivalent) recognizes `.nir`, not
       `.json`; a bare `.json` file is no longer routed to `HirJsonFrontend`
-- [ ] `lib/std/math.nir` exists (content byte-identical to today's
+- [x] `lib/std/math.nir` exists (content byte-identical to today's
       `lib/std/math.json` besides the rename); no `lib/std/math.json`
       remains
-- [ ] Every `tests/fixtures/*.json` is renamed to `*.nir`; every test
+- [x] Every `tests/fixtures/*.json` is renamed to `*.nir`; every test
       referencing a fixture by path is updated to match; no leftover
       `.json` fixture in the tree
-- [ ] `--emit=hir` writes `.nir`, not `.json`
-- [ ] `cargo test` offline-green; clippy clean
+- [x] ~~`--emit=hir` writes `.nir`, not `.json`~~ -- N/A: `--emit=hir`
+      prints validated HIR as JSON to *stdout* (`run_emit_hir`,
+      `src/main.rs`), it never writes a `.json`/`.nir` file to disk in
+      the first place. Nothing to change here.
+- [x] `cargo test` offline-green; clippy clean
 
 **Dependencies:** none.
 **Files likely touched:** `src/main.rs`, `lib/std/math.nir` (renamed),
 every `tests/fixtures/*.nir` (renamed), `tests/*.rs` (path references).
 **Estimated scope:** M (mechanical/scripted rename across ~90 files, not
 a design change -- low risk despite file count)
+
+**Implementation note:** `git mv`'d `lib/std/math.json` and all 90
+`tests/fixtures/*.json` to `.nir` (preserves history). `is_hir_json`
+(`src/main.rs`) flipped from `"json"` to `"nir"` -- one-line change,
+proven by 3 tests on `MixedFrontend` (routes `.nir` to `HirJsonFrontend`,
+routes non-`.nir` to the live frontend, and -- the actual regression
+guard -- a bare `.json` file no longer routes to `HirJsonFrontend`).
+Path-reference updates were scoped precisely, not blindly `sed`'d
+everywhere: `src/pipeline.rs`'s `("app.json", ...)`/`("helper.json", ...)`
+tuples are synthetic in-memory source labels (never read from disk, never
+touch `is_hir_json`), deliberately left alone to avoid unrelated churn.
+`src/frontend/cache.rs`'s `0000000000000000.json`/`target.json` are cache-
+entry filenames (a wholly separate on-disk format, `CACHE_FORMAT_VERSION`-
+keyed), also left alone. Doc comments in `src/main.rs` describing the
+per-file dispatch (`.json` -> `HirJsonFrontend`) updated to say `.nir`.
+`cargo test`: 220 lib + 6 bin + 7 `cli_flags` + 43 `e2e_backend` + 85
+`hir_validate` = 361 passed, all green; clippy clean.
 
 ---
 

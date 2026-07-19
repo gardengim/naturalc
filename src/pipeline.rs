@@ -464,7 +464,7 @@ mod tests {
     use crate::hir;
 
     fn hello_world_module() -> crate::hir::Module {
-        fixture_module("hello_world.json")
+        fixture_module("hello_world.nir")
     }
 
     fn fixture_module(name: &str) -> crate::hir::Module {
@@ -606,8 +606,8 @@ mod tests {
     #[test]
     fn pass_1_completes_for_every_file_before_pass_2_starts_for_any_file() {
         let frontend = RecordingFrontend::new(vec![
-            ("app.json", fixture_module("multi_module_app.json")),
-            ("helper.json", fixture_module("multi_module_helper.json")),
+            ("app.json", fixture_module("multi_module_app.nir")),
+            ("helper.json", fixture_module("multi_module_helper.nir")),
         ]);
         let sources = [
             ("app.json".to_string(), String::new()),
@@ -627,9 +627,9 @@ mod tests {
 
     #[test]
     fn pass_2_receives_the_other_files_confirmed_skeleton() {
-        let helper_module = fixture_module("multi_module_helper.json");
+        let helper_module = fixture_module("multi_module_helper.nir");
         let frontend = RecordingFrontend::new(vec![
-            ("app.json", fixture_module("multi_module_app.json")),
+            ("app.json", fixture_module("multi_module_app.nir")),
             ("helper.json", helper_module.clone()),
         ]);
         let sources = [
@@ -651,7 +651,7 @@ mod tests {
     #[test]
     fn skeleton_linkage_failure_stops_before_any_pass_2_call() {
         let frontend = RecordingFrontend::new(vec![
-            ("app.json", fixture_module("multi_module_app.json")),
+            ("app.json", fixture_module("multi_module_app.nir")),
             // Deliberately missing the "helper.json" that exports
             // `add_one` -- app.json's skeleton imports it, so skeleton
             // linkage must fail before any body call is ever made.
@@ -770,7 +770,7 @@ mod tests {
     #[test]
     fn missing_main_is_an_error_diagnostic_not_a_frontend_failure() {
         let module_without_main = {
-            let json = std::fs::read_to_string("tests/fixtures/malformed_missing_main.json")
+            let json = std::fs::read_to_string("tests/fixtures/malformed_missing_main.nir")
                 .expect("fixture should exist");
             hir::parse_module(&json).expect("fixture should validate")
         };
@@ -810,8 +810,8 @@ mod tests {
             return;
         }
         let frontend = TwoModuleFrontend {
-            app: fixture_module("multi_module_app.json"),
-            helper: fixture_module("multi_module_helper.json"),
+            app: fixture_module("multi_module_app.nir"),
+            helper: fixture_module("multi_module_helper.nir"),
         };
         let output = temp_output("two-module-link");
 
@@ -834,8 +834,8 @@ mod tests {
     fn compile_modules_reports_unresolved_cross_module_import() {
         // Only app.txt this time -- nothing exports `add_one`.
         let frontend = TwoModuleFrontend {
-            app: fixture_module("multi_module_app.json"),
-            helper: fixture_module("multi_module_app.json"), // unused; file won't match "helper"
+            app: fixture_module("multi_module_app.nir"),
+            helper: fixture_module("multi_module_app.nir"), // unused; file won't match "helper"
         };
         let output = temp_output("unresolved-import");
 

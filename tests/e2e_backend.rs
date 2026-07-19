@@ -59,7 +59,7 @@ fn compile_and_run_with_args(fixture_name: &str, args: &[&str]) -> Option<(Strin
 
 #[test]
 fn hello_world_fixture_compiles_and_runs() {
-    let Some((stdout, code)) = compile_and_run("hello_world.json") else {
+    let Some((stdout, code)) = compile_and_run("hello_world.nir") else {
         return;
     };
     assert_eq!(stdout, "Hello, world!\n");
@@ -68,7 +68,7 @@ fn hello_world_fixture_compiles_and_runs() {
 
 #[test]
 fn goto_loop_fixture_counts_via_label_jump_cond_jump() {
-    let Some((stdout, code)) = compile_and_run("goto_loop.json") else {
+    let Some((stdout, code)) = compile_and_run("goto_loop.nir") else {
         return;
     };
     assert_eq!(stdout, "1\n2\n3\n");
@@ -78,7 +78,7 @@ fn goto_loop_fixture_counts_via_label_jump_cond_jump() {
 #[test]
 fn arithmetic_fixture_computes_and_prints_correctly() {
     // (2 + 3) * 4 = 20
-    let Some((stdout, code)) = compile_and_run("arithmetic.json") else {
+    let Some((stdout, code)) = compile_and_run("arithmetic.nir") else {
         return;
     };
     assert_eq!(stdout, "20");
@@ -90,7 +90,7 @@ fn unary_ops_fixture_negates_and_inverts_correctly() {
     // neg(5) + 1 = -4; neg(5) directly as a call argument = -5;
     // neg(2.5) = -2.5 (printed via "%f"); not(true) = false, so the
     // cond_jump takes its if_false branch ("flag was true").
-    let Some((stdout, code)) = compile_and_run("unary_ops.json") else {
+    let Some((stdout, code)) = compile_and_run("unary_ops.nir") else {
         return;
     };
     assert_eq!(stdout, "-4\n-5\n-2.500000\nflag was true\n");
@@ -99,7 +99,7 @@ fn unary_ops_fixture_negates_and_inverts_correctly() {
 
 #[test]
 fn string_ops_fixture_prints_composed_output_via_concat_and_to_str() {
-    let Some((stdout, code)) = compile_and_run("string_ops.json") else {
+    let Some((stdout, code)) = compile_and_run("string_ops.nir") else {
         return;
     };
     assert_eq!(stdout, "Sum: 15\ntrue\nfalse\n");
@@ -110,7 +110,7 @@ fn string_ops_fixture_prints_composed_output_via_concat_and_to_str() {
 fn string_eq_fixture_compares_strings_by_content_not_pointer_identity() {
     // "add" == "add" (distinct string constants) -> true; "add" == "sub" ->
     // false; "add" != "sub" -> true; "add" < "sub" -> true (byte-lexicographic).
-    let Some((stdout, code)) = compile_and_run("string_eq.json") else {
+    let Some((stdout, code)) = compile_and_run("string_eq.nir") else {
         return;
     };
     assert_eq!(stdout, "true\nfalse\ntrue\ntrue\n");
@@ -119,7 +119,7 @@ fn string_eq_fixture_compares_strings_by_content_not_pointer_identity() {
 
 #[test]
 fn exit_intrinsic_terminates_the_process_with_the_given_code() {
-    let Some((stdout, code)) = compile_and_run("exit_intrinsic.json") else {
+    let Some((stdout, code)) = compile_and_run("exit_intrinsic.nir") else {
         return;
     };
     // "after\n" is dead code following the exit(2) call -- it must never run.
@@ -129,7 +129,7 @@ fn exit_intrinsic_terminates_the_process_with_the_given_code() {
 
 #[test]
 fn exit_inside_an_untaken_if_branch_does_not_stop_the_containing_block() {
-    let Some((stdout, code)) = compile_and_run("exit_inside_if.json") else {
+    let Some((stdout, code)) = compile_and_run("exit_inside_if.nir") else {
         return;
     };
     assert_eq!(stdout, "reached\n");
@@ -139,7 +139,7 @@ fn exit_inside_an_untaken_if_branch_does_not_stop_the_containing_block() {
 #[test]
 fn main_cli_args_fixture_receives_real_argv() {
     let Some((stdout, _stderr, code)) =
-        compile_and_run_with_args("main_cli_args.json", &["Alice", "42"])
+        compile_and_run_with_args("main_cli_args.nir", &["Alice", "42"])
     else {
         return;
     };
@@ -149,7 +149,7 @@ fn main_cli_args_fixture_receives_real_argv() {
 
 #[test]
 fn wrong_argc_prints_an_error_and_exits_1() {
-    let Some((stdout, stderr, code)) = compile_and_run_with_args("main_cli_args.json", &["Alice"])
+    let Some((stdout, stderr, code)) = compile_and_run_with_args("main_cli_args.nir", &["Alice"])
     else {
         return;
     };
@@ -171,7 +171,7 @@ fn wrong_argc_prints_an_error_and_exits_1() {
 #[test]
 fn wrong_argc_with_too_many_arguments_also_prints_an_error_and_exits_1() {
     let Some((stdout, stderr, code)) =
-        compile_and_run_with_args("main_cli_args.json", &["Alice", "42", "extra"])
+        compile_and_run_with_args("main_cli_args.nir", &["Alice", "42", "extra"])
     else {
         return;
     };
@@ -183,7 +183,7 @@ fn wrong_argc_with_too_many_arguments_also_prints_an_error_and_exits_1() {
 #[test]
 fn a_non_numeric_argument_for_an_i64_param_prints_an_error_and_exits_1() {
     let Some((stdout, stderr, code)) =
-        compile_and_run_with_args("main_cli_args.json", &["Alice", "notanumber"])
+        compile_and_run_with_args("main_cli_args.nir", &["Alice", "notanumber"])
     else {
         return;
     };
@@ -202,7 +202,7 @@ fn a_non_numeric_argument_for_an_i64_param_prints_an_error_and_exits_1() {
 #[test]
 fn well_formed_cli_args_are_unaffected_by_the_validation_added_for_malformed_ones() {
     let Some((stdout, stderr, code)) =
-        compile_and_run_with_args("main_cli_args.json", &["Alice", "42"])
+        compile_and_run_with_args("main_cli_args.nir", &["Alice", "42"])
     else {
         return;
     };
@@ -219,7 +219,7 @@ fn well_formed_cli_args_are_unaffected_by_the_validation_added_for_malformed_one
 #[test]
 fn calculator_fixture_routes_on_the_operation_string_argument() {
     let Some((stdout, code)) =
-        compile_and_run_with_args("calculator.json", &["add", "7", "8"]).map(|(o, _, c)| (o, c))
+        compile_and_run_with_args("calculator.nir", &["add", "7", "8"]).map(|(o, _, c)| (o, c))
     else {
         return;
     };
@@ -227,7 +227,7 @@ fn calculator_fixture_routes_on_the_operation_string_argument() {
     assert_eq!(code, 0);
 
     let Some((stdout, code)) =
-        compile_and_run_with_args("calculator.json", &["sub", "10", "4"]).map(|(o, _, c)| (o, c))
+        compile_and_run_with_args("calculator.nir", &["sub", "10", "4"]).map(|(o, _, c)| (o, c))
     else {
         return;
     };
@@ -235,7 +235,7 @@ fn calculator_fixture_routes_on_the_operation_string_argument() {
     assert_eq!(code, 0);
 
     let Some((stdout, code)) =
-        compile_and_run_with_args("calculator.json", &["mul", "6", "7"]).map(|(o, _, c)| (o, c))
+        compile_and_run_with_args("calculator.nir", &["mul", "6", "7"]).map(|(o, _, c)| (o, c))
     else {
         return;
     };
@@ -245,7 +245,7 @@ fn calculator_fixture_routes_on_the_operation_string_argument() {
 
 #[test]
 fn arrays_fixture_builds_a_list_and_prints_each_element_via_index() {
-    let Some((stdout, code)) = compile_and_run("arrays.json") else {
+    let Some((stdout, code)) = compile_and_run("arrays.nir") else {
         return;
     };
     assert_eq!(stdout, "10\n20\n30\n");
@@ -259,7 +259,7 @@ fn structs_fixture_constructs_passes_returns_and_reads_fields_correctly() {
     // fields + an array-typed field), and prints `line.start.x` via chained
     // adt_field -- exercises every Task 20 (now Task 30) acceptance
     // criterion in one fixture.
-    let Some((stdout, code)) = compile_and_run("structs.json") else {
+    let Some((stdout, code)) = compile_and_run("structs.nir") else {
         return;
     };
     assert_eq!(stdout, "3");
@@ -272,7 +272,7 @@ fn adt_shapes_fixture_tag_dispatches_and_computes_correct_area_per_variant() {
     // dispatches on each via adt_tag + cond_jump, reads fields via
     // adt_field, and prints the derived area for each -- the concrete
     // proof that non-recursive tagged-union lowering (Task 30) works.
-    let Some((stdout, code)) = compile_and_run("adt_shapes.json") else {
+    let Some((stdout, code)) = compile_and_run("adt_shapes.nir") else {
         return;
     };
     assert_eq!(stdout, "12.566360\n20.000000\n");
@@ -281,7 +281,7 @@ fn adt_shapes_fixture_tag_dispatches_and_computes_correct_area_per_variant() {
 
 #[test]
 fn a_runtime_adt_field_variant_mismatch_traps_before_reading_the_payload() {
-    let Some(output_path) = compile_fixture("adt_field_runtime_mismatch.json") else {
+    let Some(output_path) = compile_fixture("adt_field_runtime_mismatch.nir") else {
         return;
     };
     let run = Command::new(&output_path)
@@ -302,7 +302,7 @@ fn a_runtime_adt_field_variant_mismatch_traps_before_reading_the_payload() {
 
 #[test]
 fn unboxing_a_freed_box_traps_instead_of_reading_freed_memory() {
-    let Some(output_path) = compile_fixture("box_free_then_unbox_traps.json") else {
+    let Some(output_path) = compile_fixture("box_free_then_unbox_traps.nir") else {
         return;
     };
     let run = Command::new(&output_path)
@@ -323,7 +323,7 @@ fn unboxing_a_freed_box_traps_instead_of_reading_freed_memory() {
 
 #[test]
 fn freeing_a_box_twice_traps_instead_of_corrupting_memory() {
-    let Some(output_path) = compile_fixture("box_double_free_traps.json") else {
+    let Some(output_path) = compile_fixture("box_double_free_traps.nir") else {
         return;
     };
     let run = Command::new(&output_path)
@@ -339,7 +339,7 @@ fn freeing_a_box_twice_traps_instead_of_corrupting_memory() {
 
 #[test]
 fn freeing_a_box_then_allocating_again_succeeds_cleanly() {
-    let Some((stdout, code)) = compile_and_run("box_free_then_realloc_succeeds.json") else {
+    let Some((stdout, code)) = compile_and_run("box_free_then_realloc_succeeds.nir") else {
         return;
     };
     assert_eq!(stdout, "99");
@@ -353,7 +353,7 @@ fn linked_list_fixture_builds_walks_and_sums_a_recursive_adt() {
     // box/adt_lit, walks it with a label/jump loop dispatching on
     // adt_tag, and sums it via unbox + adt_field -- a genuinely recursive
     // data structure, not just unbounded recursion depth.
-    let Some((stdout, code)) = compile_and_run("linked_list.json") else {
+    let Some((stdout, code)) = compile_and_run("linked_list.nir") else {
         return;
     };
     assert_eq!(stdout, "6");
@@ -367,7 +367,7 @@ fn owned_linked_list_fixture_walks_and_frees_each_node_correctly() {
     // explicitly freeing each node's tail pointer while walking -- the
     // concrete proof that an owned recursive structure can be correctly
     // allocated, walked, and torn down without a trap.
-    let Some((stdout, code)) = compile_and_run("owned_linked_list.json") else {
+    let Some((stdout, code)) = compile_and_run("owned_linked_list.nir") else {
         return;
     };
     assert_eq!(stdout, "6");
@@ -376,7 +376,7 @@ fn owned_linked_list_fixture_walks_and_frees_each_node_correctly() {
 
 #[test]
 fn a_single_defer_runs_before_return() {
-    let Some((stdout, code)) = compile_and_run("defer_runs_before_return.json") else {
+    let Some((stdout, code)) = compile_and_run("defer_runs_before_return.nir") else {
         return;
     };
     assert_eq!(stdout, "before\ndeferred\n");
@@ -385,7 +385,7 @@ fn a_single_defer_runs_before_return() {
 
 #[test]
 fn a_defer_runs_before_the_first_of_two_reachable_returns() {
-    let Some((stdout, code)) = compile_and_run("defer_runs_before_branch_a_return.json") else {
+    let Some((stdout, code)) = compile_and_run("defer_runs_before_branch_a_return.nir") else {
         return;
     };
     assert_eq!(stdout, "A\ncleanup\n");
@@ -394,7 +394,7 @@ fn a_defer_runs_before_the_first_of_two_reachable_returns() {
 
 #[test]
 fn a_defer_runs_before_the_second_of_two_reachable_returns() {
-    let Some((stdout, code)) = compile_and_run("defer_runs_before_branch_b_return.json") else {
+    let Some((stdout, code)) = compile_and_run("defer_runs_before_branch_b_return.nir") else {
         return;
     };
     assert_eq!(stdout, "B\ncleanup\n");
@@ -403,7 +403,7 @@ fn a_defer_runs_before_the_second_of_two_reachable_returns() {
 
 #[test]
 fn multiple_defers_run_in_lifo_order() {
-    let Some((stdout, code)) = compile_and_run("defer_multiple_run_in_lifo_order.json") else {
+    let Some((stdout, code)) = compile_and_run("defer_multiple_run_in_lifo_order.nir") else {
         return;
     };
     assert_eq!(stdout, "third\nsecond\nfirst\n");
@@ -412,7 +412,7 @@ fn multiple_defers_run_in_lifo_order() {
 
 #[test]
 fn a_defer_on_an_untaken_branch_does_not_run() {
-    let Some((stdout, code)) = compile_and_run("defer_on_untaken_branch_does_not_run.json") else {
+    let Some((stdout, code)) = compile_and_run("defer_on_untaken_branch_does_not_run.nir") else {
         return;
     };
     assert_eq!(stdout, "B\n");
@@ -421,7 +421,7 @@ fn a_defer_on_an_untaken_branch_does_not_run() {
 
 #[test]
 fn a_pending_defer_does_not_run_on_exit() {
-    let Some((stdout, code)) = compile_and_run("defer_does_not_run_on_exit.json") else {
+    let Some((stdout, code)) = compile_and_run("defer_does_not_run_on_exit.nir") else {
         return;
     };
     assert_eq!(stdout, "before exit\n");
@@ -435,7 +435,7 @@ fn growable_buffer_via_owned_array_grows_past_initial_capacity_correctly() {
     // with no dedicated Vec type or stdlib entry: a capacity-2 buffer is
     // grown to capacity 3 by allocating a bigger owned array, copying the
     // old elements in plus one new one, then freeing the old buffer.
-    let Some((stdout, code)) = compile_and_run("growable_buffer_via_owned_array.json") else {
+    let Some((stdout, code)) = compile_and_run("growable_buffer_via_owned_array.nir") else {
         return;
     };
     assert_eq!(stdout, "10\n20\n30\n");
@@ -444,7 +444,7 @@ fn growable_buffer_via_owned_array_grows_past_initial_capacity_correctly() {
 
 #[test]
 fn a_runtime_out_of_range_index_traps_instead_of_reading_out_of_bounds_memory() {
-    let Some(output_path) = compile_fixture("array_index_runtime_out_of_range.json") else {
+    let Some(output_path) = compile_fixture("array_index_runtime_out_of_range.nir") else {
         return;
     };
     // abort() raises SIGABRT -- the process is killed by a signal, not a
@@ -472,7 +472,7 @@ fn a_runtime_out_of_range_index_traps_instead_of_reading_out_of_bounds_memory() 
 #[test]
 fn div_mod_fixture_truncates_toward_zero_like_c() {
     // -7 / 2 = -3, -7 % 2 = -1 (signed truncating division, C/LLVM semantics)
-    let Some((stdout, code)) = compile_and_run("div_mod.json") else {
+    let Some((stdout, code)) = compile_and_run("div_mod.nir") else {
         return;
     };
     assert_eq!(stdout, "-3-1");
@@ -482,7 +482,7 @@ fn div_mod_fixture_truncates_toward_zero_like_c() {
 #[test]
 fn float_arithmetic_fixture_prints_with_printf_f_formatting() {
     // 1.5 + 2.5 = 4.0, printed via "%f" (six fractional digits, C default)
-    let Some((stdout, code)) = compile_and_run("float_arithmetic.json") else {
+    let Some((stdout, code)) = compile_and_run("float_arithmetic.nir") else {
         return;
     };
     assert_eq!(stdout, "4.000000");
@@ -492,7 +492,7 @@ fn float_arithmetic_fixture_prints_with_printf_f_formatting() {
 #[test]
 fn extern_math_fixture_calls_libm_sqrt_and_libc_labs_correctly() {
     // sqrt(16.0) = 4.0 ("%f", six fractional digits); labs(-7) = 7.
-    let Some((stdout, code)) = compile_and_run("extern_math.json") else {
+    let Some((stdout, code)) = compile_and_run("extern_math.nir") else {
         return;
     };
     assert_eq!(stdout, "4.0000007");
@@ -501,7 +501,7 @@ fn extern_math_fixture_calls_libm_sqrt_and_libc_labs_correctly() {
 
 #[test]
 fn fizzbuzz_fixture_produces_correct_output_through_nested_cond_jumps_and_a_goto_loop() {
-    let Some((stdout, code)) = compile_and_run("fizzbuzz.json") else {
+    let Some((stdout, code)) = compile_and_run("fizzbuzz.nir") else {
         return;
     };
     let expected = "1\n2\nFizz\n4\nBuzz\nFizz\n7\n8\nFizz\nBuzz\n11\nFizz\n13\n14\nFizzBuzz\n";
@@ -511,7 +511,7 @@ fn fizzbuzz_fixture_produces_correct_output_through_nested_cond_jumps_and_a_goto
 
 #[test]
 fn return_inside_nested_cond_jumps_produces_valid_ir_and_exits_correctly() {
-    let Some((stdout, code)) = compile_and_run("return_in_nested_goto.json") else {
+    let Some((stdout, code)) = compile_and_run("return_in_nested_goto.nir") else {
         return;
     };
     // Prints i = 0, 1, 2 (no separators), then returns 3 from inside the
@@ -526,7 +526,7 @@ fn kitchen_sink_fixture_using_every_v1_node_kind_compiles_and_runs_correctly() {
     // Checkpoint B: a single fixture exercising every v1 HIR node kind
     // (all Expr and Stmt variants) end to end. See the fixture file for the
     // hand-traced expected total (13) and float value (1.5).
-    let Some((stdout, code)) = compile_and_run("kitchen_sink.json") else {
+    let Some((stdout, code)) = compile_and_run("kitchen_sink.nir") else {
         return;
     };
     assert_eq!(stdout, "13\n1.500000\n");
@@ -535,7 +535,7 @@ fn kitchen_sink_fixture_using_every_v1_node_kind_compiles_and_runs_correctly() {
 
 #[test]
 fn fibonacci_fixture_computes_correctly_via_recursion() {
-    let Some((stdout, code)) = compile_and_run("fibonacci.json") else {
+    let Some((stdout, code)) = compile_and_run("fibonacci.nir") else {
         return;
     };
     assert_eq!(stdout, "55");
@@ -549,9 +549,9 @@ fn two_module_program_compiles_links_and_runs_correctly() {
         return;
     }
 
-    let app_json = std::fs::read_to_string("tests/fixtures/multi_module_app.json")
+    let app_json = std::fs::read_to_string("tests/fixtures/multi_module_app.nir")
         .expect("fixture should exist");
-    let helper_json = std::fs::read_to_string("tests/fixtures/multi_module_helper.json")
+    let helper_json = std::fs::read_to_string("tests/fixtures/multi_module_helper.nir")
         .expect("fixture should exist");
 
     let app = hir::parse_module(&app_json).expect("app module should validate");
@@ -582,8 +582,8 @@ fn void_call_statement_fixture_compiles_links_and_runs() {
     }
 
     let app_json =
-        std::fs::read_to_string("tests/fixtures/void_call_app.json").expect("fixture should exist");
-    let helper_json = std::fs::read_to_string("tests/fixtures/void_call_helper.json")
+        std::fs::read_to_string("tests/fixtures/void_call_app.nir").expect("fixture should exist");
+    let helper_json = std::fs::read_to_string("tests/fixtures/void_call_helper.nir")
         .expect("fixture should exist");
 
     let app = hir::parse_module(&app_json).expect("app module should validate");
@@ -611,7 +611,7 @@ fn void_call_statement_fixture_compiles_links_and_runs() {
 #[test]
 fn lib_std_math_json_library_links_against_a_caller_module_and_runs_correctly() {
     // Proves SPEC.md "Native Primitives, Part 1" end to end: a
-    // hand-authored library (lib/std/math.json, outside tests/fixtures/)
+    // hand-authored library (lib/std/math.nir, outside tests/fixtures/)
     // compiles alongside a separate caller module through the real CLI
     // binary, calling into three of its exported functions (sqrt_f64,
     // abs_i64, fmax_f64). sqrt_f64(25)=5.0, abs_i64(-3)=3,
@@ -622,8 +622,8 @@ fn lib_std_math_json_library_links_against_a_caller_module_and_runs_correctly() 
         std::env::temp_dir().join(format!("naturalc-math-lib-{}", std::process::id()));
 
     let run = Command::new(env!("CARGO_BIN_EXE_naturalc"))
-        .arg("lib/std/math.json")
-        .arg("tests/fixtures/math_lib_caller.json")
+        .arg("lib/std/math.nir")
+        .arg("tests/fixtures/math_lib_caller.nir")
         .arg("-o")
         .arg(&output_path)
         .output()
@@ -652,8 +652,8 @@ fn cli_accepts_two_json_input_files_and_links_them_together() {
         std::env::temp_dir().join(format!("naturalc-cli-multi-module-{}", std::process::id()));
 
     let run = Command::new(env!("CARGO_BIN_EXE_naturalc"))
-        .arg("tests/fixtures/multi_module_app.json")
-        .arg("tests/fixtures/multi_module_helper.json")
+        .arg("tests/fixtures/multi_module_app.nir")
+        .arg("tests/fixtures/multi_module_helper.nir")
         .arg("-o")
         .arg(&output_path)
         .output()
@@ -679,7 +679,7 @@ fn missing_main_produces_a_clear_compile_error_not_clang_gibberish() {
         std::env::temp_dir().join(format!("naturalc-missing-main-{}", std::process::id()));
 
     let run = Command::new(env!("CARGO_BIN_EXE_naturalc"))
-        .arg("tests/fixtures/malformed_missing_main.json")
+        .arg("tests/fixtures/malformed_missing_main.nir")
         .arg("-o")
         .arg(&output_path)
         .output()

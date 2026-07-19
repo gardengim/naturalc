@@ -418,7 +418,7 @@ mod tests {
     use crate::frontend::TokenUsage;
 
     fn hello_world_module() -> hir::Module {
-        let json = std::fs::read_to_string("tests/fixtures/hello_world.json")
+        let json = std::fs::read_to_string("tests/fixtures/hello_world.nir")
             .expect("fixture should exist");
         hir::parse_module(&json).expect("fixture should validate")
     }

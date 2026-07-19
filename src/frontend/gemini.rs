@@ -370,7 +370,7 @@ mod tests {
     use super::*;
 
     fn hello_world_hir_json() -> String {
-        std::fs::read_to_string("tests/fixtures/hello_world.json").expect("fixture should exist")
+        std::fs::read_to_string("tests/fixtures/hello_world.nir").expect("fixture should exist")
     }
 
     /// Wraps a bare HIR JSON string in the `{diagnostics, hir}` envelope

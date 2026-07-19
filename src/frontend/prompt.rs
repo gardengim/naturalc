@@ -576,7 +576,7 @@ Example -- input: "Double 21 using the math module and print the result." (Pass 
   }
 }
 
-Example -- shape of a pre-compiled library file (e.g. "lib/std/math.json") -- you will not be asked to produce this from natural-language input; shown so "extern"'s shape is concrete. A caller of this library uses "sqrt_f64" the ordinary way, via "imports" + "call", exactly like the "double" example above -- never with "kind": "extern" directly.
+Example -- shape of a pre-compiled library file (e.g. "lib/std/math.nir") -- you will not be asked to produce this from natural-language input; shown so "extern"'s shape is concrete. A caller of this library uses "sqrt_f64" the ordinary way, via "imports" + "call", exactly like the "double" example above -- never with "kind": "extern" directly.
 {
   "diagnostics": [],
   "hir": {

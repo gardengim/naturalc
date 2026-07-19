@@ -1668,7 +1668,7 @@ mod tests {
 
     #[test]
     fn lowering_the_same_module_twice_is_byte_identical() {
-        let module = fixture_module("hello_world.json");
+        let module = fixture_module("hello_world.nir");
         let first = lower_module(&module).expect("should lower");
         let second = lower_module(&module).expect("should lower");
         assert_eq!(first, second);
@@ -1676,7 +1676,7 @@ mod tests {
 
     #[test]
     fn lowered_ir_contains_the_expected_printf_call() {
-        let module = fixture_module("hello_world.json");
+        let module = fixture_module("hello_world.nir");
         let ir = lower_module(&module).expect("should lower");
 
         assert!(ir.contains("declare i32 @printf(ptr, ...)"));
@@ -1689,7 +1689,7 @@ mod tests {
 
     #[test]
     fn lowered_ir_contains_a_void_call_statement_with_no_destination_register() {
-        let module = fixture_module("void_call_app.json");
+        let module = fixture_module("void_call_app.nir");
         let ir = lower_module(&module).expect("should lower");
 
         assert!(ir.contains("  call void @log(ptr @.str.0)"));
@@ -1698,7 +1698,7 @@ mod tests {
 
     #[test]
     fn lowered_ir_writes_a_live_header_before_a_box_allocation_and_checks_it_before_freeing() {
-        let module = fixture_module("box_free_then_unbox_traps.json");
+        let module = fixture_module("box_free_then_unbox_traps.nir");
         let ir = lower_module(&module).expect("should lower");
 
         assert!(ir.contains("declare void @free(ptr)"));
@@ -1718,7 +1718,7 @@ mod tests {
 
     #[test]
     fn no_free_declaration_when_the_module_never_calls_free() {
-        let module = fixture_module("linked_list.json");
+        let module = fixture_module("linked_list.nir");
         let ir = lower_module(&module).expect("should lower");
 
         assert!(!ir.contains("@free"));
@@ -1726,7 +1726,7 @@ mod tests {
 
     #[test]
     fn lowered_ir_declares_and_calls_each_distinct_extern_symbol_exactly_once() {
-        let module = fixture_module("extern_math.json");
+        let module = fixture_module("extern_math.nir");
         let ir = lower_module(&module).expect("should lower");
 
         assert_eq!(ir.matches("declare double @sqrt(double)").count(), 1);
@@ -1905,7 +1905,7 @@ mod tests {
 
     #[test]
     fn lowered_ir_uses_a_flag_per_defer_checked_before_each_return() {
-        let module = fixture_module("defer_multiple_run_in_lifo_order.json");
+        let module = fixture_module("defer_multiple_run_in_lifo_order.nir");
         let ir = lower_module(&module).expect("should lower");
 
         // One alloca'd i1 flag per defer, initialized false.
@@ -1953,7 +1953,7 @@ mod tests {
 
     #[test]
     fn adt_shapes_fixture_lowers_via_tagged_union_type_and_byte_offset_geps() {
-        let module = fixture_module("adt_shapes.json");
+        let module = fixture_module("adt_shapes.nir");
         let ir = lower_module(&module).expect("should lower");
 
         // Circle{radius:f64} = 8 bytes, Rectangle{width,height:f64} = 16
@@ -1978,7 +1978,7 @@ mod tests {
 
     #[test]
     fn structs_fixture_lowers_single_variant_adts_via_the_same_tagged_union_scheme() {
-        let module = fixture_module("structs.json");
+        let module = fixture_module("structs.nir");
         let ir = lower_module(&module).expect("should lower");
 
         assert!(ir.contains("%adt.Point = type { i32, [16 x i8] }"));
@@ -1990,7 +1990,7 @@ mod tests {
 
     #[test]
     fn lowering_the_adt_shapes_fixture_twice_is_byte_identical() {
-        let module = fixture_module("adt_shapes.json");
+        let module = fixture_module("adt_shapes.nir");
         let first = lower_module(&module).expect("should lower");
         let second = lower_module(&module).expect("should lower");
         assert_eq!(first, second);
@@ -1998,7 +1998,7 @@ mod tests {
 
     #[test]
     fn linked_list_fixture_lowers_box_via_malloc_and_unbox_via_load_no_free() {
-        let module = fixture_module("linked_list.json");
+        let module = fixture_module("linked_list.nir");
         let ir = lower_module(&module).expect("should lower");
 
         assert!(ir.contains("declare ptr @malloc(i64)"));
@@ -2014,7 +2014,7 @@ mod tests {
 
     #[test]
     fn lowering_the_linked_list_fixture_twice_is_byte_identical() {
-        let module = fixture_module("linked_list.json");
+        let module = fixture_module("linked_list.nir");
         let first = lower_module(&module).expect("should lower");
         let second = lower_module(&module).expect("should lower");
         assert_eq!(first, second);
@@ -2022,7 +2022,7 @@ mod tests {
 
     #[test]
     fn goto_loop_fixture_lowers_label_jump_cond_jump_to_llvm_basic_blocks() {
-        let module = fixture_module("goto_loop.json");
+        let module = fixture_module("goto_loop.nir");
         let ir = lower_module(&module).expect("should lower");
 
         assert!(ir.contains("loop_head:"));
@@ -2037,7 +2037,7 @@ mod tests {
 
     #[test]
     fn lowering_a_goto_loop_fixture_twice_is_byte_identical() {
-        let module = fixture_module("goto_loop.json");
+        let module = fixture_module("goto_loop.nir");
         let first = lower_module(&module).expect("should lower");
         let second = lower_module(&module).expect("should lower");
         assert_eq!(first, second);
@@ -2045,7 +2045,7 @@ mod tests {
 
     #[test]
     fn arithmetic_fixture_lowers_deterministically() {
-        let module = fixture_module("arithmetic.json");
+        let module = fixture_module("arithmetic.nir");
         let ir = lower_module(&module).expect("should lower");
         assert!(ir.contains("add i64"));
         assert!(ir.contains("mul i64"));
@@ -2055,7 +2055,7 @@ mod tests {
 
     #[test]
     fn fizzbuzz_fixture_lowers_to_valid_basic_block_structure() {
-        let module = fixture_module("fizzbuzz.json");
+        let module = fixture_module("fizzbuzz.nir");
         let ir = lower_module(&module).expect("should lower");
 
         // The loop's cond/body/end labels and its back-edge.
@@ -2072,7 +2072,7 @@ mod tests {
 
     #[test]
     fn string_ops_fixture_lowers_concat_and_to_str_to_a_printf_sequence() {
-        let module = fixture_module("string_ops.json");
+        let module = fixture_module("string_ops.nir");
         let ir = lower_module(&module).expect("should lower");
 
         // "Sum: " concat to_str(sum) concat "\n" flattens into three printf
@@ -2095,7 +2095,7 @@ mod tests {
 
     #[test]
     fn arrays_fixture_lowers_via_insertvalue_getelementptr_and_a_bounds_trap() {
-        let module = fixture_module("arrays.json");
+        let module = fixture_module("arrays.nir");
         let ir = lower_module(&module).expect("should lower");
 
         // ArrayLit builds the value with insertvalue from undef, one
@@ -2118,7 +2118,7 @@ mod tests {
 
     #[test]
     fn return_inside_nested_cond_jumps_has_no_instructions_after_a_terminator() {
-        let module = fixture_module("return_in_nested_goto.json");
+        let module = fixture_module("return_in_nested_goto.nir");
         let ir = lower_module(&module).expect("should lower");
 
         // Walk each basic block (a label line up to the next label or the

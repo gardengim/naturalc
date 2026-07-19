@@ -49,7 +49,7 @@ fn compile_only_produces_an_object_file_and_no_executable() {
         return;
     }
     let scratch = ScratchDir::new("compile-only");
-    let input = fixture_path("hello_world.json");
+    let input = fixture_path("hello_world.nir");
 
     let run = naturalc(&[input.to_str().unwrap(), "-c"], &scratch.0);
     assert!(run.status.success(), "compile should succeed: {:?}", run.stderr);
@@ -80,7 +80,7 @@ fn emit_llvm_output_is_accepted_by_clang_standalone() {
         return;
     }
     let scratch = ScratchDir::new("emit-llvm");
-    let input = fixture_path("hello_world.json");
+    let input = fixture_path("hello_world.nir");
 
     let run = naturalc(&[input.to_str().unwrap(), "--emit=llvm"], &scratch.0);
     assert!(run.status.success(), "compile should succeed: {:?}", run.stderr);
@@ -109,7 +109,7 @@ fn the_dev_path_never_creates_a_naturalc_cache_directory() {
         return;
     }
     let scratch = ScratchDir::new("no-cache-dir");
-    let input = fixture_path("hello_world.json");
+    let input = fixture_path("hello_world.nir");
 
     let run = naturalc(&[input.to_str().unwrap(), "-o", "out", "-v"], &scratch.0);
     assert!(run.status.success(), "compile should succeed: {:?}", run.stderr);
@@ -129,7 +129,7 @@ fn the_dev_path_never_creates_a_naturalc_cache_directory() {
 #[test]
 fn emit_hir_prints_valid_pretty_printed_hir_json_to_stdout() {
     let scratch = ScratchDir::new("emit-hir");
-    let input = fixture_path("hello_world.json");
+    let input = fixture_path("hello_world.nir");
 
     let run = naturalc(&[input.to_str().unwrap(), "--emit=hir"], &scratch.0);
     assert!(run.status.success(), "compile should succeed: {:?}", run.stderr);
@@ -178,7 +178,7 @@ fn optimization_level_2_applies_and_binary_is_still_correct() {
         return;
     }
     let scratch = ScratchDir::new("opt-level");
-    let input = fixture_path("arithmetic.json");
+    let input = fixture_path("arithmetic.nir");
 
     let o0_path = scratch.0.join("o0");
     let o2_path = scratch.0.join("o2");
