@@ -92,7 +92,7 @@ pub fn compile_modules<F: Frontend + ?Sized>(
 ) -> Result<Vec<Diagnostic>, PipelineError> {
     let (irs, diagnostics, _usage) = compile_modules_to_ir(frontend, sources)?;
     let ir_refs: Vec<&str> = irs.iter().map(|(_file, ir)| ir.as_str()).collect();
-    link::link_modules_with_opt(&ir_refs, output_path, opt_level)?;
+    link::link_modules_with_opt(&ir_refs, output_path, opt_level, &[], &[])?;
     // Only now -- lowered *and* successfully linked by clang -- is each
     // file's frontend response worth persisting to a cache; see
     // `Frontend::commit`'s doc comment.

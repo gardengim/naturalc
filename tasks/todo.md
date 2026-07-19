@@ -312,7 +312,7 @@ validation -- zero compiler-imposed naming/pairing convention. Details,
 acceptance criteria, and verification per task: `tasks/plan.md`.
 
 - [x] Task 69: `cli.rs` -- `-l`/`-L`/`-I` flags (S)
-- [ ] Task 70: `link.rs` -- `-l`/`-L` passthrough (S) -- depends on
+- [x] Task 70: `link.rs` -- `-l`/`-L` passthrough (S) -- depends on
       Task 69
 - [ ] Task 71: `main.rs` -- raw `.ll` input + paired-skeleton validation
       + `-I` search-path resolution (M) -- depends on Task 69

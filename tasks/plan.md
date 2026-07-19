@@ -3722,20 +3722,36 @@ verification of what the named library actually provides -- same trust
 boundary `Expr::Extern` already documents.
 
 **Acceptance criteria:**
-- [ ] A fixture whose `extern` calls a symbol only found in a
+- [x] A fixture whose `extern` calls a symbol only found in a
       non-default native library (not linked without `-l`) fails to
       link without the flag and succeeds with it (proven via an e2e
       test that shells a small local `.a`/`.so` test fixture, or -- if
       not practical hermetically -- an assertion on the exact `clang`
       argument list `link.rs` constructs, documented as the fallback if
       a real link-time proof isn't feasible offline)
-- [ ] Omitting `-l`/`-L` produces byte-identical `clang` invocations to
+- [x] Omitting `-l`/`-L` produces byte-identical `clang` invocations to
       today (no regression)
-- [ ] `cargo test` offline-green; clippy clean
+- [x] `cargo test` offline-green; clippy clean
 
 **Dependencies:** Task 69.
 **Files likely touched:** `src/link.rs`.
 **Estimated scope:** S
+
+**Implementation note:** Used the argument-list-assertion fallback, not
+a real `.a`/`.so` fixture -- a fake `clang` (Unix shell script) that
+dumps its own `argv` to a file, matching this project's existing
+`#[cfg(unix)]` shell-script test-double precedent (`cache.rs`'s symlink
+tests). `run_clang` gained `link_libs: &[String]`/`link_search_dirs:
+&[PathBuf]` params, emitting `-L<dir>` before `-l<name>` (search paths
+before the libraries that need them, matching clang/ld convention) and
+before `-o`. `compile_object` (the `-c` path) deliberately does *not*
+take these params -- `-c` never links, so `-l`/`-L` would be inert
+there. Wired the real CLI path (`main.rs`'s only actual link call) to
+`args.link_libs`/`args.link_search_dirs`; `pipeline::compile_modules`
+(a test/library convenience wrapper, not on the real CLI path) passes
+empty slices for now. `cargo test`: 229 lib (+2) + 6 bin + 7
+`cli_flags` + 43 `e2e_backend` + 86 `hir_validate` = 371 passed; clippy
+clean.
 
 ---
 

@@ -398,6 +398,8 @@ fn run_backend(args: &Args, frontend: &dyn Frontend) {
         &ir_refs,
         &args.output,
         args.opt_level,
+        &args.link_libs,
+        &args.link_search_dirs,
     ));
     // Only now -- lowered *and* successfully linked by clang -- are these
     // files' frontend responses worth caching; see `Frontend::commit`'s
