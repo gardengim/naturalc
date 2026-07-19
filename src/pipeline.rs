@@ -5,6 +5,22 @@
 //! This is the one piece of the compiler that's identical whether the
 //! frontend is a [`crate::frontend::MockFrontend`] (tests) or a live LLM --
 //! everything here is generic over [`Frontend`].
+//!
+//! Two independent retry mechanisms are layered here, deliberately kept
+//! distinct:
+//!   - **Transport retries** ([`retry_frontend_call`], bounded by
+//!     [`MAX_FRONTEND_RETRIES`]) -- a blind resend of the identical
+//!     request, for a failure that has nothing to do with what the model
+//!     produced (a dropped connection, a 5xx, a rate limit).
+//!   - **Semantic repair** ([`compile_skeleton_with_repair`],
+//!     [`compile_hir_with_repair`], [`lower_with_repair`], bounded by
+//!     [`MAX_SEMANTIC_REPAIR_ATTEMPTS`]) -- triggered by a *deterministic*
+//!     compiler diagnosis of what the model produced (a schema violation,
+//!     a `hir::validate` failure, or a lowering failure on otherwise-valid
+//!     HIR), feeding that diagnosis back so the model can fix its own
+//!     output. Every individual repair attempt still goes through
+//!     `retry_frontend_call` for transport retries -- the two budgets
+//!     compose rather than substitute for each other.
 
 use std::path::Path;
 
@@ -18,6 +34,15 @@ use crate::{hir, link, lower};
 /// How many times to retry the frontend after it fails to produce any HIR
 /// before giving up with a compile error. `2` means up to 3 total attempts.
 pub const MAX_FRONTEND_RETRIES: usize = 2;
+
+/// How many times a per-file semantic repair loop may re-prompt the model
+/// after a deterministic failure (schema/type/ownership/control-flow, or a
+/// lowering failure on otherwise-valid HIR) before giving up on that file.
+/// Bounds token spend against a model that can't produce a valid reply --
+/// deliberately separate from [`MAX_FRONTEND_RETRIES`], which only covers
+/// transport failures and still applies *inside* every individual repair
+/// attempt (see this module's doc comment).
+pub const MAX_SEMANTIC_REPAIR_ATTEMPTS: usize = 2;
 
 /// Backoff before the first retry (doubles, capped at 16s, on each
 /// subsequent attempt). Near-zero under `cargo test` so retry tests don't
@@ -38,8 +63,6 @@ pub enum PipelineError {
     /// missing/duplicated `main`, or an unresolved/mismatched import.
     #[error("{0}")]
     Diagnostics(String),
-    #[error(transparent)]
-    Lower(#[from] lower::LowerError),
     #[error(transparent)]
     Link(#[from] link::LinkError),
 }
@@ -79,24 +102,55 @@ pub fn compile_modules<F: Frontend + ?Sized>(
     Ok(diagnostics)
 }
 
-/// `(file, module)` pairs in input order, every diagnostic produced, and
-/// the total token usage across all modules that reported any -- see
-/// [`compile_modules_to_hir`].
-type ModulesToHirResult = (Vec<(String, Module)>, Vec<Diagnostic>, Option<TokenUsage>);
+/// `(file, module)` pairs in input order, every file's confirmed
+/// [`ModuleSkeleton`] (also in input order -- needed by
+/// [`compile_modules_to_ir`] to reconstruct each module's `other_skeletons`
+/// for a post-lowering repair without re-running Pass 1), every diagnostic
+/// produced, and the split token usage total -- see [`compile_modules_to_hir`].
+type ModulesToHirResult = (Vec<(String, Module)>, Vec<ModuleSkeleton>, Vec<Diagnostic>, UsageTotals);
 
 /// `(file, ir)` pairs in input order, every diagnostic produced, and the
-/// total token usage across all modules that reported any -- see
-/// [`compile_modules_to_ir`].
-type ModulesToIrResult = (Vec<(String, String)>, Vec<Diagnostic>, Option<TokenUsage>);
+/// split token usage total -- see [`compile_modules_to_ir`].
+type ModulesToIrResult = (Vec<(String, String)>, Vec<Diagnostic>, UsageTotals);
+
+/// Token usage split by call kind, accumulated across every file in a
+/// compile. `initial` covers each file's first Pass 1/Pass 2 attempt;
+/// `repair` covers every semantic-repair call (see
+/// [`MAX_SEMANTIC_REPAIR_ATTEMPTS`]) -- kept separate rather than one
+/// combined total so `-v` can show how much of the spend, if any, went to
+/// recovering from a bad reply. `None` in either field means no call of
+/// that kind reported usage (e.g. the CLI's JSON dev-path frontend, which
+/// never calls an LLM at all).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UsageTotals {
+    pub initial: Option<TokenUsage>,
+    pub repair: Option<TokenUsage>,
+}
+
+/// The outcome of exhausting [`retry_frontend_call`]'s transport-retry
+/// budget for one call: either every attempt failed for reasons unrelated
+/// to what the model produced (`Frontend`, not repairable), or the model's
+/// own reply was the problem (`InvalidHir`, carrying enough to build a
+/// repair request from). Never used for a successful call, so it doesn't
+/// need its own success variant -- callers get `Ok(T)` from
+/// `retry_frontend_call` directly.
+enum TerminalFailure {
+    Frontend(String),
+    InvalidHir { message: String, raw_reply: String },
+}
 
 /// Retries `call` up to [`MAX_FRONTEND_RETRIES`] times with exponential
-/// backoff, the same policy [`compile_modules_to_hir`]'s two passes both
-/// need -- shared here so the retry/backoff logic exists in exactly one
-/// place instead of being duplicated per pass.
+/// backoff on a transport failure -- shared by every call site that needs
+/// it (an initial Pass 1/Pass 2 call, or any individual semantic-repair
+/// call) so the retry/backoff logic exists in exactly one place. A reply
+/// the model produced that the compiler itself rejects
+/// (`FrontendError::InvalidHir`) is never retried here -- it's returned
+/// immediately as `TerminalFailure::InvalidHir` so the caller can decide
+/// whether to enter a semantic repair loop instead.
 fn retry_frontend_call<T>(
     file: &str,
     mut call: impl FnMut() -> Result<T, FrontendError>,
-) -> Result<T, PipelineError> {
+) -> Result<T, TerminalFailure> {
     let mut last_failure = String::new();
     let mut retry_delay = INITIAL_RETRY_DELAY;
     for attempt in 0..=MAX_FRONTEND_RETRIES {
@@ -113,17 +167,20 @@ fn retry_frontend_call<T>(
                 last_failure = message;
                 break;
             }
+            Err(FrontendError::InvalidHir { message, raw_reply }) => {
+                return Err(TerminalFailure::InvalidHir { message, raw_reply });
+            }
         }
     }
-    Err(PipelineError::Frontend(format!(
+    Err(TerminalFailure::Frontend(format!(
         "{file}: error: frontend failed after {} attempt(s): {last_failure}",
         MAX_FRONTEND_RETRIES + 1
     )))
 }
 
 /// Adds `usage` (if any) into the running `total`, initializing it on the
-/// first report -- shared between both of [`compile_modules_to_hir`]'s
-/// passes.
+/// first report -- shared by every call site that accumulates into a
+/// [`UsageTotals`] field.
 fn accumulate_usage(total: &mut Option<TokenUsage>, usage: Option<TokenUsage>) {
     if let Some(usage) = usage {
         let running = total.unwrap_or(TokenUsage { input_tokens: 0, output_tokens: 0 });
@@ -134,34 +191,178 @@ fn accumulate_usage(total: &mut Option<TokenUsage>, usage: Option<TokenUsage>) {
     }
 }
 
-/// Compile every `(file, source)` pair through `frontend` -- each retried
-/// independently up to [`MAX_FRONTEND_RETRIES`] times if it fails to
-/// produce HIR -- then check cross-module linkage (exactly one `main`
-/// across all modules; every import resolves to exactly one matching
-/// export; see [`hir::validate_linkage`]). Does *not* lower or link --
-/// backs both [`compile_modules_to_ir`] (which lowers) and the CLI's
-/// `--emit=hir` path (which just wants validated HIR). Returns `(file,
-/// module)` pairs in input order, every diagnostic produced (including
-/// warnings on an otherwise-successful compile), and the total token usage
-/// across all modules that reported any (for `-v`; `None` if none did,
-/// e.g. the CLI's JSON dev-path frontend, which never calls an LLM).
+/// Diagnostic messages fed into the next semantic-repair request, sorted
+/// and deduplicated -- a lowering failure that repeats across attempts (or
+/// a model that echoes the same complaint back) shouldn't grow the repair
+/// prompt on every retry.
+fn dedupe_diagnostics(mut diagnostics: Vec<String>) -> Vec<String> {
+    diagnostics.sort();
+    diagnostics.dedup();
+    diagnostics
+}
+
+/// Runs Pass 1 for one file, transparently repairing a deterministic
+/// failure (a reply that doesn't deserialize into a [`ModuleSkeleton`]) up
+/// to [`MAX_SEMANTIC_REPAIR_ATTEMPTS`] times before giving up -- see this
+/// module's doc comment for how this composes with transport retries.
+fn compile_skeleton_with_repair<F: Frontend + ?Sized>(
+    frontend: &F,
+    file: &str,
+    source: &str,
+    usage: &mut UsageTotals,
+) -> Result<(ModuleSkeleton, Vec<Diagnostic>), PipelineError> {
+    let (mut raw_reply, mut diagnostics) =
+        match retry_frontend_call(file, || frontend.compile_to_skeleton(source, file)) {
+            Ok(output) => {
+                accumulate_usage(&mut usage.initial, output.usage);
+                return Ok((output.skeleton, output.diagnostics));
+            }
+            Err(TerminalFailure::Frontend(message)) => return Err(PipelineError::Frontend(message)),
+            Err(TerminalFailure::InvalidHir { message, raw_reply }) => (raw_reply, vec![message]),
+        };
+
+    for _ in 0..MAX_SEMANTIC_REPAIR_ATTEMPTS {
+        let deduped = dedupe_diagnostics(diagnostics.clone());
+        match retry_frontend_call(file, || frontend.repair_skeleton(source, file, &raw_reply, &deduped)) {
+            Ok(output) => {
+                accumulate_usage(&mut usage.repair, output.usage);
+                return Ok((output.skeleton, output.diagnostics));
+            }
+            Err(TerminalFailure::Frontend(message)) => return Err(PipelineError::Frontend(message)),
+            Err(TerminalFailure::InvalidHir { message, raw_reply: next_raw }) => {
+                raw_reply = next_raw;
+                diagnostics = vec![message];
+            }
+        }
+    }
+
+    Err(PipelineError::Frontend(format!(
+        "{file}: error: semantic repair failed after {MAX_SEMANTIC_REPAIR_ATTEMPTS} attempt(s): {}",
+        diagnostics.join("; ")
+    )))
+}
+
+/// Runs Pass 2 for one file, transparently repairing a deterministic
+/// failure (a reply that doesn't deserialize into a [`Module`], or fails
+/// [`hir::validate`]'s type/ownership/control-flow/identifier checks) up
+/// to [`MAX_SEMANTIC_REPAIR_ATTEMPTS`] times before giving up. Mirrors
+/// [`compile_skeleton_with_repair`] exactly, one pass later.
+fn compile_hir_with_repair<F: Frontend + ?Sized>(
+    frontend: &F,
+    file: &str,
+    source: &str,
+    other_skeletons: &[ModuleSkeleton],
+    usage: &mut UsageTotals,
+) -> Result<(Module, Vec<Diagnostic>), PipelineError> {
+    let (mut raw_reply, mut diagnostics) =
+        match retry_frontend_call(file, || frontend.compile_to_hir(source, file, other_skeletons)) {
+            Ok(output) => {
+                accumulate_usage(&mut usage.initial, output.usage);
+                return Ok((output.hir, output.diagnostics));
+            }
+            Err(TerminalFailure::Frontend(message)) => return Err(PipelineError::Frontend(message)),
+            Err(TerminalFailure::InvalidHir { message, raw_reply }) => (raw_reply, vec![message]),
+        };
+
+    for _ in 0..MAX_SEMANTIC_REPAIR_ATTEMPTS {
+        let deduped = dedupe_diagnostics(diagnostics.clone());
+        match retry_frontend_call(file, || {
+            frontend.repair_hir(source, file, other_skeletons, &raw_reply, &deduped)
+        }) {
+            Ok(output) => {
+                accumulate_usage(&mut usage.repair, output.usage);
+                return Ok((output.hir, output.diagnostics));
+            }
+            Err(TerminalFailure::Frontend(message)) => return Err(PipelineError::Frontend(message)),
+            Err(TerminalFailure::InvalidHir { message, raw_reply: next_raw }) => {
+                raw_reply = next_raw;
+                diagnostics = vec![message];
+            }
+        }
+    }
+
+    Err(PipelineError::Frontend(format!(
+        "{file}: error: semantic repair failed after {MAX_SEMANTIC_REPAIR_ATTEMPTS} attempt(s): {}",
+        diagnostics.join("; ")
+    )))
+}
+
+/// Lowers `module` to LLVM IR text, repairing a lowering failure (valid
+/// HIR the backend can't yet lower -- an unsupported construct, or a
+/// layout overflow) up to [`MAX_SEMANTIC_REPAIR_ATTEMPTS`] times by
+/// feeding the deterministic `LowerError` back to the model as
+/// `repair_hir`'s `prior_reply` (the module's own JSON, since it's
+/// already valid HIR, not an invalid reply) and `diagnostics`. Same
+/// full-envelope-replacement shape and budget as
+/// [`compile_hir_with_repair`], one stage later.
+fn lower_with_repair<F: Frontend + ?Sized>(
+    frontend: &F,
+    file: &str,
+    source: &str,
+    other_skeletons: &[ModuleSkeleton],
+    mut module: Module,
+    usage: &mut UsageTotals,
+) -> Result<String, PipelineError> {
+    let mut last_error = match lower::lower_module(&module) {
+        Ok(ir) => return Ok(ir),
+        Err(e) => e,
+    };
+
+    for _ in 0..MAX_SEMANTIC_REPAIR_ATTEMPTS {
+        let raw_reply = serde_json::to_string(&module).unwrap_or_default();
+        let diagnostics = vec![last_error.to_string()];
+        let output = match retry_frontend_call(file, || {
+            frontend.repair_hir(source, file, other_skeletons, &raw_reply, &diagnostics)
+        }) {
+            Ok(output) => output,
+            Err(TerminalFailure::Frontend(message)) => return Err(PipelineError::Frontend(message)),
+            Err(TerminalFailure::InvalidHir { message, .. }) => {
+                return Err(PipelineError::Frontend(format!(
+                    "{file}: error: repair reply for a lowering failure was itself invalid: {message}"
+                )));
+            }
+        };
+        accumulate_usage(&mut usage.repair, output.usage);
+        module = output.hir;
+        match lower::lower_module(&module) {
+            Ok(ir) => return Ok(ir),
+            Err(e) => last_error = e,
+        }
+    }
+
+    Err(PipelineError::Frontend(format!(
+        "{file}: error: lowering repair failed after {MAX_SEMANTIC_REPAIR_ATTEMPTS} attempt(s): {last_error}"
+    )))
+}
+
+/// Compile every `(file, source)` pair through `frontend` -- each
+/// independently retried and, on a deterministic failure, repaired (see
+/// this module's doc comment) -- then check cross-module linkage (exactly
+/// one `main` across all modules; every import resolves to exactly one
+/// matching export; see [`hir::validate_linkage`]). Does *not* lower or
+/// link -- backs both [`compile_modules_to_ir`] (which lowers) and the
+/// CLI's `--emit=hir` path (which just wants validated HIR). Returns
+/// `(file, module)` pairs in input order, every file's confirmed skeleton
+/// in the same order, every diagnostic produced (including warnings on an
+/// otherwise-successful compile), and the split token usage total (for
+/// `-v`).
 pub fn compile_modules_to_hir<F: Frontend + ?Sized>(
     frontend: &F,
     sources: &[(String, String)],
 ) -> Result<ModulesToHirResult, PipelineError> {
     let mut diagnostics = Vec::new();
-    let mut total_usage: Option<TokenUsage> = None;
+    let mut usage = UsageTotals::default();
 
     // Pass 1: every file's skeleton (signatures only, no bodies), each
-    // independently retried. See SPEC.md's "Agentic Frontend" section --
-    // this lets cross-module import/export mismatches be caught (below)
-    // before any body-generation call is ever made.
+    // independently retried/repaired. See SPEC.md's "Agentic Frontend"
+    // section -- this lets cross-module import/export mismatches be caught
+    // (below) before any body-generation call is ever made.
     let mut skeletons: Vec<ModuleSkeleton> = Vec::with_capacity(sources.len());
     for (file, source) in sources {
-        let output = retry_frontend_call(file, || frontend.compile_to_skeleton(source, file))?;
-        diagnostics.extend(output.diagnostics);
-        accumulate_usage(&mut total_usage, output.usage);
-        skeletons.push(output.skeleton);
+        let (skeleton, skeleton_diagnostics) =
+            compile_skeleton_with_repair(frontend, file, source, &mut usage)?;
+        diagnostics.extend(skeleton_diagnostics);
+        skeletons.push(skeleton);
     }
 
     if let Err(e) = hir::validate_skeleton_linkage(&skeletons) {
@@ -169,8 +370,8 @@ pub fn compile_modules_to_hir<F: Frontend + ?Sized>(
         return Err(PipelineError::Diagnostics(messages));
     }
 
-    // Pass 2: every file's full body, each independently retried, given
-    // every *other* file's now-confirmed skeleton as context.
+    // Pass 2: every file's full body, each independently retried/repaired,
+    // given every *other* file's now-confirmed skeleton as context.
     let mut modules: Vec<Module> = Vec::with_capacity(sources.len());
     for (i, (file, source)) in sources.iter().enumerate() {
         let other_skeletons: Vec<ModuleSkeleton> = skeletons
@@ -179,11 +380,10 @@ pub fn compile_modules_to_hir<F: Frontend + ?Sized>(
             .filter(|(j, _)| *j != i)
             .map(|(_, s)| s.clone())
             .collect();
-        let output =
-            retry_frontend_call(file, || frontend.compile_to_hir(source, file, &other_skeletons))?;
-        diagnostics.extend(output.diagnostics);
-        accumulate_usage(&mut total_usage, output.usage);
-        modules.push(output.hir);
+        let (module, module_diagnostics) =
+            compile_hir_with_repair(frontend, file, source, &other_skeletons, &mut usage)?;
+        diagnostics.extend(module_diagnostics);
+        modules.push(module);
     }
 
     // An executable needs exactly one entry point, wherever it lives among
@@ -228,24 +428,33 @@ pub fn compile_modules_to_hir<F: Frontend + ?Sized>(
         .map(|((file, _), module)| (file.clone(), module))
         .collect();
 
-    Ok((modules, diagnostics, total_usage))
+    Ok((modules, skeletons, diagnostics, usage))
 }
 
-/// [`compile_modules_to_hir`] plus lowering every module to LLVM IR text.
-/// Used both by [`compile_modules`] (which links, too) and by the CLI's
-/// `-c`/`--emit=llvm` paths (which don't link).
+/// [`compile_modules_to_hir`] plus lowering every module to LLVM IR text,
+/// transparently repairing a lowering failure per module (see
+/// [`lower_with_repair`]). Used both by [`compile_modules`] (which links,
+/// too) and by the CLI's `-c`/`--emit=llvm` paths (which don't link).
 pub fn compile_modules_to_ir<F: Frontend + ?Sized>(
     frontend: &F,
     sources: &[(String, String)],
 ) -> Result<ModulesToIrResult, PipelineError> {
-    let (modules, diagnostics, total_usage) = compile_modules_to_hir(frontend, sources)?;
+    let (modules, skeletons, diagnostics, mut usage) = compile_modules_to_hir(frontend, sources)?;
 
-    let irs: Vec<(String, String)> = modules
-        .iter()
-        .map(|(file, module)| lower::lower_module(module).map(|ir| (file.clone(), ir)))
-        .collect::<Result<_, lower::LowerError>>()?;
+    let mut irs: Vec<(String, String)> = Vec::with_capacity(modules.len());
+    for (i, (file, module)) in modules.into_iter().enumerate() {
+        let other_skeletons: Vec<ModuleSkeleton> = skeletons
+            .iter()
+            .enumerate()
+            .filter(|(j, _)| *j != i)
+            .map(|(_, s)| s.clone())
+            .collect();
+        let source = &sources[i].1;
+        let ir = lower_with_repair(frontend, &file, source, &other_skeletons, module, &mut usage)?;
+        irs.push((file, ir));
+    }
 
-    Ok((irs, diagnostics, total_usage))
+    Ok((irs, diagnostics, usage))
 }
 
 #[cfg(test)]
@@ -294,6 +503,29 @@ mod tests {
         ) -> Result<crate::frontend::FrontendOutput, FrontendError> {
             let hir = if file.contains("helper") { self.helper.clone() } else { self.app.clone() };
             Ok(crate::frontend::FrontendOutput { hir, diagnostics: Vec::new(), usage: None })
+        }
+
+        // No test using this double exercises repair -- delegate straight
+        // to the non-repair method.
+        fn repair_skeleton(
+            &self,
+            source: &str,
+            file: &str,
+            _prior_reply: &str,
+            _diagnostics: &[String],
+        ) -> Result<crate::frontend::SkeletonOutput, FrontendError> {
+            self.compile_to_skeleton(source, file)
+        }
+
+        fn repair_hir(
+            &self,
+            source: &str,
+            file: &str,
+            other_skeletons: &[crate::hir::ModuleSkeleton],
+            _prior_reply: &str,
+            _diagnostics: &[String],
+        ) -> Result<crate::frontend::FrontendOutput, FrontendError> {
+            self.compile_to_hir(source, file, other_skeletons)
         }
     }
 
@@ -345,6 +577,29 @@ mod tests {
                 .insert(file.to_string(), other_skeletons.to_vec());
             let module = self.modules.get(file).expect("test should only ask for configured files");
             Ok(crate::frontend::FrontendOutput { hir: module.clone(), diagnostics: Vec::new(), usage: None })
+        }
+
+        // No test using this double exercises repair -- delegate straight
+        // to the non-repair method.
+        fn repair_skeleton(
+            &self,
+            source: &str,
+            file: &str,
+            _prior_reply: &str,
+            _diagnostics: &[String],
+        ) -> Result<crate::frontend::SkeletonOutput, FrontendError> {
+            self.compile_to_skeleton(source, file)
+        }
+
+        fn repair_hir(
+            &self,
+            source: &str,
+            file: &str,
+            other_skeletons: &[crate::hir::ModuleSkeleton],
+            _prior_reply: &str,
+            _diagnostics: &[String],
+        ) -> Result<crate::frontend::FrontendOutput, FrontendError> {
+            self.compile_to_hir(source, file, other_skeletons)
         }
     }
 
@@ -537,7 +792,7 @@ mod tests {
     fn compile_modules_to_hir_returns_validated_modules_without_lowering() {
         let frontend = MockFrontend::succeeding(hello_world_module());
 
-        let (modules, diagnostics, usage) =
+        let (modules, _skeletons, diagnostics, usage) =
             compile_modules_to_hir(&frontend, &[("main.txt".to_string(), "irrelevant".to_string())])
                 .expect("a single well-formed module should validate");
 
@@ -545,7 +800,7 @@ mod tests {
         assert_eq!(modules[0].0, "main.txt");
         assert_eq!(modules[0].1.name, "main");
         assert!(diagnostics.is_empty());
-        assert_eq!(usage, None);
+        assert_eq!(usage, UsageTotals::default());
     }
 
     #[test]
@@ -598,5 +853,135 @@ mod tests {
             other => panic!("expected a Diagnostics error for the unresolved import, got: {other:?}"),
         }
         assert!(!output.exists());
+    }
+
+    // -- Semantic repair loop --
+
+    /// A module that's valid per `hir::validate` (a `Let`/`Let`/`Return`
+    /// with consistent types throughout) but that `lower::lower_module`
+    /// rejects: two `Expr::Extern` nodes name the same native `symbol` with
+    /// conflicting signatures, a lowering-stage-only conflict `hir::validate`
+    /// doesn't check. Mirrors
+    /// `lower::tests::calling_the_same_extern_symbol_with_two_different_signatures_is_a_lower_error`.
+    fn unlowerable_extern_conflict_module() -> Module {
+        use crate::hir::{Expr, Function, Stmt, Ty};
+        Module {
+            name: "m".to_string(),
+            exports: vec![],
+            imports: vec![],
+            adts: vec![],
+            functions: vec![Function {
+                name: "main".to_string(),
+                params: vec![],
+                ret_ty: Ty::I64,
+                body: vec![
+                    Stmt::Let {
+                        name: "a".to_string(),
+                        ty: Ty::I64,
+                        value: Expr::Extern {
+                            symbol: "same_name".to_string(),
+                            args: vec![Expr::IntLit { value: 1, ty: Ty::I64 }],
+                            param_tys: vec![Ty::I64],
+                            ty: Ty::I64,
+                        },
+                    },
+                    Stmt::Let {
+                        name: "b".to_string(),
+                        ty: Ty::F64,
+                        value: Expr::Extern {
+                            symbol: "same_name".to_string(),
+                            args: vec![Expr::FloatLit { value: 1.0, ty: Ty::F64 }],
+                            param_tys: vec![Ty::F64],
+                            ty: Ty::F64,
+                        },
+                    },
+                    Stmt::Return { value: Some(Expr::Var { name: "a".to_string(), ty: Ty::I64 }) },
+                ],
+            }],
+        }
+    }
+
+    #[test]
+    fn a_pass_2_schema_failure_is_repaired_and_the_compile_succeeds() {
+        let frontend =
+            crate::frontend::MockFrontend::invalid_then_repaired("not valid json", hello_world_module());
+
+        let (modules, _skeletons, diagnostics, usage) = compile_modules_to_hir(
+            &frontend,
+            &[("main.txt".to_string(), "irrelevant".to_string())],
+        )
+        .expect("an invalid first reply should be repaired, not fail the compile");
+
+        assert_eq!(modules.len(), 1);
+        assert_eq!(modules[0].1.name, "main");
+        assert!(diagnostics.is_empty());
+        assert_eq!(usage.initial, None, "MockFrontend reports no usage on its initial call");
+        assert_eq!(usage.repair, None, "MockFrontend reports no usage on its repair call either");
+    }
+
+    #[test]
+    fn a_model_that_never_produces_valid_hir_exhausts_the_repair_budget_and_fails_cleanly() {
+        let frontend = crate::frontend::MockFrontend::invalid_always(
+            hello_world_module(),
+            "still not valid json",
+        );
+
+        let err = compile_modules_to_hir(
+            &frontend,
+            &[("main.txt".to_string(), "irrelevant".to_string())],
+        )
+        .expect_err("a model that never repairs its output should fail, not loop forever");
+
+        match err {
+            PipelineError::Frontend(message) => {
+                assert!(
+                    message.contains(&format!("{MAX_SEMANTIC_REPAIR_ATTEMPTS} attempt")),
+                    "message should name the exhausted repair budget: {message}"
+                );
+            }
+            other => panic!("expected a Frontend error, got: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_transport_failure_during_a_repair_call_is_still_retried() {
+        // repair_hir fails once (transport-retryable) before succeeding --
+        // proves MAX_FRONTEND_RETRIES still applies *inside* a semantic
+        // repair attempt, distinct from MAX_SEMANTIC_REPAIR_ATTEMPTS itself.
+        let frontend = crate::frontend::MockFrontend::invalid_then_repair_transport_retry(
+            "not valid json",
+            1,
+            hello_world_module(),
+        );
+
+        let (modules, _skeletons, diagnostics, _usage) = compile_modules_to_hir(
+            &frontend,
+            &[("main.txt".to_string(), "irrelevant".to_string())],
+        )
+        .expect("a transport failure during repair should still be retried, not abandoned");
+
+        assert_eq!(modules.len(), 1);
+        assert!(diagnostics.is_empty());
+    }
+
+    #[test]
+    fn a_lowering_failure_on_valid_hir_triggers_repair_and_relowering() {
+        let frontend = crate::frontend::MockFrontend::lowering_fails_then_repaired(
+            unlowerable_extern_conflict_module(),
+            hello_world_module(),
+        );
+
+        let (irs, diagnostics, _usage) = compile_modules_to_ir(
+            &frontend,
+            &[("main.txt".to_string(), "irrelevant".to_string())],
+        )
+        .expect("a lowering failure on valid HIR should be repaired, not fail the compile");
+
+        assert_eq!(irs.len(), 1);
+        assert!(diagnostics.is_empty());
+        // The repaired module (hello_world) lowered successfully -- its IR
+        // contains the hello_world greeting, not anything from the
+        // original unlowerable module.
+        assert!(irs[0].1.contains("Hello"));
     }
 }

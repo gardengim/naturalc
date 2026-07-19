@@ -160,6 +160,49 @@ impl Frontend for GenericFrontend {
             }
         }
     }
+
+    fn repair_skeleton(
+        &self,
+        source: &str,
+        file: &str,
+        prior_reply: &str,
+        diagnostics: &[String],
+    ) -> Result<SkeletonOutput, FrontendError> {
+        match self.spec.api_style {
+            ApiStyle::OpenAiCompatible => {
+                self.repair_skeleton_openai_compatible(source, file, prior_reply, diagnostics)
+            }
+            ApiStyle::AnthropicCompatible => {
+                self.repair_skeleton_anthropic_compatible(source, file, prior_reply, diagnostics)
+            }
+        }
+    }
+
+    fn repair_hir(
+        &self,
+        source: &str,
+        file: &str,
+        other_skeletons: &[ModuleSkeleton],
+        prior_reply: &str,
+        diagnostics: &[String],
+    ) -> Result<FrontendOutput, FrontendError> {
+        match self.spec.api_style {
+            ApiStyle::OpenAiCompatible => self.repair_hir_openai_compatible(
+                source,
+                file,
+                other_skeletons,
+                prior_reply,
+                diagnostics,
+            ),
+            ApiStyle::AnthropicCompatible => self.repair_hir_anthropic_compatible(
+                source,
+                file,
+                other_skeletons,
+                prior_reply,
+                diagnostics,
+            ),
+        }
+    }
 }
 
 pub(super) fn chat_completions_url(base_url: &str) -> String {
@@ -288,6 +331,38 @@ impl GenericFrontend {
         other_skeletons: &[ModuleSkeleton],
     ) -> Result<FrontendOutput, FrontendError> {
         let message = super::body_request_message(source, other_skeletons);
+        let (status, body_text) = self.send_openai_compatible(&message, file)?;
+        handle_response_openai_compatible(status, &body_text, file)
+    }
+
+    /// Reuses `send_openai_compatible`/`handle_skeleton_response_openai_compatible`
+    /// exactly -- only `repair_request_message` differs from
+    /// `skeleton_request_message`'s user turn; the HTTP request/response
+    /// machinery (including `SYSTEM_PROMPT` as the system message) is
+    /// identical.
+    fn repair_skeleton_openai_compatible(
+        &self,
+        source: &str,
+        file: &str,
+        prior_reply: &str,
+        diagnostics: &[String],
+    ) -> Result<SkeletonOutput, FrontendError> {
+        let message = super::repair_request_message(source, prior_reply, diagnostics, &[]);
+        let (status, body_text) = self.send_openai_compatible(&message, file)?;
+        handle_skeleton_response_openai_compatible(status, &body_text, file)
+    }
+
+    /// Same rationale as [`Self::repair_skeleton_openai_compatible`], one
+    /// pass later.
+    fn repair_hir_openai_compatible(
+        &self,
+        source: &str,
+        file: &str,
+        other_skeletons: &[ModuleSkeleton],
+        prior_reply: &str,
+        diagnostics: &[String],
+    ) -> Result<FrontendOutput, FrontendError> {
+        let message = super::repair_request_message(source, prior_reply, diagnostics, other_skeletons);
         let (status, body_text) = self.send_openai_compatible(&message, file)?;
         handle_response_openai_compatible(status, &body_text, file)
     }
@@ -521,6 +596,34 @@ impl GenericFrontend {
         other_skeletons: &[ModuleSkeleton],
     ) -> Result<FrontendOutput, FrontendError> {
         let message = super::body_request_message(source, other_skeletons);
+        let (status, body_text) = self.send_anthropic_compatible(&message, file)?;
+        handle_response_anthropic_compatible(status, &body_text, file)
+    }
+
+    /// Same rationale as `GenericFrontend`'s openai-compatible repair
+    /// methods: only the user-turn builder differs, the request/response
+    /// machinery is shared verbatim.
+    fn repair_skeleton_anthropic_compatible(
+        &self,
+        source: &str,
+        file: &str,
+        prior_reply: &str,
+        diagnostics: &[String],
+    ) -> Result<SkeletonOutput, FrontendError> {
+        let message = super::repair_request_message(source, prior_reply, diagnostics, &[]);
+        let (status, body_text) = self.send_anthropic_compatible(&message, file)?;
+        handle_skeleton_response_anthropic_compatible(status, &body_text, file)
+    }
+
+    fn repair_hir_anthropic_compatible(
+        &self,
+        source: &str,
+        file: &str,
+        other_skeletons: &[ModuleSkeleton],
+        prior_reply: &str,
+        diagnostics: &[String],
+    ) -> Result<FrontendOutput, FrontendError> {
+        let message = super::repair_request_message(source, prior_reply, diagnostics, other_skeletons);
         let (status, body_text) = self.send_anthropic_compatible(&message, file)?;
         handle_response_anthropic_compatible(status, &body_text, file)
     }

@@ -176,6 +176,42 @@ impl<F: Frontend> Frontend for CachingFrontend<F> {
         Ok(output)
     }
 
+    /// Repair calls are always live -- never served from, or written
+    /// directly to, disk. The eventual output stages into the *same*
+    /// `pending_skeleton` entry (same `skeleton_entry_path`) a first-try
+    /// `compile_to_skeleton` for this `source` would have used, so a
+    /// successful repair is committed and cached exactly like a first-try
+    /// success -- see [`Frontend::commit`]'s doc comment.
+    fn repair_skeleton(
+        &self,
+        source: &str,
+        file: &str,
+        prior_reply: &str,
+        diagnostics: &[String],
+    ) -> Result<SkeletonOutput, FrontendError> {
+        let path = self.skeleton_entry_path(source, self.prompt);
+        let output = self.inner.repair_skeleton(source, file, prior_reply, diagnostics)?;
+        self.pending_skeleton.borrow_mut().insert(file.to_string(), (path, output.clone()));
+        Ok(output)
+    }
+
+    /// Same rationale as [`Self::repair_skeleton`], staging into `pending`
+    /// under the same `entry_path` a first-try `compile_to_hir` for this
+    /// `(source, other_skeletons)` would have used.
+    fn repair_hir(
+        &self,
+        source: &str,
+        file: &str,
+        other_skeletons: &[ModuleSkeleton],
+        prior_reply: &str,
+        diagnostics: &[String],
+    ) -> Result<FrontendOutput, FrontendError> {
+        let path = self.entry_path(source, self.prompt, other_skeletons);
+        let output = self.inner.repair_hir(source, file, other_skeletons, prior_reply, diagnostics)?;
+        self.pending.borrow_mut().insert(file.to_string(), (path, output.clone()));
+        Ok(output)
+    }
+
     fn cache_outcome(&self, file: &str) -> Option<CacheOutcome> {
         self.outcome_for(file)
     }
@@ -480,6 +516,30 @@ mod tests {
                 None => Err(FrontendError::Failed(format!("{file}: always fails"))),
             }
         }
+
+        // No test in this module exercises repair -- these delegate
+        // straight to the non-repair method, same as the mirrored provider
+        // convention's plain success path.
+        fn repair_skeleton(
+            &self,
+            source: &str,
+            file: &str,
+            _prior_reply: &str,
+            _diagnostics: &[String],
+        ) -> Result<SkeletonOutput, FrontendError> {
+            self.compile_to_skeleton(source, file)
+        }
+
+        fn repair_hir(
+            &self,
+            source: &str,
+            file: &str,
+            other_skeletons: &[ModuleSkeleton],
+            _prior_reply: &str,
+            _diagnostics: &[String],
+        ) -> Result<FrontendOutput, FrontendError> {
+            self.compile_to_hir(source, file, other_skeletons)
+        }
     }
 
     /// A fresh, never-shared-between-tests temp directory -- removed at
@@ -528,6 +588,41 @@ mod tests {
             1,
             "the inner frontend should only be called once"
         );
+    }
+
+    #[test]
+    fn a_successfully_repaired_output_is_cached_and_replayed_as_a_hit() {
+        // Simulates pipeline.rs's repair loop by driving `compile_to_hir`
+        // then `repair_hir` directly: a successful repair should be
+        // indistinguishable on disk from a first-try success, cached under
+        // the *original* source's entry_path.
+        let dir = ScratchCacheDir::new("repaired-then-hit");
+        let inner = crate::frontend::MockFrontend::invalid_then_repaired(
+            "not valid json",
+            hello_world_module(),
+        );
+        let cached = CachingFrontend::new(inner, &dir.0, false);
+
+        let err = cached
+            .compile_to_hir("some source", "main.txt", &[])
+            .expect_err("first call is configured to return an invalid reply");
+        assert!(matches!(err, FrontendError::InvalidHir { .. }));
+
+        let repaired = cached
+            .repair_hir("some source", "main.txt", &[], "not valid json", &["bad reply".to_string()])
+            .expect("repair should succeed");
+        assert_eq!(repaired.hir.name, "main");
+        cached.commit("main.txt");
+
+        let second = cached
+            .compile_to_hir("some source", "main.txt", &[])
+            .expect("second call should hit the cache with the repaired output");
+        assert_eq!(
+            cached.outcome_for("main.txt"),
+            Some(CacheOutcome::Hit),
+            "a repaired-then-committed output should be a cache hit on the next identical-source compile"
+        );
+        assert_eq!(second.hir.name, "main");
     }
 
     #[test]

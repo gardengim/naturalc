@@ -86,6 +86,27 @@ impl Frontend for ClaudeFrontend {
     ) -> Result<FrontendOutput, FrontendError> {
         self.0.compile_to_hir(source, file, other_skeletons)
     }
+
+    fn repair_skeleton(
+        &self,
+        source: &str,
+        file: &str,
+        prior_reply: &str,
+        diagnostics: &[String],
+    ) -> Result<SkeletonOutput, FrontendError> {
+        self.0.repair_skeleton(source, file, prior_reply, diagnostics)
+    }
+
+    fn repair_hir(
+        &self,
+        source: &str,
+        file: &str,
+        other_skeletons: &[ModuleSkeleton],
+        prior_reply: &str,
+        diagnostics: &[String],
+    ) -> Result<FrontendOutput, FrontendError> {
+        self.0.repair_hir(source, file, other_skeletons, prior_reply, diagnostics)
+    }
 }
 
 #[cfg(test)]

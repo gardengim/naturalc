@@ -5,7 +5,6 @@ use clap::Parser;
 use naturalc::cli::{Args, EmitKind};
 use naturalc::frontend::{
     self, CacheOutcome, CachingFrontend, Frontend, FrontendError, FrontendOutput, SkeletonOutput,
-    TokenUsage,
 };
 use naturalc::hir::ModuleSkeleton;
 use naturalc::{hir, link, pipeline};
@@ -95,6 +94,35 @@ impl Frontend for MixedFrontend<'_> {
             HirJsonFrontend.compile_to_hir(source, file, other_skeletons)
         } else {
             self.live.compile_to_hir(source, file, other_skeletons)
+        }
+    }
+
+    fn repair_skeleton(
+        &self,
+        source: &str,
+        file: &str,
+        prior_reply: &str,
+        diagnostics: &[String],
+    ) -> Result<SkeletonOutput, FrontendError> {
+        if is_hir_json(Path::new(file)) {
+            HirJsonFrontend.repair_skeleton(source, file, prior_reply, diagnostics)
+        } else {
+            self.live.repair_skeleton(source, file, prior_reply, diagnostics)
+        }
+    }
+
+    fn repair_hir(
+        &self,
+        source: &str,
+        file: &str,
+        other_skeletons: &[ModuleSkeleton],
+        prior_reply: &str,
+        diagnostics: &[String],
+    ) -> Result<FrontendOutput, FrontendError> {
+        if is_hir_json(Path::new(file)) {
+            HirJsonFrontend.repair_hir(source, file, other_skeletons, prior_reply, diagnostics)
+        } else {
+            self.live.repair_hir(source, file, other_skeletons, prior_reply, diagnostics)
         }
     }
 
@@ -221,6 +249,32 @@ impl Frontend for HirJsonFrontend {
             })
             .map_err(|e| FrontendError::Failed(format!("{file}: error: {e}")))
     }
+
+    /// Never reached in practice: this frontend never calls an LLM, so its
+    /// own failures are never `FrontendError::InvalidHir` and the pipeline
+    /// never enters a repair loop for it. Delegates straight to the
+    /// non-repair method for a well-defined result anyway (ignoring
+    /// `prior_reply`/`diagnostics`), rather than panicking.
+    fn repair_skeleton(
+        &self,
+        source: &str,
+        file: &str,
+        _prior_reply: &str,
+        _diagnostics: &[String],
+    ) -> Result<SkeletonOutput, FrontendError> {
+        self.compile_to_skeleton(source, file)
+    }
+
+    fn repair_hir(
+        &self,
+        source: &str,
+        file: &str,
+        other_skeletons: &[ModuleSkeleton],
+        _prior_reply: &str,
+        _diagnostics: &[String],
+    ) -> Result<FrontendOutput, FrontendError> {
+        self.compile_to_hir(source, file, other_skeletons)
+    }
 }
 
 /// Per-module dump path for `-c` (`.o`) and `--emit=llvm` (`.ll`): the
@@ -233,13 +287,22 @@ fn stem_output_path(input: &Path, extension: &str) -> PathBuf {
     PathBuf::from(format!("{stem}.{extension}"))
 }
 
-fn report_token_usage(usage: Option<TokenUsage>) {
-    match usage {
+fn report_token_usage(usage: pipeline::UsageTotals) {
+    match usage.initial {
         Some(u) => eprintln!(
-            "naturalc: token usage: {} input, {} output",
+            "naturalc: token usage (initial): {} input, {} output",
             u.input_tokens, u.output_tokens
         ),
-        None => eprintln!("naturalc: token usage: n/a (no live LLM call)"),
+        None => eprintln!("naturalc: token usage (initial): n/a (no live LLM call)"),
+    }
+    // Only printed when at least one semantic-repair call actually
+    // happened -- silent otherwise, same "unless it's in play" convention
+    // as `report_cache_outcomes`.
+    if let Some(u) = usage.repair {
+        eprintln!(
+            "naturalc: token usage (repair): {} input, {} output",
+            u.input_tokens, u.output_tokens
+        );
     }
 }
 
@@ -353,7 +416,7 @@ fn run_backend(args: &Args, frontend: &dyn Frontend) {
 /// module's validated HIR as pretty-printed JSON to stdout.
 fn run_emit_hir(args: &Args, frontend: &dyn Frontend, sources: &[(String, String)]) {
     let frontend_start = Instant::now();
-    let (modules, diagnostics, usage) =
+    let (modules, _skeletons, diagnostics, usage) =
         exit_on_error(pipeline::compile_modules_to_hir(frontend, sources));
 
     for diagnostic in &diagnostics {

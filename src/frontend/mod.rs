@@ -60,6 +60,42 @@ pub(crate) fn body_request_message(source: &str, other_skeletons: &[ModuleSkelet
     )
 }
 
+/// Builds the user turn for a repair call (Pass 1 or Pass 2): the compiler's
+/// own deterministic diagnostics plus the one most recent invalid reply,
+/// asking for a complete corrected envelope for the same pass. Deliberately
+/// does not restate the schema/rules -- those are already in `SYSTEM_PROMPT`,
+/// sent as every provider's system/instruction field on every request,
+/// repair calls included. `other_skeletons` is `&[]` for a Pass 1 repair.
+pub(crate) fn repair_request_message(
+    source: &str,
+    prior_reply: &str,
+    diagnostics: &[String],
+    other_skeletons: &[ModuleSkeleton],
+) -> String {
+    let diagnostics_block = diagnostics
+        .iter()
+        .map(|d| format!("- {d}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let base = format!(
+        "Your previous reply for this input failed compilation. Fix it and \
+         reply again with the same envelope format described in your \
+         instructions -- do not restate the schema, just the corrected JSON.\n\n\
+         Diagnostics:\n{diagnostics_block}\n\n\
+         Previous reply:\n{prior_reply}\n\n\
+         Original input:\n{source}"
+    );
+    if other_skeletons.is_empty() {
+        return base;
+    }
+    let skeletons_json = serde_json::to_string(other_skeletons).unwrap_or_default();
+    format!(
+        "{base}\n\nOther modules already confirmed in this compile (their \
+         signatures are final -- be consistent with them, do not redeclare or \
+         contradict them):\n{skeletons_json}"
+    )
+}
+
 use crate::diag::Diagnostic;
 use crate::hir::{Module, ModuleSkeleton};
 
@@ -299,6 +335,13 @@ pub enum FrontendError {
     Failed(String),
     #[error("{0}")]
     Retryable(String),
+    /// The reply failed to deserialize or failed [`crate::hir::validate`] --
+    /// unlike [`Self::Failed`], the offending `raw_reply` is kept so the
+    /// pipeline can build a repair request from it instead of just giving
+    /// up. Not used for transport failures or an unrecognized diagnostic
+    /// severity, which have no "prior reply" worth repairing.
+    #[error("{message}")]
+    InvalidHir { message: String, raw_reply: String },
 }
 
 /// Translates program-shaped source text into HIR.
@@ -320,6 +363,37 @@ pub trait Frontend {
         source: &str,
         file: &str,
         other_skeletons: &[ModuleSkeleton],
+    ) -> Result<FrontendOutput, FrontendError>;
+
+    /// Repairs a Pass 1 failure: `prior_reply` is the invalid raw reply
+    /// [`compile_to_skeleton`](Self::compile_to_skeleton) got back, and
+    /// `diagnostics` are the compiler's own deterministic error message(s)
+    /// (deserialize failure -- Pass 1 has no deeper semantic check). Asks
+    /// for a complete corrected skeleton envelope, not a patch -- HIR nodes
+    /// have no stable IDs and diagnostics carry no reliable span, so a
+    /// patch can't be safely targeted.
+    fn repair_skeleton(
+        &self,
+        source: &str,
+        file: &str,
+        prior_reply: &str,
+        diagnostics: &[String],
+    ) -> Result<SkeletonOutput, FrontendError>;
+
+    /// Repairs a Pass 2 failure: `prior_reply` is either the invalid raw
+    /// reply [`compile_to_hir`](Self::compile_to_hir) got back, or (for a
+    /// post-lowering repair) the JSON of an already-*valid* [`Module`] that
+    /// failed to lower -- `diagnostics` names what's wrong either way
+    /// (deserialize/type/ownership/control-flow error, or a lowering
+    /// failure). Same full-envelope-not-a-patch rationale as
+    /// [`repair_skeleton`](Self::repair_skeleton).
+    fn repair_hir(
+        &self,
+        source: &str,
+        file: &str,
+        other_skeletons: &[ModuleSkeleton],
+        prior_reply: &str,
+        diagnostics: &[String],
     ) -> Result<FrontendOutput, FrontendError>;
 
     /// Whether the most recent `compile_to_hir` call for `file` was served
@@ -363,6 +437,27 @@ impl Frontend for Box<dyn Frontend> {
         self.as_ref().compile_to_hir(source, file, other_skeletons)
     }
 
+    fn repair_skeleton(
+        &self,
+        source: &str,
+        file: &str,
+        prior_reply: &str,
+        diagnostics: &[String],
+    ) -> Result<SkeletonOutput, FrontendError> {
+        self.as_ref().repair_skeleton(source, file, prior_reply, diagnostics)
+    }
+
+    fn repair_hir(
+        &self,
+        source: &str,
+        file: &str,
+        other_skeletons: &[ModuleSkeleton],
+        prior_reply: &str,
+        diagnostics: &[String],
+    ) -> Result<FrontendOutput, FrontendError> {
+        self.as_ref().repair_hir(source, file, other_skeletons, prior_reply, diagnostics)
+    }
+
     fn cache_outcome(&self, file: &str) -> Option<CacheOutcome> {
         self.as_ref().cache_outcome(file)
     }
@@ -381,6 +476,35 @@ pub struct MockFrontend {
     fail_until_call: usize,
     success_hir: Option<Module>,
     diagnostics: Vec<Diagnostic>,
+    /// Overrides `compile_to_skeleton`'s source module when set -- needed
+    /// by [`Self::invalid_always`], which has no `success_hir` (Pass 2
+    /// never succeeds there) but still needs a valid skeleton for Pass 1 to
+    /// get far enough to reach Pass 2 at all. Falls back to `success_hir`
+    /// when `None`.
+    skeleton_hir: Option<Module>,
+    /// When set, `compile_to_hir` returns [`FrontendError::InvalidHir`]
+    /// carrying this text instead of its normal success/transport-failure
+    /// behavior -- simulates a reply that fails deserialization or
+    /// `hir::validate`, needing repair rather than a blind resend.
+    invalid_reply: Option<String>,
+    repair_call_count: Cell<usize>,
+    /// `repair_hir`'s first `repair_fail_until_call` calls return
+    /// `Retryable` (transport failure *during* a repair call) before
+    /// succeeding with `success_hir` -- lets a test prove transport
+    /// retries still apply inside the semantic repair loop.
+    repair_fail_until_call: usize,
+    /// When true, `repair_hir` always returns `InvalidHir` -- simulates a
+    /// model that never produces a valid repair, for exhausting the
+    /// semantic repair budget.
+    repair_always_invalid: bool,
+    /// Overrides `repair_hir`'s success payload when set, distinct from
+    /// `success_hir` -- needed by [`Self::lowering_fails_then_repaired`],
+    /// where the *initial* `compile_to_hir` call must return a different
+    /// (unlowerable) module than the eventual repair. Falls back to
+    /// `success_hir` when `None`, preserving every other constructor's
+    /// existing behavior (repair returns the same module the initial call
+    /// would have).
+    lowering_repair_hir: Option<Module>,
 }
 
 impl MockFrontend {
@@ -391,6 +515,12 @@ impl MockFrontend {
             fail_until_call: 0,
             success_hir: Some(hir),
             diagnostics: Vec::new(),
+            skeleton_hir: None,
+            invalid_reply: None,
+            repair_call_count: Cell::new(0),
+            repair_fail_until_call: 0,
+            repair_always_invalid: false,
+            lowering_repair_hir: None,
         }
     }
 
@@ -401,6 +531,12 @@ impl MockFrontend {
             fail_until_call: 0,
             success_hir: Some(hir),
             diagnostics,
+            skeleton_hir: None,
+            invalid_reply: None,
+            repair_call_count: Cell::new(0),
+            repair_fail_until_call: 0,
+            repair_always_invalid: false,
+            lowering_repair_hir: None,
         }
     }
 
@@ -412,6 +548,12 @@ impl MockFrontend {
             fail_until_call: failures,
             success_hir: Some(hir),
             diagnostics: Vec::new(),
+            skeleton_hir: None,
+            invalid_reply: None,
+            repair_call_count: Cell::new(0),
+            repair_fail_until_call: 0,
+            repair_always_invalid: false,
+            lowering_repair_hir: None,
         }
     }
 
@@ -422,6 +564,91 @@ impl MockFrontend {
             fail_until_call: usize::MAX,
             success_hir: None,
             diagnostics: Vec::new(),
+            skeleton_hir: None,
+            invalid_reply: None,
+            repair_call_count: Cell::new(0),
+            repair_fail_until_call: 0,
+            repair_always_invalid: false,
+            lowering_repair_hir: None,
+        }
+    }
+
+    /// Pass 2's first `compile_to_hir` call returns `InvalidHir` carrying
+    /// `invalid_reply`; the next `repair_hir` call succeeds with
+    /// `repaired_hir`.
+    pub fn invalid_then_repaired(invalid_reply: impl Into<String>, repaired_hir: Module) -> Self {
+        Self {
+            call_count: Cell::new(0),
+            fail_until_call: 0,
+            success_hir: Some(repaired_hir.clone()),
+            diagnostics: Vec::new(),
+            skeleton_hir: Some(repaired_hir),
+            invalid_reply: Some(invalid_reply.into()),
+            repair_call_count: Cell::new(0),
+            repair_fail_until_call: 0,
+            repair_always_invalid: false,
+            lowering_repair_hir: None,
+        }
+    }
+
+    /// Like [`Self::invalid_then_repaired`], but `repair_hir`'s first
+    /// `repair_failures` calls fail with a transport-retryable error before
+    /// the eventual repair succeeds with `repaired_hir`.
+    pub fn invalid_then_repair_transport_retry(
+        invalid_reply: impl Into<String>,
+        repair_failures: usize,
+        repaired_hir: Module,
+    ) -> Self {
+        Self {
+            call_count: Cell::new(0),
+            fail_until_call: 0,
+            success_hir: Some(repaired_hir.clone()),
+            diagnostics: Vec::new(),
+            skeleton_hir: Some(repaired_hir),
+            invalid_reply: Some(invalid_reply.into()),
+            repair_call_count: Cell::new(0),
+            repair_fail_until_call: repair_failures,
+            repair_always_invalid: false,
+            lowering_repair_hir: None,
+        }
+    }
+
+    /// Pass 2 never succeeds: `compile_to_hir` and every `repair_hir` call
+    /// return `InvalidHir` -- exhausts the semantic repair budget.
+    /// `skeleton_source` lets Pass 1 still succeed, since Pass 2 is never
+    /// reached without it.
+    pub fn invalid_always(skeleton_source: Module, invalid_reply: impl Into<String>) -> Self {
+        Self {
+            call_count: Cell::new(0),
+            fail_until_call: 0,
+            success_hir: None,
+            diagnostics: Vec::new(),
+            skeleton_hir: Some(skeleton_source),
+            invalid_reply: Some(invalid_reply.into()),
+            repair_call_count: Cell::new(0),
+            repair_fail_until_call: 0,
+            repair_always_invalid: true,
+            lowering_repair_hir: None,
+        }
+    }
+
+    /// `compile_to_hir` succeeds with `unlowerable_hir` -- valid per
+    /// `hir::validate`, but expected to fail `lower::lower_module` -- and
+    /// `repair_hir` succeeds with a *different* module, `repaired_hir`,
+    /// that does lower cleanly. Models a post-lowering repair, where the
+    /// initial reply is semantically valid HIR the backend can't yet lower.
+    pub fn lowering_fails_then_repaired(unlowerable_hir: Module, repaired_hir: Module) -> Self {
+        Self {
+            call_count: Cell::new(0),
+            fail_until_call: 0,
+            success_hir: Some(unlowerable_hir),
+            diagnostics: Vec::new(),
+            skeleton_hir: Some(repaired_hir.clone()),
+            invalid_reply: None,
+            repair_call_count: Cell::new(0),
+            repair_fail_until_call: 0,
+            repair_always_invalid: false,
+            lowering_repair_hir: Some(repaired_hir),
         }
     }
 }
@@ -435,7 +662,7 @@ impl Frontend for MockFrontend {
     /// than panicking, so that configuration's contract holds for Pass 1
     /// as well as Pass 2.
     fn compile_to_skeleton(&self, _source: &str, file: &str) -> Result<SkeletonOutput, FrontendError> {
-        match &self.success_hir {
+        match self.skeleton_hir.as_ref().or(self.success_hir.as_ref()) {
             Some(hir) => Ok(SkeletonOutput {
                 skeleton: hir.to_skeleton(),
                 diagnostics: Vec::new(),
@@ -453,6 +680,13 @@ impl Frontend for MockFrontend {
         file: &str,
         _other_skeletons: &[ModuleSkeleton],
     ) -> Result<FrontendOutput, FrontendError> {
+        if let Some(raw) = &self.invalid_reply {
+            return Err(FrontendError::InvalidHir {
+                message: format!("{file}: mock frontend produced invalid HIR"),
+                raw_reply: raw.clone(),
+            });
+        }
+
         let attempt = self.call_count.get() + 1;
         self.call_count.set(attempt);
 
@@ -467,6 +701,51 @@ impl Frontend for MockFrontend {
                 .success_hir
                 .clone()
                 .expect("MockFrontend configured to always fail should never reach this branch"),
+            diagnostics: self.diagnostics.clone(),
+            usage: None,
+        })
+    }
+
+    fn repair_skeleton(
+        &self,
+        source: &str,
+        file: &str,
+        _prior_reply: &str,
+        _diagnostics: &[String],
+    ) -> Result<SkeletonOutput, FrontendError> {
+        self.compile_to_skeleton(source, file)
+    }
+
+    fn repair_hir(
+        &self,
+        _source: &str,
+        file: &str,
+        _other_skeletons: &[ModuleSkeleton],
+        _prior_reply: &str,
+        _diagnostics: &[String],
+    ) -> Result<FrontendOutput, FrontendError> {
+        if self.repair_always_invalid {
+            return Err(FrontendError::InvalidHir {
+                message: format!("{file}: mock frontend repair still invalid"),
+                raw_reply: "still invalid".to_string(),
+            });
+        }
+
+        let attempt = self.repair_call_count.get() + 1;
+        self.repair_call_count.set(attempt);
+
+        if attempt <= self.repair_fail_until_call {
+            return Err(FrontendError::Retryable(format!(
+                "{file}: mock frontend repair attempt {attempt} failed"
+            )));
+        }
+
+        Ok(FrontendOutput {
+            hir: self
+                .lowering_repair_hir
+                .clone()
+                .or_else(|| self.success_hir.clone())
+                .expect("MockFrontend repair configured without a success_hir"),
             diagnostics: self.diagnostics.clone(),
             usage: None,
         })

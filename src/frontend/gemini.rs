@@ -262,6 +262,36 @@ impl Frontend for GeminiFrontend {
         let (status, body_text) = self.send(&message, file)?;
         handle_response(status, &body_text, file)
     }
+
+    /// Reuses `send`/`handle_skeleton_response` exactly -- only
+    /// `repair_request_message` differs from `skeleton_request_message`'s
+    /// user turn; `SYSTEM_PROMPT` is still sent as `send`'s
+    /// `system_instruction`, unchanged.
+    fn repair_skeleton(
+        &self,
+        source: &str,
+        file: &str,
+        prior_reply: &str,
+        diagnostics: &[String],
+    ) -> Result<SkeletonOutput, FrontendError> {
+        let message = super::repair_request_message(source, prior_reply, diagnostics, &[]);
+        let (status, body_text) = self.send(&message, file)?;
+        handle_skeleton_response(status, &body_text, file)
+    }
+
+    /// Same rationale as [`Self::repair_skeleton`], one pass later.
+    fn repair_hir(
+        &self,
+        source: &str,
+        file: &str,
+        other_skeletons: &[ModuleSkeleton],
+        prior_reply: &str,
+        diagnostics: &[String],
+    ) -> Result<FrontendOutput, FrontendError> {
+        let message = super::repair_request_message(source, prior_reply, diagnostics, other_skeletons);
+        let (status, body_text) = self.send(&message, file)?;
+        handle_response(status, &body_text, file)
+    }
 }
 
 /// Status/finishReason handling shared by [`handle_response`] and
