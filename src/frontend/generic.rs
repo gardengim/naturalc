@@ -73,6 +73,10 @@ pub(crate) struct GenericFrontend {
     pub(super) model: String,
     pub(super) effort: Option<Effort>,
     spec: &'static ProviderSpec,
+    /// `-v`: print each raw model reply (and, for Anthropic-compatible
+    /// providers, its thinking trace when one comes back) to stderr as
+    /// each call completes. See `super::print_verbose_reply`.
+    verbose: bool,
 }
 
 impl GenericFrontend {
@@ -85,6 +89,7 @@ impl GenericFrontend {
         explicit_key: Option<String>,
         explicit_model: Option<String>,
         effort: Option<Effort>,
+        verbose: bool,
     ) -> Result<Self, FrontendError> {
         let base_url = spec.base_url_env.and_then(|var| std::env::var(var).ok());
         Self::from_config(
@@ -93,6 +98,7 @@ impl GenericFrontend {
             base_url,
             explicit_model.or_else(|| std::env::var(spec.model_env).ok()),
             effort,
+            verbose,
         )
     }
 
@@ -102,6 +108,7 @@ impl GenericFrontend {
         base_url: Option<String>,
         model: Option<String>,
         effort: Option<Effort>,
+        verbose: bool,
     ) -> Result<Self, FrontendError> {
         let api_key =
             api_key.ok_or_else(|| FrontendError::Failed(spec.missing_api_key_hint.to_string()))?;
@@ -116,6 +123,7 @@ impl GenericFrontend {
             model: model.unwrap_or_else(|| spec.default_model.to_string()),
             effort,
             spec,
+            verbose,
         })
     }
 
@@ -133,6 +141,7 @@ impl GenericFrontend {
             model: spec.default_model.to_string(),
             effort: None,
             spec,
+            verbose: false,
         }
     }
 }
@@ -321,7 +330,7 @@ impl GenericFrontend {
     ) -> Result<SkeletonOutput, FrontendError> {
         let message = super::skeleton_request_message(source);
         let (status, body_text) = self.send_openai_compatible(&message, file)?;
-        handle_skeleton_response_openai_compatible(status, &body_text, file)
+        handle_skeleton_response_openai_compatible(status, &body_text, file, self.verbose)
     }
 
     fn compile_to_hir_openai_compatible(
@@ -332,7 +341,7 @@ impl GenericFrontend {
     ) -> Result<FrontendOutput, FrontendError> {
         let message = super::body_request_message(source, other_skeletons);
         let (status, body_text) = self.send_openai_compatible(&message, file)?;
-        handle_response_openai_compatible(status, &body_text, file)
+        handle_response_openai_compatible(status, &body_text, file, self.verbose)
     }
 
     /// Reuses `send_openai_compatible`/`handle_skeleton_response_openai_compatible`
@@ -349,7 +358,7 @@ impl GenericFrontend {
     ) -> Result<SkeletonOutput, FrontendError> {
         let message = super::repair_request_message(source, prior_reply, diagnostics, &[]);
         let (status, body_text) = self.send_openai_compatible(&message, file)?;
-        handle_skeleton_response_openai_compatible(status, &body_text, file)
+        handle_skeleton_response_openai_compatible(status, &body_text, file, self.verbose)
     }
 
     /// Same rationale as [`Self::repair_skeleton_openai_compatible`], one
@@ -364,7 +373,7 @@ impl GenericFrontend {
     ) -> Result<FrontendOutput, FrontendError> {
         let message = super::repair_request_message(source, prior_reply, diagnostics, other_skeletons);
         let (status, body_text) = self.send_openai_compatible(&message, file)?;
-        handle_response_openai_compatible(status, &body_text, file)
+        handle_response_openai_compatible(status, &body_text, file, self.verbose)
     }
 }
 
@@ -423,14 +432,23 @@ fn extract_openai_compatible_text(
 }
 
 /// Interpret one OpenAI-compatible response as either a compiled
-/// [`FrontendOutput`] or a [`FrontendError`]. Pure and network-independent,
-/// same shape as every other provider's `handle_response`.
+/// [`FrontendOutput`] or a [`FrontendError`]. Network-independent, same
+/// shape as every other provider's `handle_response` -- `verbose` (if
+/// true) prints the raw reply to stderr via `super::print_verbose_reply`
+/// as its only side effect. OpenAI's `/v1/chat/completions` doesn't
+/// expose a raw reasoning/thinking trace for this compiler to surface
+/// (unlike the Anthropic-compatible path below) -- a known gap, not an
+/// oversight.
 pub(super) fn handle_response_openai_compatible(
     status: u16,
     body_json: &str,
     file: &str,
+    verbose: bool,
 ) -> Result<FrontendOutput, FrontendError> {
     let (text, usage) = extract_openai_compatible_text(status, body_json, file)?;
+    if verbose {
+        super::print_verbose_reply(file, &text, None);
+    }
     let (hir, diagnostics) = super::parse_envelope(&text, file)?;
     Ok(FrontendOutput { hir, diagnostics, usage })
 }
@@ -442,8 +460,12 @@ pub(super) fn handle_skeleton_response_openai_compatible(
     status: u16,
     body_json: &str,
     file: &str,
+    verbose: bool,
 ) -> Result<SkeletonOutput, FrontendError> {
     let (text, usage) = extract_openai_compatible_text(status, body_json, file)?;
+    if verbose {
+        super::print_verbose_reply(file, &text, None);
+    }
     let (skeleton, diagnostics) = super::parse_skeleton_envelope(&text, file)?;
     Ok(SkeletonOutput { skeleton, diagnostics, usage })
 }
@@ -508,6 +530,11 @@ struct ContentBlock {
     kind: String,
     #[serde(default)]
     text: Option<String>,
+    /// Present on a `"type": "thinking"` block -- Claude's real reasoning
+    /// trace, distinct from `text` (which `"thinking"`-typed blocks never
+    /// carry). Surfaced under `-v` via `super::print_verbose_reply`.
+    #[serde(default)]
+    thinking: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -586,7 +613,7 @@ impl GenericFrontend {
     ) -> Result<SkeletonOutput, FrontendError> {
         let message = super::skeleton_request_message(source);
         let (status, body_text) = self.send_anthropic_compatible(&message, file)?;
-        handle_skeleton_response_anthropic_compatible(status, &body_text, file)
+        handle_skeleton_response_anthropic_compatible(status, &body_text, file, self.verbose)
     }
 
     fn compile_to_hir_anthropic_compatible(
@@ -597,7 +624,7 @@ impl GenericFrontend {
     ) -> Result<FrontendOutput, FrontendError> {
         let message = super::body_request_message(source, other_skeletons);
         let (status, body_text) = self.send_anthropic_compatible(&message, file)?;
-        handle_response_anthropic_compatible(status, &body_text, file)
+        handle_response_anthropic_compatible(status, &body_text, file, self.verbose)
     }
 
     /// Same rationale as `GenericFrontend`'s openai-compatible repair
@@ -612,7 +639,7 @@ impl GenericFrontend {
     ) -> Result<SkeletonOutput, FrontendError> {
         let message = super::repair_request_message(source, prior_reply, diagnostics, &[]);
         let (status, body_text) = self.send_anthropic_compatible(&message, file)?;
-        handle_skeleton_response_anthropic_compatible(status, &body_text, file)
+        handle_skeleton_response_anthropic_compatible(status, &body_text, file, self.verbose)
     }
 
     fn repair_hir_anthropic_compatible(
@@ -625,7 +652,7 @@ impl GenericFrontend {
     ) -> Result<FrontendOutput, FrontendError> {
         let message = super::repair_request_message(source, prior_reply, diagnostics, other_skeletons);
         let (status, body_text) = self.send_anthropic_compatible(&message, file)?;
-        handle_response_anthropic_compatible(status, &body_text, file)
+        handle_response_anthropic_compatible(status, &body_text, file, self.verbose)
     }
 }
 
@@ -637,7 +664,7 @@ fn extract_anthropic_compatible_text(
     status: u16,
     body_json: &str,
     file: &str,
-) -> Result<(String, Option<TokenUsage>), FrontendError> {
+) -> Result<(String, Option<TokenUsage>, Option<String>), FrontendError> {
     let body: MessagesResponse = serde_json::from_str(body_json).map_err(|e| {
         FrontendError::Failed(format!("{file}: error: failed to parse Claude API response: {e}"))
     })?;
@@ -664,6 +691,16 @@ fn extract_anthropic_compatible_text(
         )));
     }
 
+    // A "thinking"-typed block's reasoning trace lives in its own
+    // `thinking` field, never `text` -- collected separately from the
+    // final-answer text below, purely for `-v` display (never touches
+    // parsing/validation).
+    let thinking = body
+        .content
+        .iter()
+        .find(|b| b.kind == "thinking")
+        .and_then(|b| b.thinking.clone());
+
     let text = body
         .content
         .into_iter()
@@ -680,19 +717,25 @@ fn extract_anthropic_compatible_text(
         output_tokens: u.output_tokens,
     });
 
-    Ok((text, usage))
+    Ok((text, usage, thinking))
 }
 
 /// Interpret one Anthropic-compatible response (HTTP status + raw JSON
 /// body) as either a compiled [`FrontendOutput`] or a [`FrontendError`].
-/// Pure and network-independent, same shape as every other provider's
-/// `handle_response`.
+/// Network-independent, same shape as every other provider's
+/// `handle_response` -- `verbose` (if true) prints the raw reply, and any
+/// real thinking trace the response carried, to stderr via
+/// `super::print_verbose_reply` as its only side effect.
 pub(super) fn handle_response_anthropic_compatible(
     status: u16,
     body_json: &str,
     file: &str,
+    verbose: bool,
 ) -> Result<FrontendOutput, FrontendError> {
-    let (text, usage) = extract_anthropic_compatible_text(status, body_json, file)?;
+    let (text, usage, thinking) = extract_anthropic_compatible_text(status, body_json, file)?;
+    if verbose {
+        super::print_verbose_reply(file, &text, thinking.as_deref());
+    }
     let (hir, diagnostics) = super::parse_envelope(&text, file)?;
     Ok(FrontendOutput { hir, diagnostics, usage })
 }
@@ -704,8 +747,12 @@ pub(super) fn handle_skeleton_response_anthropic_compatible(
     status: u16,
     body_json: &str,
     file: &str,
+    verbose: bool,
 ) -> Result<SkeletonOutput, FrontendError> {
-    let (text, usage) = extract_anthropic_compatible_text(status, body_json, file)?;
+    let (text, usage, thinking) = extract_anthropic_compatible_text(status, body_json, file)?;
+    if verbose {
+        super::print_verbose_reply(file, &text, thinking.as_deref());
+    }
     let (skeleton, diagnostics) = super::parse_skeleton_envelope(&text, file)?;
     Ok(SkeletonOutput { skeleton, diagnostics, usage })
 }
@@ -733,7 +780,7 @@ mod tests {
 
     #[test]
     fn missing_api_key_fails_fast_with_the_specs_hint() {
-        let err = GenericFrontend::from_config(&TEST_SPEC, None, None, None, None)
+        let err = GenericFrontend::from_config(&TEST_SPEC, None, None, None, None, false)
             .expect_err("no key should error");
         assert!(matches!(err, FrontendError::Failed(_)));
         assert!(err.to_string().contains("NATURALC_TEST_GENERIC_API_KEY"));
@@ -742,7 +789,7 @@ mod tests {
     #[test]
     fn present_api_key_constructs_with_the_specs_defaults() {
         let frontend =
-            GenericFrontend::from_config(&TEST_SPEC, Some("key".to_string()), None, None, None)
+            GenericFrontend::from_config(&TEST_SPEC, Some("key".to_string()), None, None, None, false)
                 .expect("a present key should construct a client");
         assert_eq!(frontend.base_url, TEST_SPEC.default_base_url);
         assert_eq!(frontend.model, TEST_SPEC.default_model);
@@ -822,7 +869,7 @@ mod tests {
         })
         .to_string();
 
-        let output = handle_response_openai_compatible(200, &body, "main.txt").expect("should succeed");
+        let output = handle_response_openai_compatible(200, &body, "main.txt", false).expect("should succeed");
         assert_eq!(output.hir.name, "main");
         assert!(output.diagnostics.is_empty());
         let usage = output.usage.expect("usage should be extracted");
@@ -841,7 +888,7 @@ mod tests {
         })
         .to_string();
 
-        let output = handle_response_openai_compatible(200, &body, "main.txt").expect("should succeed");
+        let output = handle_response_openai_compatible(200, &body, "main.txt", false).expect("should succeed");
         assert_eq!(output.diagnostics.len(), 1);
         assert!(!output.diagnostics[0].is_error());
         assert_eq!(output.diagnostics[0].message, "assumed defaults");
@@ -854,7 +901,7 @@ mod tests {
         })
         .to_string();
 
-        let err = handle_response_openai_compatible(401, &body, "main.txt").expect_err("401 should fail");
+        let err = handle_response_openai_compatible(401, &body, "main.txt", false).expect_err("401 should fail");
         assert!(err.to_string().contains("Incorrect API key provided"));
     }
 
@@ -866,7 +913,7 @@ mod tests {
         .to_string();
 
         let err =
-            handle_response_openai_compatible(200, &body, "main.txt").expect_err("truncation should fail");
+            handle_response_openai_compatible(200, &body, "main.txt", false).expect_err("truncation should fail");
         assert!(err.to_string().contains("length"));
     }
 
@@ -875,7 +922,7 @@ mod tests {
         let body = serde_json::json!({ "choices": [] }).to_string();
 
         let err =
-            handle_response_openai_compatible(200, &body, "main.txt").expect_err("no choices should fail");
+            handle_response_openai_compatible(200, &body, "main.txt", false).expect_err("no choices should fail");
         assert!(err.to_string().contains("no choices"));
     }
 
@@ -886,7 +933,7 @@ mod tests {
         })
         .to_string();
 
-        let err = handle_response_openai_compatible(200, &body, "main.txt")
+        let err = handle_response_openai_compatible(200, &body, "main.txt", false)
             .expect_err("null content should fail");
         assert!(err.to_string().contains("no text content"));
     }
@@ -898,14 +945,14 @@ mod tests {
         })
         .to_string();
 
-        let err = handle_response_openai_compatible(200, &body, "main.txt")
+        let err = handle_response_openai_compatible(200, &body, "main.txt", false)
             .expect_err("invalid HIR should fail");
         assert!(err.to_string().contains("main.txt"));
     }
 
     #[test]
     fn malformed_response_body_is_a_clear_parse_error() {
-        let err = handle_response_openai_compatible(200, "not even json", "main.txt")
+        let err = handle_response_openai_compatible(200, "not even json", "main.txt", false)
             .expect_err("malformed body should fail");
         assert!(err.to_string().contains("failed to parse"));
     }
@@ -937,7 +984,7 @@ mod tests {
         })
         .to_string();
 
-        let output = handle_skeleton_response_openai_compatible(200, &body, "main.txt")
+        let output = handle_skeleton_response_openai_compatible(200, &body, "main.txt", false)
             .expect("should succeed");
         assert_eq!(output.skeleton.name, "main");
         assert_eq!(output.skeleton.functions.len(), 1);
@@ -951,7 +998,7 @@ mod tests {
     fn skeleton_response_with_no_choices_is_an_error() {
         let body = serde_json::json!({ "choices": [] }).to_string();
 
-        let err = handle_skeleton_response_openai_compatible(200, &body, "main.txt")
+        let err = handle_skeleton_response_openai_compatible(200, &body, "main.txt", false)
             .expect_err("no choices should fail");
         assert!(err.to_string().contains("no choices"));
     }
@@ -963,7 +1010,7 @@ mod tests {
         })
         .to_string();
 
-        let err = handle_skeleton_response_openai_compatible(401, &body, "main.txt")
+        let err = handle_skeleton_response_openai_compatible(401, &body, "main.txt", false)
             .expect_err("401 should fail");
         assert!(err.to_string().contains("Incorrect API key provided"));
     }
@@ -975,7 +1022,7 @@ mod tests {
         })
         .to_string();
 
-        let err = handle_skeleton_response_openai_compatible(200, &body, "main.txt")
+        let err = handle_skeleton_response_openai_compatible(200, &body, "main.txt", false)
             .expect_err("truncation should fail");
         assert!(err.to_string().contains("length"));
     }
@@ -987,14 +1034,14 @@ mod tests {
         })
         .to_string();
 
-        let err = handle_skeleton_response_openai_compatible(200, &body, "main.txt")
+        let err = handle_skeleton_response_openai_compatible(200, &body, "main.txt", false)
             .expect_err("invalid skeleton should fail");
         assert!(err.to_string().contains("main.txt"));
     }
 
     #[test]
     fn skeleton_malformed_response_body_is_a_clear_parse_error() {
-        let err = handle_skeleton_response_openai_compatible(200, "not even json", "main.txt")
+        let err = handle_skeleton_response_openai_compatible(200, "not even json", "main.txt", false)
             .expect_err("malformed body should fail");
         assert!(err.to_string().contains("failed to parse"));
     }
@@ -1112,7 +1159,7 @@ mod tests {
     #[test]
     fn anthropic_present_api_key_constructs_with_the_specs_defaults() {
         let frontend =
-            GenericFrontend::from_config(&TEST_ANTHROPIC_SPEC, Some("sk-ant-test".to_string()), None, None, None)
+            GenericFrontend::from_config(&TEST_ANTHROPIC_SPEC, Some("sk-ant-test".to_string()), None, None, None, false)
                 .expect("a present key should construct a client");
         assert_eq!(frontend.base_url, TEST_ANTHROPIC_SPEC.default_base_url);
         assert_eq!(frontend.model, TEST_ANTHROPIC_SPEC.default_model);
@@ -1177,7 +1224,7 @@ mod tests {
         .to_string();
 
         let output =
-            handle_response_anthropic_compatible(200, &body, "main.txt").expect("should succeed");
+            handle_response_anthropic_compatible(200, &body, "main.txt", false).expect("should succeed");
         assert_eq!(output.hir.name, "main");
         assert!(output.diagnostics.is_empty());
         let usage = output.usage.expect("usage should be extracted");
@@ -1198,7 +1245,7 @@ mod tests {
         .to_string();
 
         let output =
-            handle_response_anthropic_compatible(200, &body, "main.txt").expect("should succeed");
+            handle_response_anthropic_compatible(200, &body, "main.txt", false).expect("should succeed");
         assert_eq!(output.diagnostics.len(), 1);
         assert!(!output.diagnostics[0].is_error());
         assert_eq!(output.diagnostics[0].message, "assumed defaults");
@@ -1217,8 +1264,40 @@ mod tests {
         .to_string();
 
         let output =
-            handle_response_anthropic_compatible(200, &body, "main.txt").expect("should succeed");
+            handle_response_anthropic_compatible(200, &body, "main.txt", false).expect("should succeed");
         assert_eq!(output.hir.name, "main");
+    }
+
+    #[test]
+    fn anthropic_a_thinking_block_is_captured_separately_from_the_final_text() {
+        let envelope = envelope_json(&hello_world_hir_json(), serde_json::json!([]));
+        let body = serde_json::json!({
+            "content": [
+                {"type": "thinking", "thinking": "reasoning about the input...", "signature": "abc"},
+                {"type": "text", "text": envelope},
+            ],
+            "stop_reason": "end_turn",
+        })
+        .to_string();
+
+        let (text, _usage, thinking) =
+            extract_anthropic_compatible_text(200, &body, "main.txt").expect("should extract");
+        assert_eq!(text, envelope);
+        assert_eq!(thinking.as_deref(), Some("reasoning about the input..."));
+    }
+
+    #[test]
+    fn anthropic_no_thinking_block_means_no_thinking_trace() {
+        let envelope = envelope_json(&hello_world_hir_json(), serde_json::json!([]));
+        let body = serde_json::json!({
+            "content": [{"type": "text", "text": envelope}],
+            "stop_reason": "end_turn",
+        })
+        .to_string();
+
+        let (_text, _usage, thinking) =
+            extract_anthropic_compatible_text(200, &body, "main.txt").expect("should extract");
+        assert_eq!(thinking, None);
     }
 
     #[test]
@@ -1229,7 +1308,7 @@ mod tests {
         })
         .to_string();
 
-        let err = handle_response_anthropic_compatible(401, &body, "main.txt")
+        let err = handle_response_anthropic_compatible(401, &body, "main.txt", false)
             .expect_err("401 should fail");
         assert!(err.to_string().contains("invalid x-api-key"));
     }
@@ -1242,7 +1321,7 @@ mod tests {
         })
         .to_string();
 
-        let err = handle_response_anthropic_compatible(200, &body, "main.txt")
+        let err = handle_response_anthropic_compatible(200, &body, "main.txt", false)
             .expect_err("truncation should fail");
         assert!(err.to_string().contains("max_tokens"));
     }
@@ -1255,7 +1334,7 @@ mod tests {
         })
         .to_string();
 
-        let err = handle_response_anthropic_compatible(200, &body, "main.txt")
+        let err = handle_response_anthropic_compatible(200, &body, "main.txt", false)
             .expect_err("no text block should fail");
         assert!(err.to_string().contains("no text content"));
     }
@@ -1268,14 +1347,14 @@ mod tests {
         })
         .to_string();
 
-        let err = handle_response_anthropic_compatible(200, &body, "main.txt")
+        let err = handle_response_anthropic_compatible(200, &body, "main.txt", false)
             .expect_err("invalid HIR should fail");
         assert!(err.to_string().contains("main.txt"));
     }
 
     #[test]
     fn anthropic_malformed_response_body_is_a_clear_parse_error() {
-        let err = handle_response_anthropic_compatible(200, "not even json", "main.txt")
+        let err = handle_response_anthropic_compatible(200, "not even json", "main.txt", false)
             .expect_err("malformed body should fail");
         assert!(err.to_string().contains("failed to parse"));
     }
@@ -1290,7 +1369,7 @@ mod tests {
         })
         .to_string();
 
-        let output = handle_skeleton_response_anthropic_compatible(200, &body, "main.txt")
+        let output = handle_skeleton_response_anthropic_compatible(200, &body, "main.txt", false)
             .expect("should succeed");
         assert_eq!(output.skeleton.name, "main");
         assert_eq!(output.skeleton.functions.len(), 1);
@@ -1308,7 +1387,7 @@ mod tests {
         })
         .to_string();
 
-        let err = handle_skeleton_response_anthropic_compatible(200, &body, "main.txt")
+        let err = handle_skeleton_response_anthropic_compatible(200, &body, "main.txt", false)
             .expect_err("truncation should fail");
         assert!(err.to_string().contains("max_tokens"));
     }
@@ -1320,7 +1399,7 @@ mod tests {
         })
         .to_string();
 
-        let err = handle_skeleton_response_anthropic_compatible(401, &body, "main.txt")
+        let err = handle_skeleton_response_anthropic_compatible(401, &body, "main.txt", false)
             .expect_err("401 should fail");
         assert!(err.to_string().contains("authentication_error"));
     }
@@ -1333,14 +1412,14 @@ mod tests {
         })
         .to_string();
 
-        let err = handle_skeleton_response_anthropic_compatible(200, &body, "main.txt")
+        let err = handle_skeleton_response_anthropic_compatible(200, &body, "main.txt", false)
             .expect_err("no text block should fail");
         assert!(err.to_string().contains("no text content"));
     }
 
     #[test]
     fn anthropic_skeleton_malformed_response_body_is_a_clear_parse_error() {
-        let err = handle_skeleton_response_anthropic_compatible(200, "not even json", "main.txt")
+        let err = handle_skeleton_response_anthropic_compatible(200, "not even json", "main.txt", false)
             .expect_err("malformed body should fail");
         assert!(err.to_string().contains("failed to parse"));
     }
@@ -1371,6 +1450,7 @@ mod tests {
             None,
             None,
             Some(Effort::Medium),
+            false,
         )
         .expect("a present key should construct a client");
 
@@ -1420,6 +1500,7 @@ mod tests {
             None,
             None,
             Some(Effort::High),
+            false,
         )
         .expect("a present key should construct a client");
 

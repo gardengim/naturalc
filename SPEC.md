@@ -96,7 +96,9 @@ naturalc <INPUT>... [-o <OUTPUT>]        # compile and link to executable
   --list-models          print known model(s) per provider and exit; no key or <INPUT> needed
   --effort <level>       low|medium|high reasoning effort, threaded to the provider's request
   --no-cache             bypass HIR caching for this invocation (always call the live frontend)
-  -v, --verbose          show pipeline stages, token usage
+  -v, --verbose          show pipeline stages, token usage, each raw model
+                         reply (and thinking trace, where the provider
+                         returns one -- see "Model Selection" §4)
 ```
 
 Multiple input files = multiple modules, linked together (symbol
@@ -694,6 +696,43 @@ all three providers' requests.
   the user may not know which provider they're about to hit when they
   pass it (e.g. auto-detected provider).
 
+### 4. `-v` prints each raw model reply and thinking trace (confirmed 2026-07-19)
+
+- **What:** with `-v`, every completed frontend call (skeleton, body, and
+  each semantic-repair retry) prints the model's raw reply text to
+  stderr as it happens (`naturalc: <file>: model reply:\n<text>`) --
+  not just the final aggregated token-usage summary at the end of the
+  run. Where the provider actually returns a reasoning/thinking trace,
+  it's printed first (`naturalc: <file>: model thinking:\n<text>`).
+  Real-time (printed the moment each call's response is parsed, from
+  inside the provider's own request/response code, mirroring
+  `CachingFrontend`'s existing `verbose: bool`-gated stderr precedent)
+  rather than batched at the end -- useful specifically because a single
+  call can take a minute or more.
+- **Per-provider thinking support, best-effort:**
+  - **Claude:** real thinking blocks (`{"type": "thinking", "thinking":
+    "..."}`) already come back in `content` whenever `thinking` is
+    requested (which it always is -- see §3) -- previously parsed and
+    discarded (only the `"type": "text"` block was ever read); now also
+    captured and surfaced.
+  - **Gemini:** needed a new request field, `thinkingConfig.
+    includeThoughts: true` (set whenever `thinkingConfig` itself is
+    constructed at all, i.e. whenever `--effort` is given -- see §3) --
+    without it, Gemini spends the thinking budget but returns no visible
+    trace. Response `parts` marked `"thought": true` are the reasoning
+    trace; the final-answer part is the first part *not* so marked
+    (previously just `.next()`'d the first part unconditionally, which
+    would have silently picked up a thought part as "the text" once
+    `includeThoughts` was enabled -- fixed as part of this change).
+  - **OpenAI:** no thinking output. `/v1/chat/completions` doesn't
+    expose a raw reasoning trace for reasoning models via this API --
+    documented as a known gap, not attempted.
+- **Threading:** `verbose: bool` added to `GenericFrontend` (shared by
+  Claude/OpenAI) and `GeminiFrontend`, set at construction from
+  `build_frontend`'s new `verbose` parameter (`main.rs` passes
+  `args.verbose`, same flag `-v` already gates every other verbose
+  output on).
+
 **Acceptance criteria:**
 - [x] `--model` overrides the default for all three providers; `CLAUDE_MODEL`
       env var works the same way `GEMINI_MODEL`/`OPENAI_MODEL` already do
@@ -719,7 +758,14 @@ all three providers' requests.
 - [x] `--effort` is parsed and threaded into all three providers' request
       construction (exact per-provider wire mapping resolved 2026-07-17 —
       see Open Questions §4)
-- [x] `cargo test` passes offline; none of the three sub-features requires a
+- [x] `-v` prints Claude's real thinking-block text and Gemini's
+      `includeThoughts`-marked reasoning trace, both offline-testable
+      with canned response JSON; OpenAI prints only the raw reply (no
+      thinking output -- documented gap, not a bug)
+- [x] A Gemini response with a thought-marked part never lets that
+      part's text leak into the parsed HIR (the final-answer part is
+      the first part *not* marked `thought: true`)
+- [x] `cargo test` passes offline; none of the four sub-features requires a
       live API key to test
 
 **Boundaries specific to this feature:**

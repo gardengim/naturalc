@@ -258,17 +258,35 @@ fn select_provider_from(
 /// request this frontend sends if given; `None` sends no effort-related
 /// field at all, preserving today's behavior exactly. Any other
 /// provider-specific overrides (base URL) always come from the environment.
+/// `verbose` (from `-v`) makes the constructed frontend print each raw
+/// model reply (and, where the provider actually returns one, its
+/// reasoning/thinking trace) to stderr as each call completes -- see
+/// `print_verbose_reply` below.
 pub fn build_frontend(
     provider: Provider,
     api_key: Option<String>,
     model: Option<String>,
     effort: Option<Effort>,
+    verbose: bool,
 ) -> Result<Box<dyn Frontend>, FrontendError> {
     match provider {
-        Provider::Claude => Ok(Box::new(ClaudeFrontend::from_env(api_key, model, effort)?)),
-        Provider::OpenAI => Ok(Box::new(OpenAIFrontend::from_env(api_key, model, effort)?)),
-        Provider::Gemini => Ok(Box::new(GeminiFrontend::from_env(api_key, model, effort)?)),
+        Provider::Claude => Ok(Box::new(ClaudeFrontend::from_env(api_key, model, effort, verbose)?)),
+        Provider::OpenAI => Ok(Box::new(OpenAIFrontend::from_env(api_key, model, effort, verbose)?)),
+        Provider::Gemini => Ok(Box::new(GeminiFrontend::from_env(api_key, model, effort, verbose)?)),
     }
+}
+
+/// Prints a completed call's raw reply (and reasoning/thinking trace, if
+/// the provider returned one) to stderr under `-v` -- shared formatting
+/// so all three providers look the same. Not gated on `verbose` itself
+/// (callers only call this when `self.verbose` is true) so it stays a
+/// plain, directly testable function rather than one more thing every
+/// call site has to remember to check.
+pub(crate) fn print_verbose_reply(file: &str, text: &str, thinking: Option<&str>) {
+    if let Some(thinking) = thinking {
+        eprintln!("naturalc: {file}: model thinking:\n{thinking}");
+    }
+    eprintln!("naturalc: {file}: model reply:\n{text}");
 }
 
 /// List known model(s) for `provider`, or for all three providers (in
@@ -878,7 +896,7 @@ mod tests {
         // the failure path is reachable and well-formed, not the specific
         // key state of this process (which the test doesn't control).
         for provider in [Provider::Claude, Provider::OpenAI, Provider::Gemini] {
-            match build_frontend(provider, None, None, None) {
+            match build_frontend(provider, None, None, None, false) {
                 Ok(_) => {} // a key happens to be set in this environment
                 Err(e) => assert!(!e.to_string().is_empty()),
             }
@@ -890,7 +908,7 @@ mod tests {
         // Regardless of this process's real env, an explicit key should
         // always be enough to construct successfully.
         for provider in [Provider::Claude, Provider::OpenAI, Provider::Gemini] {
-            let frontend = build_frontend(provider, Some("explicit-test-key".to_string()), None, None);
+            let frontend = build_frontend(provider, Some("explicit-test-key".to_string()), None, None, false);
             assert!(frontend.is_ok(), "explicit key should be sufficient for {provider:?}");
         }
     }
@@ -934,6 +952,7 @@ mod tests {
                 Some("explicit-test-key".to_string()),
                 None,
                 Some(Effort::Low),
+                false,
             );
             assert!(frontend.is_ok(), "effort should not block construction for {provider:?}");
         }

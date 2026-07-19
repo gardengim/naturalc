@@ -128,8 +128,9 @@ impl OpenAIFrontend {
         explicit_key: Option<String>,
         explicit_model: Option<String>,
         effort: Option<Effort>,
+        verbose: bool,
     ) -> Result<Self, FrontendError> {
-        GenericFrontend::from_env(&OPENAI_SPEC, explicit_key, explicit_model, effort).map(Self)
+        GenericFrontend::from_env(&OPENAI_SPEC, explicit_key, explicit_model, effort, verbose).map(Self)
     }
 
     #[cfg(test)]
@@ -139,7 +140,7 @@ impl OpenAIFrontend {
         model: Option<String>,
         effort: Option<Effort>,
     ) -> Result<Self, FrontendError> {
-        GenericFrontend::from_config(&OPENAI_SPEC, api_key, base_url, model, effort).map(Self)
+        GenericFrontend::from_config(&OPENAI_SPEC, api_key, base_url, model, effort, false).map(Self)
     }
 
     /// Dev/test hook: point at a different base URL (e.g. a local stub).

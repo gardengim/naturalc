@@ -107,6 +107,10 @@ pub struct GeminiFrontend {
     base_url: String,
     model: String,
     effort: Option<Effort>,
+    /// `-v`: print each raw model reply, and its thinking trace when one
+    /// comes back (only requested/returned when `effort` is set), to
+    /// stderr as each call completes. See `super::print_verbose_reply`.
+    verbose: bool,
 }
 
 impl GeminiFrontend {
@@ -120,11 +124,13 @@ impl GeminiFrontend {
         explicit_key: Option<String>,
         explicit_model: Option<String>,
         effort: Option<Effort>,
+        verbose: bool,
     ) -> Result<Self, FrontendError> {
         Self::from_config(
             explicit_key.or_else(|| std::env::var("GEMINI_API_KEY").ok()),
             explicit_model.or_else(|| std::env::var("GEMINI_MODEL").ok()),
             effort,
+            verbose,
         )
     }
 
@@ -132,6 +138,7 @@ impl GeminiFrontend {
         api_key: Option<String>,
         model: Option<String>,
         effort: Option<Effort>,
+        verbose: bool,
     ) -> Result<Self, FrontendError> {
         let api_key = api_key.ok_or_else(|| {
             FrontendError::Failed(
@@ -151,6 +158,7 @@ impl GeminiFrontend {
             base_url: DEFAULT_BASE_URL.to_string(),
             model: model.unwrap_or_else(|| DEFAULT_MODEL.to_string()),
             effort,
+            verbose,
         })
     }
 
@@ -162,6 +170,7 @@ impl GeminiFrontend {
             api_key: api_key.into(),
             base_url: base_url.into(),
             model: DEFAULT_MODEL.to_string(),
+            verbose: false,
             effort: None,
         }
     }
@@ -206,6 +215,12 @@ struct ThinkingConfig {
     thinking_budget: Option<u32>,
     #[serde(rename = "thinkingLevel", skip_serializing_if = "Option::is_none")]
     thinking_level: Option<&'static str>,
+    /// Asks Gemini to actually return its thinking trace as `thought:
+    /// true`-marked parts (see `ResponsePart`), instead of just spending
+    /// the budget silently -- only meaningful (and only set) alongside an
+    /// actual `effort`; surfaced under `-v` via `super::print_verbose_reply`.
+    #[serde(rename = "includeThoughts", skip_serializing_if = "Option::is_none")]
+    include_thoughts: Option<bool>,
 }
 
 /// Whether `model` belongs to Gemini's 3-generation lineup, which takes
@@ -224,11 +239,16 @@ fn is_gemini_3_generation(model: &str) -> bool {
 fn thinking_config_for(effort: Option<Effort>, model: &str) -> Option<ThinkingConfig> {
     let effort = effort?;
     Some(if is_gemini_3_generation(model) {
-        ThinkingConfig { thinking_budget: None, thinking_level: Some(effort.as_gemini_thinking_level()) }
+        ThinkingConfig {
+            thinking_budget: None,
+            thinking_level: Some(effort.as_gemini_thinking_level()),
+            include_thoughts: Some(true),
+        }
     } else {
         ThinkingConfig {
             thinking_budget: Some(effort.as_gemini_thinking_budget()),
             thinking_level: None,
+            include_thoughts: Some(true),
         }
     })
 }
@@ -285,6 +305,11 @@ struct CandidateContent {
 struct ResponsePart {
     #[serde(default)]
     text: Option<String>,
+    /// `true` on a thinking-trace part (only present when
+    /// `ThinkingConfig::include_thoughts` was set) -- distinguishes it
+    /// from the actual final-answer part, which never carries this field.
+    #[serde(default)]
+    thought: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -319,7 +344,7 @@ impl Frontend for GeminiFrontend {
     fn compile_to_skeleton(&self, source: &str, file: &str) -> Result<SkeletonOutput, FrontendError> {
         let message = super::skeleton_request_message(source);
         let (status, body_text) = self.send(&message, file)?;
-        handle_skeleton_response(status, &body_text, file)
+        handle_skeleton_response(status, &body_text, file, self.verbose)
     }
 
     fn compile_to_hir(
@@ -330,7 +355,7 @@ impl Frontend for GeminiFrontend {
     ) -> Result<FrontendOutput, FrontendError> {
         let message = super::body_request_message(source, other_skeletons);
         let (status, body_text) = self.send(&message, file)?;
-        handle_response(status, &body_text, file)
+        handle_response(status, &body_text, file, self.verbose)
     }
 
     /// Reuses `send`/`handle_skeleton_response` exactly -- only
@@ -346,7 +371,7 @@ impl Frontend for GeminiFrontend {
     ) -> Result<SkeletonOutput, FrontendError> {
         let message = super::repair_request_message(source, prior_reply, diagnostics, &[]);
         let (status, body_text) = self.send(&message, file)?;
-        handle_skeleton_response(status, &body_text, file)
+        handle_skeleton_response(status, &body_text, file, self.verbose)
     }
 
     /// Same rationale as [`Self::repair_skeleton`], one pass later.
@@ -360,15 +385,24 @@ impl Frontend for GeminiFrontend {
     ) -> Result<FrontendOutput, FrontendError> {
         let message = super::repair_request_message(source, prior_reply, diagnostics, other_skeletons);
         let (status, body_text) = self.send(&message, file)?;
-        handle_response(status, &body_text, file)
+        handle_response(status, &body_text, file, self.verbose)
     }
 }
 
 /// Status/finishReason handling shared by [`handle_response`] and
 /// [`handle_skeleton_response`] -- they differ only in which
 /// envelope-parsing function turns the returned text into a
-/// [`FrontendOutput`] vs a [`SkeletonOutput`].
-fn extract_text(status: u16, body_json: &str, file: &str) -> Result<(String, Option<TokenUsage>), FrontendError> {
+/// [`FrontendOutput`] vs a [`SkeletonOutput`]. The final-answer part is
+/// the first part *not* marked `thought: true`; every `thought: true`
+/// part's text is joined separately as the reasoning trace (only present
+/// at all when `ThinkingConfig::include_thoughts` was set, i.e. `effort`
+/// was given) -- purely for `-v` display via `super::print_verbose_reply`,
+/// never touches parsing/validation.
+fn extract_text(
+    status: u16,
+    body_json: &str,
+    file: &str,
+) -> Result<(String, Option<TokenUsage>, Option<String>), FrontendError> {
     let body: GenerateContentResponse = serde_json::from_str(body_json).map_err(|e| {
         FrontendError::Failed(format!("{file}: error: failed to parse Gemini API response: {e}"))
     })?;
@@ -399,9 +433,18 @@ fn extract_text(status: u16, body_json: &str, file: &str) -> Result<(String, Opt
         )));
     }
 
-    let text = candidate
-        .content
-        .and_then(|c| c.parts.into_iter().next())
+    let parts = candidate.content.map(|c| c.parts).unwrap_or_default();
+
+    let thinking: Vec<String> = parts
+        .iter()
+        .filter(|p| p.thought == Some(true))
+        .filter_map(|p| p.text.clone())
+        .collect();
+    let thinking = if thinking.is_empty() { None } else { Some(thinking.join("\n")) };
+
+    let text = parts
+        .into_iter()
+        .find(|p| p.thought != Some(true))
         .and_then(|p| p.text)
         .ok_or_else(|| {
             FrontendError::Failed(format!(
@@ -414,14 +457,24 @@ fn extract_text(status: u16, body_json: &str, file: &str) -> Result<(String, Opt
         output_tokens: u.candidates_token_count,
     });
 
-    Ok((text, usage))
+    Ok((text, usage, thinking))
 }
 
 /// Interpret one Gemini response as either a compiled [`FrontendOutput`] or
-/// a [`FrontendError`]. Pure and network-independent -- see the
-/// module-level doc comment.
-fn handle_response(status: u16, body_json: &str, file: &str) -> Result<FrontendOutput, FrontendError> {
-    let (text, usage) = extract_text(status, body_json, file)?;
+/// a [`FrontendError`]. Network-independent -- see the module-level doc
+/// comment. `verbose` (if true) prints the raw reply, and any real
+/// thinking trace the response carried, to stderr via
+/// `super::print_verbose_reply` as its only side effect.
+fn handle_response(
+    status: u16,
+    body_json: &str,
+    file: &str,
+    verbose: bool,
+) -> Result<FrontendOutput, FrontendError> {
+    let (text, usage, thinking) = extract_text(status, body_json, file)?;
+    if verbose {
+        super::print_verbose_reply(file, &text, thinking.as_deref());
+    }
     let (hir, diagnostics) = super::parse_envelope(&text, file)?;
     Ok(FrontendOutput { hir, diagnostics, usage })
 }
@@ -429,8 +482,16 @@ fn handle_response(status: u16, body_json: &str, file: &str) -> Result<FrontendO
 /// Pass 1's counterpart to [`handle_response`]: same status/finishReason
 /// handling, parses the reply into a [`ModuleSkeleton`] instead of a full
 /// [`Module`].
-fn handle_skeleton_response(status: u16, body_json: &str, file: &str) -> Result<SkeletonOutput, FrontendError> {
-    let (text, usage) = extract_text(status, body_json, file)?;
+fn handle_skeleton_response(
+    status: u16,
+    body_json: &str,
+    file: &str,
+    verbose: bool,
+) -> Result<SkeletonOutput, FrontendError> {
+    let (text, usage, thinking) = extract_text(status, body_json, file)?;
+    if verbose {
+        super::print_verbose_reply(file, &text, thinking.as_deref());
+    }
     let (skeleton, diagnostics) = super::parse_skeleton_envelope(&text, file)?;
     Ok(SkeletonOutput { skeleton, diagnostics, usage })
 }
@@ -452,14 +513,14 @@ mod tests {
 
     #[test]
     fn missing_api_key_fails_fast_with_a_helpful_message() {
-        let err = GeminiFrontend::from_config(None, None, None).expect_err("no key should error");
+        let err = GeminiFrontend::from_config(None, None, None, false).expect_err("no key should error");
         assert!(matches!(err, FrontendError::Failed(_)));
         assert!(err.to_string().contains("GEMINI_API_KEY"));
     }
 
     #[test]
     fn present_api_key_constructs_with_defaults() {
-        let frontend = GeminiFrontend::from_config(Some("test-key".to_string()), None, None)
+        let frontend = GeminiFrontend::from_config(Some("test-key".to_string()), None, None, false)
             .expect("a present key should construct a client");
         assert_eq!(frontend.base_url, DEFAULT_BASE_URL);
         assert_eq!(frontend.model, DEFAULT_MODEL);
@@ -472,6 +533,7 @@ mod tests {
             Some("test-key".to_string()),
             Some("gemini-flash".to_string()),
             None,
+            false,
         )
         .expect("should construct");
         assert_eq!(frontend.model, "gemini-flash");
@@ -480,7 +542,7 @@ mod tests {
     #[test]
     fn effort_override_is_honored() {
         let frontend =
-            GeminiFrontend::from_config(Some("test-key".to_string()), None, Some(Effort::High))
+            GeminiFrontend::from_config(Some("test-key".to_string()), None, Some(Effort::High), false)
                 .expect("should construct");
         assert_eq!(frontend.effort, Some(Effort::High));
     }
@@ -584,12 +646,14 @@ mod tests {
                 thinking_config: Some(ThinkingConfig {
                     thinking_budget: Some(Effort::Medium.as_gemini_thinking_budget()),
                     thinking_level: None,
+                    include_thoughts: Some(true),
                 }),
             },
         };
         let json: serde_json::Value = serde_json::to_value(&request).unwrap();
         assert_eq!(json["generationConfig"]["thinkingConfig"]["thinkingBudget"], 8192);
         assert!(json["generationConfig"]["thinkingConfig"].get("thinkingLevel").is_none());
+        assert_eq!(json["generationConfig"]["thinkingConfig"]["includeThoughts"], true);
     }
 
     #[test]
@@ -653,12 +717,54 @@ mod tests {
         })
         .to_string();
 
-        let output = handle_response(200, &body, "main.txt").expect("should succeed");
+        let output = handle_response(200, &body, "main.txt", false).expect("should succeed");
         assert_eq!(output.hir.name, "main");
         assert!(output.diagnostics.is_empty());
         let usage = output.usage.expect("usage should be extracted");
         assert_eq!(usage.input_tokens, 80);
         assert_eq!(usage.output_tokens, 30);
+    }
+
+    #[test]
+    fn a_thought_marked_part_is_skipped_for_the_final_answer_but_collected_separately() {
+        let envelope = envelope_json(&hello_world_hir_json(), serde_json::json!([]));
+        let body = serde_json::json!({
+            "candidates": [{
+                "content": {"parts": [
+                    {"text": "reasoning about the input...", "thought": true},
+                    {"text": envelope},
+                ], "role": "model"},
+                "finishReason": "STOP",
+            }],
+        })
+        .to_string();
+
+        let (text, _usage, thinking) =
+            extract_text(200, &body, "main.txt").expect("should extract");
+        assert_eq!(text, envelope);
+        assert_eq!(thinking.as_deref(), Some("reasoning about the input..."));
+
+        // The public handle_response entry point picks the same
+        // non-thought part -- a thought-marked part never leaks into the
+        // parsed HIR.
+        let output = handle_response(200, &body, "main.txt", false).expect("should succeed");
+        assert_eq!(output.hir.name, "main");
+    }
+
+    #[test]
+    fn no_thought_marked_part_means_no_thinking_trace() {
+        let envelope = envelope_json(&hello_world_hir_json(), serde_json::json!([]));
+        let body = serde_json::json!({
+            "candidates": [{
+                "content": {"parts": [{"text": envelope}], "role": "model"},
+                "finishReason": "STOP",
+            }],
+        })
+        .to_string();
+
+        let (_text, _usage, thinking) =
+            extract_text(200, &body, "main.txt").expect("should extract");
+        assert_eq!(thinking, None);
     }
 
     #[test]
@@ -675,7 +781,7 @@ mod tests {
         })
         .to_string();
 
-        let output = handle_response(200, &body, "main.txt").expect("should succeed");
+        let output = handle_response(200, &body, "main.txt", false).expect("should succeed");
         assert_eq!(output.diagnostics.len(), 1);
         assert!(!output.diagnostics[0].is_error());
         assert_eq!(output.diagnostics[0].message, "assumed defaults");
@@ -688,7 +794,7 @@ mod tests {
         })
         .to_string();
 
-        let err = handle_response(400, &body, "main.txt").expect_err("400 should fail");
+        let err = handle_response(400, &body, "main.txt", false).expect_err("400 should fail");
         assert!(err.to_string().contains("API key not valid"));
     }
 
@@ -702,7 +808,7 @@ mod tests {
         })
         .to_string();
 
-        let err = handle_response(200, &body, "main.txt").expect_err("truncation should fail");
+        let err = handle_response(200, &body, "main.txt", false).expect_err("truncation should fail");
         assert!(err.to_string().contains("MAX_TOKENS"));
     }
 
@@ -710,7 +816,7 @@ mod tests {
     fn response_with_no_candidates_is_an_error() {
         let body = serde_json::json!({ "candidates": [] }).to_string();
 
-        let err = handle_response(200, &body, "main.txt").expect_err("no candidates should fail");
+        let err = handle_response(200, &body, "main.txt", false).expect_err("no candidates should fail");
         assert!(err.to_string().contains("no candidates"));
     }
 
@@ -721,7 +827,7 @@ mod tests {
         })
         .to_string();
 
-        let err = handle_response(200, &body, "main.txt").expect_err("no parts should fail");
+        let err = handle_response(200, &body, "main.txt", false).expect_err("no parts should fail");
         assert!(err.to_string().contains("no text content"));
     }
 
@@ -735,13 +841,13 @@ mod tests {
         })
         .to_string();
 
-        let err = handle_response(200, &body, "main.txt").expect_err("invalid HIR should fail");
+        let err = handle_response(200, &body, "main.txt", false).expect_err("invalid HIR should fail");
         assert!(err.to_string().contains("main.txt"));
     }
 
     #[test]
     fn malformed_response_body_is_a_clear_parse_error() {
-        let err = handle_response(200, "not even json", "main.txt")
+        let err = handle_response(200, "not even json", "main.txt", false)
             .expect_err("malformed body should fail");
         assert!(err.to_string().contains("failed to parse"));
     }
@@ -776,7 +882,7 @@ mod tests {
         })
         .to_string();
 
-        let output = handle_skeleton_response(200, &body, "main.txt").expect("should succeed");
+        let output = handle_skeleton_response(200, &body, "main.txt", false).expect("should succeed");
         assert_eq!(output.skeleton.name, "main");
         assert_eq!(output.skeleton.functions.len(), 1);
         assert!(output.diagnostics.is_empty());
@@ -792,7 +898,7 @@ mod tests {
         })
         .to_string();
 
-        let err = handle_skeleton_response(400, &body, "main.txt").expect_err("400 should fail");
+        let err = handle_skeleton_response(400, &body, "main.txt", false).expect_err("400 should fail");
         assert!(err.to_string().contains("API key not valid"));
     }
 
@@ -806,7 +912,7 @@ mod tests {
         })
         .to_string();
 
-        let err = handle_skeleton_response(200, &body, "main.txt").expect_err("truncation should fail");
+        let err = handle_skeleton_response(200, &body, "main.txt", false).expect_err("truncation should fail");
         assert!(err.to_string().contains("MAX_TOKENS"));
     }
 
@@ -814,7 +920,7 @@ mod tests {
     fn skeleton_response_with_no_candidates_is_an_error() {
         let body = serde_json::json!({ "candidates": [] }).to_string();
 
-        let err = handle_skeleton_response(200, &body, "main.txt").expect_err("no candidates should fail");
+        let err = handle_skeleton_response(200, &body, "main.txt", false).expect_err("no candidates should fail");
         assert!(err.to_string().contains("no candidates"));
     }
 
@@ -828,13 +934,13 @@ mod tests {
         })
         .to_string();
 
-        let err = handle_skeleton_response(200, &body, "main.txt").expect_err("invalid skeleton should fail");
+        let err = handle_skeleton_response(200, &body, "main.txt", false).expect_err("invalid skeleton should fail");
         assert!(err.to_string().contains("main.txt"));
     }
 
     #[test]
     fn skeleton_malformed_response_body_is_a_clear_parse_error() {
-        let err = handle_skeleton_response(200, "not even json", "main.txt")
+        let err = handle_skeleton_response(200, "not even json", "main.txt", false)
             .expect_err("malformed body should fail");
         assert!(err.to_string().contains("failed to parse"));
     }

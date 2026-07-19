@@ -54,6 +54,7 @@ fn main() {
         args.api_key.clone(),
         model,
         args.effort,
+        args.verbose,
     ));
 
     if should_use_cache(&args) {
