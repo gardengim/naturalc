@@ -1,0 +1,19 @@
+{
+  "name": "alloc_basic",
+  "functions": [
+    {
+      "name": "main",
+      "params": [],
+      "ret_ty": "i64",
+      "body": [
+        {
+          "kind": "let",
+          "name": "p",
+          "ty": "ptr",
+          "value": { "kind": "alloc", "size": { "kind": "int_lit", "value": 8, "ty": "i64" }, "ty": "ptr" }
+        },
+        { "kind": "return", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } }
+      ]
+    }
+  ]
+}

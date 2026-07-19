@@ -234,6 +234,11 @@ pub enum Expr {
     /// for `ty` only) -- `Array`/`Adt`/`Owned`/`Box` have naturalc-
     /// specific layout a foreign function can't be assumed to understand.
     Extern { symbol: String, args: Vec<Expr>, param_tys: Vec<Ty>, ty: Ty },
+    /// Raw-allocates `size` bytes on the heap and produces a `Ty::Ptr`
+    /// pointer to it -- no header word, no live/freed sentinel (see
+    /// `Expr::Box`, which does write one; SPEC.md "Native Primitives,
+    /// Part 2"). `size` must be `Ty::I64`; `ty` must be `Ty::Ptr`.
+    Alloc { size: Box<Expr>, ty: Ty },
 }
 
 impl Expr {
@@ -255,7 +260,8 @@ impl Expr {
             | Expr::AdtField { ty, .. }
             | Expr::Box { ty, .. }
             | Expr::Unbox { ty, .. }
-            | Expr::Extern { ty, .. } => ty.clone(),
+            | Expr::Extern { ty, .. }
+            | Expr::Alloc { ty, .. } => ty.clone(),
         }
     }
 }
@@ -950,6 +956,7 @@ fn check_owned_moves<'a>(
         Expr::AdtTag { value, .. } | Expr::AdtField { value, .. } | Expr::Box { value, .. } => {
             check_owned_moves(value, moved, in_function, true)
         }
+        Expr::Alloc { size, .. } => check_owned_moves(size, moved, in_function, true),
     }
 }
 
@@ -1567,6 +1574,21 @@ fn validate_expr(
             if !is_extern_representable(ty) {
                 return Err(HirError::Semantic(format!(
                     "in function `{in_function}`: extern call return type {ty:?} is not representable across the extern boundary (only i64, f64, bool, str, unit are allowed)"
+                )));
+            }
+            Ok(())
+        }
+        Expr::Alloc { size, ty } => {
+            validate_expr(size, scope, local_sigs, import_sigs, adt_sigs, in_function)?;
+            if size.ty() != Ty::I64 {
+                return Err(HirError::Semantic(format!(
+                    "in function `{in_function}`: alloc size has type {:?}, expected i64",
+                    size.ty()
+                )));
+            }
+            if *ty != Ty::Ptr {
+                return Err(HirError::Semantic(format!(
+                    "in function `{in_function}`: alloc declared as {ty:?}, expected ptr"
                 )));
             }
             Ok(())

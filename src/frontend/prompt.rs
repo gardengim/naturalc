@@ -98,6 +98,7 @@ Expr is a tagged union on "kind", and every variant carries "ty":
   - { "kind": "box", "value": Expr, "ty": Ty } -- heap-allocates space for "value", stores it, and produces a pointer. "ty" must be { "box": <value's Ty> } or { "owned": <value's Ty> } (caller's choice -- see the "owned" Ty form above). Use this for a field typed "box"/"owned" in a VariantDef (see AdtDef above), or any time the input describes allocating/heap-allocating a value directly.
   - { "kind": "unbox", "value": Expr, "ty": Ty } -- dereferences a "box"- or "owned"-typed "value", reading the pointee. "ty" must equal the inner Ty of "value"'s type. Reading an "owned" value this way does NOT consume it -- unbox the same "owned" variable as many times as needed (e.g. repeatedly while walking a structure) before eventually freeing it.
   - { "kind": "extern", "symbol": string, "args": [Expr], "param_tys": [Ty], "ty": Ty } -- calls a native (C ABI) function named "symbol" directly, with the given argument/return types. "param_tys"/"ty" may ONLY be "i64", "f64", "bool", "str", or "unit" (return only, never inside "param_tys") -- never an array/ADT/box/owned type, since those have no meaning outside this compiler. You will essentially never write this yourself: it exists so a pre-compiled library file (declared in "imports" like any other function) can wrap a native function -- when the input describes calling a function that a library/"imports" entry already provides, call it the ordinary way ({ "kind": "call", "callee": <the imported name>, ... }), NOT with "extern" directly.
+  - { "kind": "alloc", "size": Expr, "ty": "ptr" } -- raw-allocates "size" ("i64", in bytes) bytes on the heap and produces a "ptr" pointer, with NONE of "box"/"owned"'s safety net (no header word, no double-free/use-after-free trap, no move-check -- see the "ptr" Ty form above). Prefer "box"/"owned" for a recursive data structure; reach for "alloc" only when the input specifically describes raw/manual memory manipulation (writing bytes at a computed offset into a buffer you manage yourself).
 
 Arrays are read-only once built: there is no syntax for reassigning a single element (no "array[i] = x"). To change what an array holds, build and assign a whole new array value. ADTs are the same way: there is no syntax for reassigning a single field (no "base.field = x"); build and assign a whole new ADT value instead.
 
@@ -833,6 +834,7 @@ fn expr_kind_name(expr: &Expr) -> &'static str {
         Expr::Unbox { .. } => "unbox",
         Expr::Unary { .. } => "unary",
         Expr::Extern { .. } => "extern",
+        Expr::Alloc { .. } => "alloc",
     }
 }
 
@@ -947,6 +949,7 @@ mod tests {
                 param_tys: vec![Ty::F64],
                 ty: Ty::F64,
             },
+            Expr::Alloc { size: Box::new(Expr::IntLit { value: 8, ty: Ty::I64 }), ty: Ty::Ptr },
         ]
     }
 

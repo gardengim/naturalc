@@ -3909,18 +3909,35 @@ validate" posture as every other intrinsic. Lowers to a single
 mechanism, untouched by this task).
 
 **Acceptance criteria:**
-- [ ] `Expr::Alloc` parses; `size` must type-check as `I64`; the
+- [x] `Expr::Alloc` parses; `size` must type-check as `I64`; the
       expression's own type is `Ty::Ptr`
-- [ ] A non-`I64` `size` is a semantic error at validation, with its own
+- [x] A non-`I64` `size` is a semantic error at validation, with its own
       malformed-fixture test
-- [ ] `lower.rs` emits a correct `malloc` call for `Expr::Alloc`, with no
+- [x] `lower.rs` emits a correct `malloc` call for `Expr::Alloc`, with no
       header word written -- at least one lowering test
-- [ ] `cargo test` offline-green; clippy clean
+- [x] `cargo test` offline-green; clippy clean
 
 **Dependencies:** Task 72.
 **Files likely touched:** `src/hir.rs`, `src/lower.rs`,
 `tests/hir_validate.rs`, `tests/fixtures/*`.
 **Estimated scope:** S
+
+**Implementation note:** kept the name `Expr::Alloc` -- the
+`Expr::Box`-rename hadn't landed. Added `ty: Ty` to the variant (not in
+SPEC.md's pseudocode shape) for consistency with every other `Expr`
+variant's documented "always carries its own result type" invariant;
+validated to always equal `Ty::Ptr`, same redundant-but-checked pattern
+`IntLit`/`Box`/`Unbox`/`Extern` already use. Same forcing-match pattern
+as Task 72: adding `Expr::Alloc` broke 6 exhaustive matches across
+`hir.rs` (`check_owned_moves`) and `lower.rs` (`lower_expr`'s real
+codegen, plus `expr_uses_dealloc`/`expr_uses_to_str`/`expr_uses_concat`/
+`expr_uses_box`'s gating walks) and `prompt.rs` (`expr_kind_name` +
+real `"alloc"` doc text) -- all fixed in this commit, not deferred.
+Added a new `module_uses_alloc`/`stmt_uses_alloc`/`expr_uses_alloc`
+gate (parallel to `module_uses_box`) OR'd into the `malloc` declare
+condition, kept separate from `expr_uses_box` rather than folding
+`Alloc` into its meaning -- `box` and raw `alloc` are different
+features that happen to share `malloc` as an implementation detail.
 
 ---
 

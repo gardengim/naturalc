@@ -146,7 +146,11 @@ pub fn lower_module(module: &Module) -> Result<String, LowerError> {
     // assert "no malloc anywhere in the IR" as their proof that arrays/
     // structs/ADTs-without-`box` never heap-allocate, so an unconditional
     // declaration would make that assertion meaningless.
-    if module_uses_box(module) || module_uses_to_str(module) || module_uses_concat(module) {
+    if module_uses_box(module)
+        || module_uses_alloc(module)
+        || module_uses_to_str(module)
+        || module_uses_concat(module)
+    {
         out.push_str("declare ptr @malloc(i64)\n");
     }
     // Backs the `free` intrinsic (SPEC.md "Memory Control", resolving
@@ -1193,6 +1197,12 @@ fn lower_expr(
             ));
             Ok(dest)
         }
+        Expr::Alloc { size, .. } => {
+            let size_operand = lower_expr(size, ctx, instructions, reg, locals)?;
+            let dest = next_reg(reg);
+            instructions.push(format!("  {dest} = call ptr @malloc(i64 {size_operand})"));
+            Ok(dest)
+        }
     }
 }
 
@@ -1394,6 +1404,53 @@ fn next_reg(reg: &mut usize) -> String {
     format!("%t{}", next_id(reg))
 }
 
+/// Whether any function body in `module` contains an `Expr::Alloc` --
+/// used, alongside `module_uses_box`, to decide whether `malloc` needs
+/// declaring at all (see `lower_module`; SPEC.md "Native Primitives,
+/// Part 2"). Kept as its own named gate rather than folded into
+/// `module_uses_box`'s meaning, since `box` and raw `alloc` are
+/// different features that happen to share `malloc` as an implementation
+/// detail.
+fn module_uses_alloc(module: &Module) -> bool {
+    module
+        .functions
+        .iter()
+        .any(|f| f.body.iter().any(stmt_uses_alloc))
+}
+
+fn stmt_uses_alloc(stmt: &Stmt) -> bool {
+    match stmt {
+        Stmt::Expr { expr } | Stmt::Let { value: expr, .. } | Stmt::Assign { value: expr, .. } => {
+            expr_uses_alloc(expr)
+        }
+        Stmt::Defer { expr } => expr_uses_alloc(expr),
+        Stmt::Return { value: Some(expr) } => expr_uses_alloc(expr),
+        Stmt::Return { value: None } | Stmt::Label { .. } | Stmt::Jump { .. } => false,
+        Stmt::CondJump { cond, .. } => expr_uses_alloc(cond),
+    }
+}
+
+fn expr_uses_alloc(expr: &Expr) -> bool {
+    match expr {
+        Expr::Alloc { .. } => true,
+        Expr::IntLit { .. }
+        | Expr::FloatLit { .. }
+        | Expr::BoolLit { .. }
+        | Expr::StrLit { .. }
+        | Expr::Var { .. } => false,
+        Expr::Call { args, .. } | Expr::ArrayLit { elements: args, .. } | Expr::Extern { args, .. } => {
+            args.iter().any(expr_uses_alloc)
+        }
+        Expr::Binary { lhs, rhs, .. } => expr_uses_alloc(lhs) || expr_uses_alloc(rhs),
+        Expr::Unary { value, .. } => expr_uses_alloc(value),
+        Expr::Index { array, index, .. } => expr_uses_alloc(array) || expr_uses_alloc(index),
+        Expr::AdtLit { fields, .. } => fields.iter().any(|f| expr_uses_alloc(&f.value)),
+        Expr::AdtTag { value, .. } | Expr::AdtField { value, .. } | Expr::Unbox { value, .. } | Expr::Box { value, .. } => {
+            expr_uses_alloc(value)
+        }
+    }
+}
+
 /// Whether any function body in `module` contains a `box` expression
 /// anywhere in its expression trees -- used to decide whether `malloc`
 /// needs declaring at all (see `lower_module`).
@@ -1447,6 +1504,7 @@ fn expr_uses_dealloc(expr: &Expr) -> bool {
         | Expr::AdtField { value, .. }
         | Expr::Unbox { value, .. }
         | Expr::Box { value, .. } => expr_uses_dealloc(value),
+        Expr::Alloc { size, .. } => expr_uses_dealloc(size),
     }
 }
 
@@ -1496,6 +1554,7 @@ fn expr_uses_to_str(expr: &Expr) -> bool {
         | Expr::AdtField { value, .. }
         | Expr::Unbox { value, .. }
         | Expr::Box { value, .. } => expr_uses_to_str(value),
+        Expr::Alloc { size, .. } => expr_uses_to_str(size),
     }
 }
 
@@ -1542,6 +1601,7 @@ fn expr_uses_concat(expr: &Expr) -> bool {
         | Expr::AdtField { value, .. }
         | Expr::Unbox { value, .. }
         | Expr::Box { value, .. } => expr_uses_concat(value),
+        Expr::Alloc { size, .. } => expr_uses_concat(size),
     }
 }
 
@@ -1575,6 +1635,7 @@ fn expr_uses_box(expr: &Expr) -> bool {
         Expr::AdtTag { value, .. } | Expr::AdtField { value, .. } | Expr::Unbox { value, .. } => {
             expr_uses_box(value)
         }
+        Expr::Alloc { size, .. } => expr_uses_box(size),
     }
 }
 
@@ -1766,6 +1827,18 @@ mod tests {
 
         assert!(ir.contains("  call void @log(ptr @.str.0)"));
         assert!(!ir.contains("= call void @log"));
+    }
+
+    #[test]
+    fn alloc_lowers_to_a_bare_malloc_call_with_no_header_word() {
+        let module = fixture_module("alloc_basic.nir");
+        let ir = lower_module(&module).expect("should lower");
+
+        assert!(ir.contains("declare ptr @malloc(i64)"));
+        assert!(ir.contains("call ptr @malloc(i64 8)"));
+        // Contrast with `box`: no `store i64 1, ptr ...` liveness sentinel
+        // anywhere -- raw `alloc` writes no header at all.
+        assert!(!ir.contains("store i64 1"));
     }
 
     #[test]

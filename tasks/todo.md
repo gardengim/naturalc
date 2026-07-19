@@ -328,7 +328,7 @@ unblock Part 4b (byte-level access still missing -- separate follow-up).
 Details, acceptance criteria, and verification per task: `tasks/plan.md`.
 
 - [x] Task 72: `hir.rs` -- `Ty::Ptr` (S)
-- [ ] Task 73: `hir.rs`/`lower.rs` -- `Expr::Alloc` (S) -- depends on
+- [x] Task 73: `hir.rs`/`lower.rs` -- `Expr::Alloc` (S) -- depends on
       Task 72
 - [ ] Task 74: `hir.rs`/`lower.rs` -- `Expr::Load` + `Stmt::Store` (M)
       -- depends on Task 73

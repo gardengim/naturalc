@@ -738,6 +738,21 @@ fn module_without_main_still_validates_semantically() {
 }
 
 #[test]
+fn alloc_with_a_non_i64_size_is_a_semantic_error() {
+    let json = fixture("malformed_alloc_non_i64_size.nir");
+    let err = hir::parse_module(&json).expect_err("a bool alloc size should fail validation");
+
+    assert!(matches!(err, HirError::Semantic(_)));
+    assert!(err.to_string().contains("alloc size"));
+}
+
+#[test]
+fn alloc_basic_fixture_parses_and_validates() {
+    let json = fixture("alloc_basic.nir");
+    hir::parse_module(&json).expect("alloc_basic fixture should parse and validate");
+}
+
+#[test]
 fn ty_ptr_is_representable_as_a_param_return_array_element_and_adt_field() {
     // SPEC.md "Native Primitives, Part 2": `Ty::Ptr` is a raw, untyped
     // pointer with none of `Ty::Box`/`Ty::Owned`'s safety net -- this only
