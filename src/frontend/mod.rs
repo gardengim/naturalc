@@ -276,17 +276,26 @@ pub fn build_frontend(
     }
 }
 
-/// Prints a completed call's raw reply (and reasoning/thinking trace, if
-/// the provider returned one) to stderr under `-v` -- shared formatting
-/// so all three providers look the same. Not gated on `verbose` itself
-/// (callers only call this when `self.verbose` is true) so it stays a
-/// plain, directly testable function rather than one more thing every
-/// call site has to remember to check.
-pub(crate) fn print_verbose_reply(file: &str, text: &str, thinking: Option<&str>) {
+/// Prints a completed call's raw reply (and reasoning/thinking trace and
+/// token usage, where available) to stderr under `-v` -- shared
+/// formatting so all three providers look the same. Not gated on
+/// `verbose` itself (callers only call this when `self.verbose` is true)
+/// so it stays a plain, directly testable function rather than one more
+/// thing every call site has to remember to check. `usage` is per-call
+/// (this one skeleton/body/repair request), distinct from `main.rs`'s
+/// `report_token_usage`, which prints the aggregated total across every
+/// call once the whole compile finishes.
+pub(crate) fn print_verbose_reply(file: &str, text: &str, thinking: Option<&str>, usage: Option<TokenUsage>) {
     if let Some(thinking) = thinking {
         eprintln!("naturalc: {file}: model thinking:\n{thinking}");
     }
     eprintln!("naturalc: {file}: model reply:\n{text}");
+    if let Some(usage) = usage {
+        eprintln!(
+            "naturalc: {file}: token usage: {} input, {} output",
+            usage.input_tokens, usage.output_tokens
+        );
+    }
 }
 
 /// List known model(s) for `provider`, or for all three providers (in

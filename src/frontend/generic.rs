@@ -447,7 +447,7 @@ pub(super) fn handle_response_openai_compatible(
 ) -> Result<FrontendOutput, FrontendError> {
     let (text, usage) = extract_openai_compatible_text(status, body_json, file)?;
     if verbose {
-        super::print_verbose_reply(file, &text, None);
+        super::print_verbose_reply(file, &text, None, usage);
     }
     let (hir, diagnostics) = super::parse_envelope(&text, file)?;
     Ok(FrontendOutput { hir, diagnostics, usage })
@@ -464,7 +464,7 @@ pub(super) fn handle_skeleton_response_openai_compatible(
 ) -> Result<SkeletonOutput, FrontendError> {
     let (text, usage) = extract_openai_compatible_text(status, body_json, file)?;
     if verbose {
-        super::print_verbose_reply(file, &text, None);
+        super::print_verbose_reply(file, &text, None, usage);
     }
     let (skeleton, diagnostics) = super::parse_skeleton_envelope(&text, file)?;
     Ok(SkeletonOutput { skeleton, diagnostics, usage })
@@ -734,7 +734,7 @@ pub(super) fn handle_response_anthropic_compatible(
 ) -> Result<FrontendOutput, FrontendError> {
     let (text, usage, thinking) = extract_anthropic_compatible_text(status, body_json, file)?;
     if verbose {
-        super::print_verbose_reply(file, &text, thinking.as_deref());
+        super::print_verbose_reply(file, &text, thinking.as_deref(), usage);
     }
     let (hir, diagnostics) = super::parse_envelope(&text, file)?;
     Ok(FrontendOutput { hir, diagnostics, usage })
@@ -751,7 +751,7 @@ pub(super) fn handle_skeleton_response_anthropic_compatible(
 ) -> Result<SkeletonOutput, FrontendError> {
     let (text, usage, thinking) = extract_anthropic_compatible_text(status, body_json, file)?;
     if verbose {
-        super::print_verbose_reply(file, &text, thinking.as_deref());
+        super::print_verbose_reply(file, &text, thinking.as_deref(), usage);
     }
     let (skeleton, diagnostics) = super::parse_skeleton_envelope(&text, file)?;
     Ok(SkeletonOutput { skeleton, diagnostics, usage })

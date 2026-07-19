@@ -473,7 +473,7 @@ fn handle_response(
 ) -> Result<FrontendOutput, FrontendError> {
     let (text, usage, thinking) = extract_text(status, body_json, file)?;
     if verbose {
-        super::print_verbose_reply(file, &text, thinking.as_deref());
+        super::print_verbose_reply(file, &text, thinking.as_deref(), usage);
     }
     let (hir, diagnostics) = super::parse_envelope(&text, file)?;
     Ok(FrontendOutput { hir, diagnostics, usage })
@@ -490,7 +490,7 @@ fn handle_skeleton_response(
 ) -> Result<SkeletonOutput, FrontendError> {
     let (text, usage, thinking) = extract_text(status, body_json, file)?;
     if verbose {
-        super::print_verbose_reply(file, &text, thinking.as_deref());
+        super::print_verbose_reply(file, &text, thinking.as_deref(), usage);
     }
     let (skeleton, diagnostics) = super::parse_skeleton_envelope(&text, file)?;
     Ok(SkeletonOutput { skeleton, diagnostics, usage })

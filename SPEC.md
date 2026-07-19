@@ -696,19 +696,22 @@ all three providers' requests.
   the user may not know which provider they're about to hit when they
   pass it (e.g. auto-detected provider).
 
-### 4. `-v` prints each raw model reply and thinking trace (confirmed 2026-07-19)
+### 4. `-v` prints each raw model reply, thinking trace, and per-call token usage (confirmed 2026-07-19)
 
 - **What:** with `-v`, every completed frontend call (skeleton, body, and
-  each semantic-repair retry) prints the model's raw reply text to
-  stderr as it happens (`naturalc: <file>: model reply:\n<text>`) --
-  not just the final aggregated token-usage summary at the end of the
-  run. Where the provider actually returns a reasoning/thinking trace,
-  it's printed first (`naturalc: <file>: model thinking:\n<text>`).
-  Real-time (printed the moment each call's response is parsed, from
-  inside the provider's own request/response code, mirroring
-  `CachingFrontend`'s existing `verbose: bool`-gated stderr precedent)
-  rather than batched at the end -- useful specifically because a single
-  call can take a minute or more.
+  each semantic-repair retry) prints, to stderr, as it happens: the
+  model's thinking trace if one came back, then its raw reply text
+  (`naturalc: <file>: model reply:\n<text>`), then that one call's own
+  token usage (`naturalc: <file>: token usage: <in> input, <out>
+  output`). This is *in addition to*, not instead of,
+  `report_token_usage`'s existing end-of-run aggregate total across
+  every call the whole compile made -- the per-call line answers "what
+  did *this* request cost," the aggregate answers "what did the whole
+  compile cost." Real-time (printed the moment each call's response is
+  parsed, from inside the provider's own request/response code,
+  mirroring `CachingFrontend`'s existing `verbose: bool`-gated stderr
+  precedent) rather than batched at the end -- useful specifically
+  because a single call can take a minute or more.
 - **Per-provider thinking support, best-effort:**
   - **Claude:** real thinking blocks (`{"type": "thinking", "thinking":
     "..."}`) already come back in `content` whenever `thinking` is
