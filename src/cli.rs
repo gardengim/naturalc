@@ -73,6 +73,28 @@ pub struct Args {
     /// Print pipeline stage timings and token usage
     #[arg(short = 'v', long = "verbose")]
     pub verbose: bool,
+
+    /// Native library to link (clang `-l` semantics, e.g. `-l curl`
+    /// links `libcurl`). Pure passthrough to the underlying `clang`
+    /// invocation -- naturalc performs no verification that the named
+    /// library actually provides whatever `extern` symbols a module
+    /// declares (SPEC.md "Native Primitives, Part 5"). Repeatable.
+    #[arg(short = 'l', long = "link-lib")]
+    pub link_libs: Vec<String>,
+
+    /// Native library search path (clang `-L` semantics). Pure
+    /// passthrough, same as `-l`. Repeatable.
+    #[arg(short = 'L', long = "link-search")]
+    pub link_search_dirs: Vec<PathBuf>,
+
+    /// Search path for resolving a compile-input filename that isn't
+    /// found as given (generic path search, same semantics as a C
+    /// compiler's header search path -- not discovery-by-import-name,
+    /// no assumed file pairing, no bundling format; SPEC.md "Native
+    /// Primitives, Part 5" -- naturalc is not a build system).
+    /// Repeatable.
+    #[arg(short = 'I', long = "include")]
+    pub include_dirs: Vec<PathBuf>,
 }
 
 impl std::fmt::Debug for Args {
@@ -130,6 +152,30 @@ mod tests {
         assert!(!args.no_cache);
         assert!(!args.verbose);
         assert_eq!(args.effort, None);
+        assert!(args.link_libs.is_empty());
+        assert!(args.link_search_dirs.is_empty());
+        assert!(args.include_dirs.is_empty());
+    }
+
+    #[test]
+    fn repeated_link_lib_flags_parse_in_order() {
+        let args = parse(&["input.txt", "-l", "foo", "-l", "bar"]);
+        assert_eq!(args.link_libs, vec!["foo".to_string(), "bar".to_string()]);
+    }
+
+    #[test]
+    fn repeated_link_search_dir_flags_parse_in_order() {
+        let args = parse(&["input.txt", "-L", "dir1", "-L", "dir2"]);
+        assert_eq!(
+            args.link_search_dirs,
+            vec![PathBuf::from("dir1"), PathBuf::from("dir2")]
+        );
+    }
+
+    #[test]
+    fn repeated_include_dir_flags_parse_in_order() {
+        let args = parse(&["input.txt", "-I", "dir1", "-I", "dir2"]);
+        assert_eq!(args.include_dirs, vec![PathBuf::from("dir1"), PathBuf::from("dir2")]);
     }
 
     #[test]

@@ -453,6 +453,9 @@ mod tests {
             effort: None,
             no_cache,
             verbose: false,
+            link_libs: vec![],
+            link_search_dirs: vec![],
+            include_dirs: vec![],
         }
     }
 

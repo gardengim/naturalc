@@ -311,7 +311,7 @@ inputs with an explicitly paired `ModuleSkeleton` `.nir` for
 validation -- zero compiler-imposed naming/pairing convention. Details,
 acceptance criteria, and verification per task: `tasks/plan.md`.
 
-- [ ] Task 69: `cli.rs` -- `-l`/`-L`/`-I` flags (S)
+- [x] Task 69: `cli.rs` -- `-l`/`-L`/`-I` flags (S)
 - [ ] Task 70: `link.rs` -- `-l`/`-L` passthrough (S) -- depends on
       Task 69
 - [ ] Task 71: `main.rs` -- raw `.ll` input + paired-skeleton validation

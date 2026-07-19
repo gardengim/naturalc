@@ -3692,15 +3692,21 @@ All three are `Vec<...>`, repeatable, no validation beyond clap's own
 (existence/content checked later, not at parse time).
 
 **Acceptance criteria:**
-- [ ] `-l foo -l bar` parses to `["foo", "bar"]`, order preserved
-- [ ] `-L dir1 -L dir2` and `-I dir1 -I dir2` likewise
-- [ ] Omitting all three flags parses to empty vecs, no behavior change
+- [x] `-l foo -l bar` parses to `["foo", "bar"]`, order preserved
+- [x] `-L dir1 -L dir2` and `-I dir1 -I dir2` likewise
+- [x] Omitting all three flags parses to empty vecs, no behavior change
       from today
-- [ ] `cargo test` offline-green; clippy clean
+- [x] `cargo test` offline-green; clippy clean
 
 **Dependencies:** none.
 **Files likely touched:** `src/cli.rs`.
 **Estimated scope:** S
+
+**Implementation note:** `link_libs: Vec<String>`, `link_search_dirs`/
+`include_dirs: Vec<PathBuf>`. `main.rs`'s test-only `Args` constructor
+(`args_with_no_cache`) needed the three new fields too. `cargo test`:
+227 lib (+3) + 6 bin + 7 `cli_flags` + 43 `e2e_backend` + 86
+`hir_validate` = 369 passed; clippy clean.
 
 ---
 
