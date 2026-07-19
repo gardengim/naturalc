@@ -693,6 +693,10 @@ all three providers' requests.
       provider, unit-tested with canned JSON, no live network call
       needed to test); with no key, falls back to the static default
       entry -- both paths offline-verifiable
+- [x] Live check (user-run): confirmed 2026-07-19 against a real
+      `GEMINI_API_KEY` -- `--list-models --provider=gemini` returned
+      Gemini's real, current model lineup (including `gemini-3.5-flash`,
+      `gemini-3-flash-preview`, etc.), not just the hardcoded default
 - [x] `--effort` is parsed and threaded into all three providers' request
       construction (exact per-provider wire mapping resolved 2026-07-17 —
       see Open Questions §4)
