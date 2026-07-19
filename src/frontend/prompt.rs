@@ -97,6 +97,7 @@ Expr is a tagged union on "kind", and every variant carries "ty":
   - { "kind": "adt_field", "value": Expr, "variant": string, "field": string, "ty": Ty } -- reads one field out of "value", ASSUMING its runtime variant is "variant" (only use this after an "adt_tag" check has confirmed that, or when the input guarantees it structurally). "value" must be ADT-typed; "variant" must be declared on that ADT; "field" must exist on that variant; "ty" must equal that field's declared type.
   - { "kind": "box", "value": Expr, "ty": Ty } -- heap-allocates space for "value", stores it, and produces a pointer. "ty" must be { "box": <value's Ty> } or { "owned": <value's Ty> } (caller's choice -- see the "owned" Ty form above). Use this for a field typed "box"/"owned" in a VariantDef (see AdtDef above), or any time the input describes allocating/heap-allocating a value directly.
   - { "kind": "unbox", "value": Expr, "ty": Ty } -- dereferences a "box"- or "owned"-typed "value", reading the pointee. "ty" must equal the inner Ty of "value"'s type. Reading an "owned" value this way does NOT consume it -- unbox the same "owned" variable as many times as needed (e.g. repeatedly while walking a structure) before eventually freeing it.
+  - { "kind": "extern", "symbol": string, "args": [Expr], "param_tys": [Ty], "ty": Ty } -- calls a native (C ABI) function named "symbol" directly, with the given argument/return types. "param_tys"/"ty" may ONLY be "i64", "f64", "bool", "str", or "unit" (return only, never inside "param_tys") -- never an array/ADT/box/owned type, since those have no meaning outside this compiler. You will essentially never write this yourself: it exists so a pre-compiled library file (declared in "imports" like any other function) can wrap a native function -- when the input describes calling a function that a library/"imports" entry already provides, call it the ordinary way ({ "kind": "call", "callee": <the imported name>, ... }), NOT with "extern" directly.
 
 Arrays are read-only once built: there is no syntax for reassigning a single element (no "array[i] = x"). To change what an array holds, build and assign a whole new array value. ADTs are the same way: there is no syntax for reassigning a single field (no "base.field = x"); build and assign a whole new ADT value instead.
 
@@ -575,6 +576,26 @@ Example -- input: "Double 21 using the math module and print the result." (Pass 
   }
 }
 
+Example -- shape of a pre-compiled library file (e.g. "lib/std/math.json") -- you will not be asked to produce this from natural-language input; shown so "extern"'s shape is concrete. A caller of this library uses "sqrt_f64" the ordinary way, via "imports" + "call", exactly like the "double" example above -- never with "kind": "extern" directly.
+{
+  "diagnostics": [],
+  "hir": {
+    "name": "math",
+    "exports": [ "sqrt_f64" ],
+    "imports": [],
+    "functions": [
+      {
+        "name": "sqrt_f64",
+        "params": [ { "name": "x", "ty": "f64" } ],
+        "ret_ty": "f64",
+        "body": [
+          { "kind": "return", "value": { "kind": "extern", "symbol": "sqrt", "args": [ { "kind": "var", "name": "x", "ty": "f64" } ], "param_tys": [ "f64" ], "ty": "f64" } }
+        ]
+      }
+    ]
+  }
+}
+
 Example -- input: "asdkfj qwer 1234 blah blah" (incomprehensible)
 {
   "diagnostics": [ { "severity": "error", "message": "Input does not describe a program -- no recognizable action, computation, or output was stated." } ],
@@ -801,9 +822,6 @@ fn expr_kind_name(expr: &Expr) -> &'static str {
         Expr::Box { .. } => "box",
         Expr::Unbox { .. } => "unbox",
         Expr::Unary { .. } => "unary",
-        // Task 56/57 (HIR/lowering only): this arm is required for
-        // exhaustiveness, but `every_expr()`/SYSTEM_PROMPT's prose are
-        // deliberately not updated yet -- see Task 60.
         Expr::Extern { .. } => "extern",
     }
 }
@@ -911,6 +929,12 @@ mod tests {
                     ty: Ty::Box(Box::new(Ty::Adt("Point".to_string()))),
                 }),
                 ty: Ty::Adt("Point".to_string()),
+            },
+            Expr::Extern {
+                symbol: "sqrt".to_string(),
+                args: vec![Expr::FloatLit { value: 0.0, ty: Ty::F64 }],
+                param_tys: vec![Ty::F64],
+                ty: Ty::F64,
             },
         ]
     }

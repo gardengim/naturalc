@@ -289,9 +289,9 @@ in scope here. Details, acceptance criteria, and verification per task:
       review before touching `SYSTEM_PROMPT`
 - [x] Task 59: `lib/std/math.json` + cross-module e2e proof (M) --
       depends on Tasks 56-57
-- [ ] Task 60: `SYSTEM_PROMPT` update for `Expr::Extern` (M) -- depends
+- [x] Task 60: `SYSTEM_PROMPT` update for `Expr::Extern` (M) -- depends
       on Tasks 56-59
-- [ ] **Checkpoint Z:** all SPEC.md "Native Primitives, Part 1"
+- [~] **Checkpoint Z:** all SPEC.md "Native Primitives, Part 1"
       acceptance criteria met; `cargo test` offline-green; clippy clean;
       live check (user-run) that `naturalc lib/std/math.json main.md -o
       out` actually compiles a live LLM-generated file against the

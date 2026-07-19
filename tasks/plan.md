@@ -3191,24 +3191,40 @@ Extend the no-wildcard prompt/schema sync test pattern to cover
 `Expr::Extern`'s fields.
 
 **Acceptance criteria:**
-- [ ] `SYSTEM_PROMPT` documents `Expr::Extern`'s shape and its type
+- [x] `SYSTEM_PROMPT` documents `Expr::Extern`'s shape and its type
       restriction
-- [ ] At least one few-shot example includes an `Expr::Extern` node
-- [ ] Prompt/schema sync tests extended and exhaustive for the new
+- [x] At least one few-shot example includes an `Expr::Extern` node
+- [x] Prompt/schema sync tests extended and exhaustive for the new
       variant (no-wildcard-match pattern, same as every prior node kind)
-- [ ] `cargo test` offline-green; clippy clean
+- [x] `cargo test` offline-green; clippy clean
 
 **Dependencies:** Tasks 56-59.
 **Files likely touched:** `src/frontend/prompt.rs`
 **Estimated scope:** M
 
+**Implementation note:** Added `"extern"` as an `Expr` bullet right after
+`"unbox"`, documenting the type restriction and explicitly telling the
+model to call an imported extern-backed function the ordinary way
+(`{"kind": "call", "callee": ...}`), never emit `"kind": "extern"`
+itself. Added a new few-shot example -- "shape of a pre-compiled library
+file" -- showing `lib/std/math.json`'s `sqrt_f64` wrapper, explicitly
+labeled as something the model won't be asked to produce from natural
+language (Part 1 delivers libraries as pre-compiled files only), included
+purely so the shape is concrete and the sync test has a real example to
+validate against, not just the schema-bullet prose. Added `Expr::Extern`
+to `every_expr()`; `prompt_mentions_every_hir_node_kind` and
+`every_prompt_example_is_itself_a_valid_envelope` both cover it now.
+`cargo test`: 355 passed (unchanged from Task 59 -- this task only added
+prompt text + one sync-test-covered case, no new dedicated test); clippy
+clean.
+
 ---
 
 ## Checkpoint Z: Native Primitives Part 1 feature complete
 
-- [ ] All `SPEC.md` "Native Primitives, Part 1" acceptance criteria
+- [x] All `SPEC.md` "Native Primitives, Part 1" acceptance criteria
       checked off
-- [ ] `cargo test` offline-green; clippy clean
+- [x] `cargo test` offline-green; clippy clean
 - [ ] Live check (user-run -- per `CLAUDE.md`, never from an agent tool
       call): `cargo run -- lib/std/math.json main.md -o out -v` where
       `main.md` is a plain-English file that calls one of `math`'s

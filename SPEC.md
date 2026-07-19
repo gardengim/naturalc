@@ -1979,27 +1979,27 @@ term, not a naturalc invention.
   end to end; not itself a new compiler feature.
 
 **Acceptance criteria:**
-- [ ] `Expr::Extern` parses; `hir::validate` enforces the type
+- [x] `Expr::Extern` parses; `hir::validate` enforces the type
       restriction above (rejecting `Array`/`Adt`/`Owned`/`Box` in
       `param_tys` or `ty` with a semantic error naming the offending
       type) and checks argument count/types against `param_tys` the same
       way every other `Expr::Call`-shaped node already does
-- [ ] `lower.rs` declares each distinct `symbol` exactly once per module
+- [x] `lower.rs` declares each distinct `symbol` exactly once per module
       (no duplicate `declare`s for repeated calls to the same extern
       function) and emits a correct `call` for every representable
       `(param_tys, ty)` combination; at least one lowering test per
       representable type
-- [ ] `main.rs`'s frontend selection is per-file, not per-run; a fixture
+- [x] `main.rs`'s frontend selection is per-file, not per-run; a fixture
       test proves a `.json` input and a `MockFrontend`-routed non-JSON
       input compile together in one run
-- [ ] `lib/std/math.json` exists, validates, and an e2e fixture using at
+- [x] `lib/std/math.json` exists, validates, and an e2e fixture using at
       least `sqrt`, `abs`, and one of `fmin`/`fmax` from it (alongside a
       separate user module that imports them) compiles, links, and runs,
       printing the correct numeric result
-- [ ] `SYSTEM_PROMPT` updated with `Expr::Extern`'s shape, the type
+- [x] `SYSTEM_PROMPT` updated with `Expr::Extern`'s shape, the type
       restriction, and a few-shot example; prompt/schema sync tests
       extended (no-wildcard-match pattern, same as every prior node kind)
-- [ ] `cargo test` offline-green; clippy clean
+- [x] `cargo test` offline-green; clippy clean
 
 **Boundaries specific to this feature:**
 - **Always:** validate `Expr::Extern`'s argument types/arity and the
