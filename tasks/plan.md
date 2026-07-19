@@ -3650,13 +3650,15 @@ reformatting.
 - [x] All `SPEC.md` "Native Primitives, Part 4a" acceptance criteria
       checked off
 - [x] `cargo test` offline-green; clippy clean
-- [ ] Live check (user-run): an LLM-generated file `imports`ing
+- [x] Live check (user-run): an LLM-generated file `imports`ing
       `lib/std/io.nir`'s `print` (and, if the input describes it,
       `lib/std/process.nir`'s `exit`) compiles and runs correctly
       through the real CLI binary against a live model -- same shape as
-      Checkpoint Z's math-library live check -- **pending, needs to be
-      run by you** (per this project's boundary: live LLM calls are
-      never made from a tool call)
+      Checkpoint Z's math-library live check. Confirmed 2026-07-19 against
+      `gemini-2.5-flash`: a plain-English input ("Print `hello from
+      naturalc` ... then exit with code 0") compiled with
+      `lib/std/io.nir lib/std/process.nir` and printed
+      `hello from naturalc` correctly.
 
 ---
 

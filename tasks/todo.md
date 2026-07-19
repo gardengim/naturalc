@@ -301,7 +301,7 @@ prerequisite renames: the `.nir` HIR file extension, and `free` ->
 - [x] Task 68: fixture migration + e2e proof (L) -- depends on Task 67
 - [x] **Checkpoint AB:** all SPEC.md "Native Primitives, Part 4a"
       acceptance criteria met; `cargo test` offline-green; clippy clean;
-      live check still pending (user-run required)
+      live check confirmed 2026-07-19 (gemini-2.5-flash)
 
 ## Phase 20: Native Primitives, Part 5 -- `-l`/`-L`/`-I` and precompiled `.ll` inputs (post-MVP; SPEC "Native Primitives, Part 5", proposed 2026-07-19)
 
