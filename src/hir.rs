@@ -1268,7 +1268,7 @@ fn validate_expr(
                     )));
                 }
                 validate_expr(&args[0], scope, local_sigs, import_sigs, adt_sigs, in_function)?;
-                if !matches!(args[0].ty(), Ty::Box(_) | Ty::Owned(_)) {
+                if !matches!(args[0].ty(), Ty::Box(_) | Ty::Owned(_) | Ty::Ptr) {
                     return Err(HirError::Semantic(format!(
                         "in function `{in_function}`: `{DEALLOC_INTRINSIC}` does not support arguments of type {:?}",
                         args[0].ty()

@@ -332,7 +332,7 @@ Details, acceptance criteria, and verification per task: `tasks/plan.md`.
       Task 72
 - [x] Task 74: `hir.rs`/`lower.rs` -- `Expr::Load` + `Stmt::Store` (M)
       -- depends on Task 73
-- [ ] Task 75: `hir.rs`/`lower.rs` -- `dealloc` widens to accept
+- [x] Task 75: `hir.rs`/`lower.rs` -- `dealloc` widens to accept
       `Ty::Ptr` (S) -- depends on Task 73
 - [ ] Task 76: e2e round-trip fixture -- alloc/store/load/dealloc (S)
       -- depends on Tasks 73-75

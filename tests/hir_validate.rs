@@ -753,6 +753,12 @@ fn alloc_basic_fixture_parses_and_validates() {
 }
 
 #[test]
+fn dealloc_raw_ptr_fixture_parses_and_validates() {
+    let json = fixture("dealloc_raw_ptr.nir");
+    hir::parse_module(&json).expect("dealloc_raw_ptr fixture should parse and validate");
+}
+
+#[test]
 fn load_with_a_non_ptr_target_is_a_semantic_error() {
     let json = fixture("malformed_load_non_ptr_target.nir");
     let err = hir::parse_module(&json).expect_err("a non-ptr load target should fail validation");

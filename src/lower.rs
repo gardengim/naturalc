@@ -710,6 +710,17 @@ fn lower_stmt_expr(
                 )));
             }
             let ptr_operand = lower_expr(&args[0], ctx, instructions, reg, locals)?;
+            if args[0].ty() == Ty::Ptr {
+                // A raw `Ty::Ptr` (from `Expr::Alloc`) never had a header
+                // word written -- there is nothing to check, so this calls
+                // `free()` directly. Freeing an already-freed raw pointer
+                // is real, undefined behavior at the libc level (same as
+                // C's own free-twice) -- not caught here, unlike the
+                // checked `Box`/`Owned` path below. See SPEC.md "Native
+                // Primitives, Part 2".
+                instructions.push(format!("  call void @free(ptr {ptr_operand})"));
+                return Ok(false);
+            }
             let header_ptr = emit_liveness_check(&ptr_operand, instructions, reg);
             // Mark freed before handing the block back to libc's `free` --
             // a later `Unbox`/`free` on this same pointer must trap, not
@@ -1885,6 +1896,35 @@ mod tests {
 
         assert!(ir.contains("  call void @log(ptr @.str.0)"));
         assert!(!ir.contains("= call void @log"));
+    }
+
+    #[test]
+    fn dealloc_on_a_raw_ptr_calls_free_directly_with_no_header_word_check() {
+        let module = fixture_module("dealloc_raw_ptr.nir");
+        let ir = lower_module(&module).expect("should lower");
+
+        assert!(ir.contains("declare void @free(ptr)"));
+        assert!(ir.contains("call void @free("));
+        // No liveness check emitted for this call site -- a raw `ptr` was
+        // never given a header word to check. Contrast with the `box`/
+        // `owned` path (see the header-check test below), which always
+        // loads the header before deciding whether to trap.
+        assert!(!ir.contains("call void @abort()"));
+        assert!(!ir.contains("store i64 0, ptr"));
+    }
+
+    #[test]
+    fn dealloc_on_a_box_still_gets_the_checked_header_word_path() {
+        // Unaffected by Task 75's widening -- box_free_then_unbox_traps.nir
+        // frees a `box`-typed pointer, which must still go through the
+        // liveness check (load the header, compare against the live
+        // sentinel, trap via abort() if it doesn't match).
+        let module = fixture_module("box_free_then_unbox_traps.nir");
+        let ir = lower_module(&module).expect("should lower");
+
+        assert!(ir.contains("declare void @free(ptr)"));
+        assert!(ir.contains("call void @abort()"));
+        assert!(ir.contains("store i64 0, ptr"));
     }
 
     #[test]

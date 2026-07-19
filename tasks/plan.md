@@ -4009,21 +4009,31 @@ free-twice. This is the deliberate unchecked-escape-hatch trade-off
 `Ty::Ptr` makes throughout this phase, not a gap specific to `dealloc`.
 
 **Acceptance criteria:**
-- [ ] `dealloc` accepts a `Ty::Ptr` argument without a semantic error
-- [ ] Lowering emits a direct `free()` call for a `Ty::Ptr` argument,
+- [x] `dealloc` accepts a `Ty::Ptr` argument without a semantic error
+- [x] Lowering emits a direct `free()` call for a `Ty::Ptr` argument,
       with no header-word load/check in the emitted IR for that call
       site -- a lowering test asserting on the `.ll` text, same
       "assert on generated IR" convention `lower.rs`'s existing tests use
-- [ ] A `Box`/`Owned` argument to `dealloc` is unaffected -- still gets
+- [x] A `Box`/`Owned` argument to `dealloc` is unaffected -- still gets
       the existing checked path, proven by an existing/updated test
       still passing unmodified
-- [ ] `cargo test` offline-green; clippy clean
+- [x] `cargo test` offline-green; clippy clean
 
 **Dependencies:** Task 73 (needs `Ty::Ptr`/`Expr::Alloc` to construct a
 freeable raw pointer for the test).
 **Files likely touched:** `src/hir.rs`, `src/lower.rs`,
 `tests/hir_validate.rs`.
 **Estimated scope:** S
+
+**Implementation note:** no forced-match fan-out this time -- `dealloc`
+dispatches on its argument's type via an ordinary `matches!`/`if`
+check, not an exhaustive `Ty`/`Expr` match, so widening it touched only
+`hir.rs`'s one `matches!` and `lower.rs`'s one `if args[0].ty() ==
+Ty::Ptr` branch. `SYSTEM_PROMPT`'s existing `dealloc` doc line still
+says "must be box- or owned-typed" -- deliberately left inaccurate for
+now (not compile-forced, unlike Tasks 72-74's node-kind additions) and
+corrected in Task 77 alongside the fuller few-shot pass, per the plan's
+original Checkpoint-AD gate.
 
 ---
 
