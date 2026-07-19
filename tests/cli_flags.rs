@@ -235,3 +235,48 @@ fn optimization_level_2_applies_and_binary_is_still_correct() {
         assert_eq!(program.status.code(), Some(0));
     }
 }
+
+#[test]
+fn a_conflicting_provider_prefix_and_explicit_provider_flag_is_a_clear_usage_error() {
+    // Resolved before any network call is ever made, so this is safe to
+    // run regardless of which (if any) real provider API keys are set in
+    // this environment.
+    let scratch = ScratchDir::new("provider-model-conflict");
+    let run = naturalc(
+        &["--list-models", "--provider=claude", "--model=gemini/gemini-3-flash-preview"],
+        &scratch.0,
+    );
+
+    assert!(!run.status.success());
+    assert_eq!(run.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(stderr.contains("--provider=claude"), "stderr: {stderr}");
+    assert!(stderr.contains("--model=gemini/gemini-3-flash-preview"), "stderr: {stderr}");
+}
+
+#[test]
+fn a_provider_prefixed_model_with_no_explicit_provider_flag_is_accepted() {
+    // Routed through the JSON dev-path (a `.nir` input never calls a live
+    // Frontend at all) specifically so this test never makes a network
+    // call regardless of which real provider API keys happen to be set in
+    // this environment -- it only proves the provider/model prefix
+    // resolution itself doesn't error out when unopposed by --provider.
+    let scratch = ScratchDir::new("provider-model-prefix-ok");
+    let input = fixture_path("hello_world.nir");
+    let io_lib = lib_std_path("io.nir");
+    let output = scratch.0.join("out");
+    let run = naturalc(
+        &[
+            input.to_str().unwrap(),
+            io_lib.to_str().unwrap(),
+            "--model=gemini/gemini-3-flash-preview",
+            "-o",
+            output.to_str().unwrap(),
+        ],
+        &scratch.0,
+    );
+
+    assert!(run.status.success(), "stderr: {}", String::from_utf8_lossy(&run.stderr));
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(!stderr.contains("conflicts with the provider prefix"), "stderr: {stderr}");
+}

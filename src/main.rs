@@ -21,8 +21,16 @@ fn main() {
         eprintln!("naturalc: {args:?}");
     }
 
+    let (provider_hint, model) = match resolve_provider_and_model(args.provider, args.model.clone()) {
+        Ok(resolved) => resolved,
+        Err(e) => {
+            eprintln!("naturalc: {e}");
+            std::process::exit(2);
+        }
+    };
+
     if args.list_models {
-        print_model_list(args.provider, args.api_key.clone());
+        print_model_list(provider_hint, args.api_key.clone());
         return;
     }
 
@@ -40,11 +48,11 @@ fn main() {
     // entirely, same as the all-`.nir` branch above.
     let mixed_sources = args.inputs.iter().any(|p| is_hir_json(p));
 
-    let provider = exit_on_error(frontend::select_provider(args.provider));
+    let provider = exit_on_error(frontend::select_provider(provider_hint));
     let built_frontend = exit_on_error(frontend::build_frontend(
         provider,
         args.api_key.clone(),
-        args.model.clone(),
+        model,
         args.effort,
     ));
 
@@ -212,6 +220,52 @@ fn print_model_list(provider: Option<naturalc::frontend::Provider>, api_key: Opt
             );
         }
     }
+}
+
+/// Splits a `"<provider>/<model>"`-shaped `--model` argument into its
+/// provider and bare model name -- the same shorthand LiteLLM/OpenRouter
+/// use (e.g. `gemini/gemini-3-flash-preview`, `anthropic/claude-opus-4-8`).
+/// `None` if `model` has no recognized provider prefix; treated as a bare
+/// model name unchanged, same as before this existed. Case-insensitive;
+/// accepts each provider's common alternate name (`anthropic` for Claude,
+/// `google` for Gemini) alongside `Provider::as_str`'s own spelling.
+fn split_provider_prefixed_model(model: &str) -> Option<(frontend::Provider, &str)> {
+    let (prefix, rest) = model.split_once('/')?;
+    let provider = match prefix.to_ascii_lowercase().as_str() {
+        "claude" | "anthropic" => frontend::Provider::Claude,
+        "openai" => frontend::Provider::OpenAI,
+        "gemini" | "google" => frontend::Provider::Gemini,
+        _ => return None,
+    };
+    Some((provider, rest))
+}
+
+/// Resolves the effective provider hint and bare model name from
+/// `--provider` and `--model`, honoring a `"<provider>/<model>"` prefix on
+/// `--model` if present. A prefix naming a *different* provider than an
+/// explicit `--provider` is a conflicting-input usage error -- named
+/// clearly so the user can fix whichever they meant, never silently
+/// resolved one way over the other.
+fn resolve_provider_and_model(
+    explicit_provider: Option<frontend::Provider>,
+    model: Option<String>,
+) -> Result<(Option<frontend::Provider>, Option<String>), String> {
+    let Some(model) = model else {
+        return Ok((explicit_provider, None));
+    };
+    let Some((prefixed_provider, bare_model)) = split_provider_prefixed_model(&model) else {
+        return Ok((explicit_provider, Some(model)));
+    };
+    if let Some(explicit) = explicit_provider
+        && explicit != prefixed_provider
+    {
+        return Err(format!(
+            "`--provider={}` conflicts with the provider prefix in `--model={model}` (implies `{}`)",
+            explicit.as_str(),
+            prefixed_provider.as_str()
+        ));
+    }
+    Ok((Some(prefixed_provider), Some(bare_model.to_string())))
 }
 
 fn is_hir_json(path: &Path) -> bool {
@@ -553,6 +607,79 @@ fn run_emit_hir(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_provider_prefixed_model_resolves_both_the_provider_and_bare_model() {
+        let (provider, model) =
+            resolve_provider_and_model(None, Some("gemini/gemini-3-flash-preview".to_string()))
+                .expect("should resolve");
+        assert_eq!(provider, Some(frontend::Provider::Gemini));
+        assert_eq!(model, Some("gemini-3-flash-preview".to_string()));
+    }
+
+    #[test]
+    fn provider_prefix_accepts_industry_standard_alternate_names() {
+        let (provider, model) =
+            resolve_provider_and_model(None, Some("anthropic/claude-opus-4-8".to_string()))
+                .expect("should resolve");
+        assert_eq!(provider, Some(frontend::Provider::Claude));
+        assert_eq!(model, Some("claude-opus-4-8".to_string()));
+
+        let (provider, _) =
+            resolve_provider_and_model(None, Some("google/gemini-2.5-pro".to_string()))
+                .expect("should resolve");
+        assert_eq!(provider, Some(frontend::Provider::Gemini));
+    }
+
+    #[test]
+    fn a_bare_model_with_no_recognized_prefix_passes_through_unchanged() {
+        let (provider, model) =
+            resolve_provider_and_model(None, Some("gpt-4.1".to_string())).expect("should resolve");
+        assert_eq!(provider, None);
+        assert_eq!(model, Some("gpt-4.1".to_string()));
+    }
+
+    #[test]
+    fn a_model_with_a_slash_but_no_recognized_provider_prefix_passes_through_unchanged() {
+        // A locally-hosted or namespaced model id that happens to contain a
+        // slash but doesn't name one of the three known providers -- not
+        // every "/" is a provider prefix.
+        let (provider, model) =
+            resolve_provider_and_model(None, Some("org/custom-model".to_string()))
+                .expect("should resolve");
+        assert_eq!(provider, None);
+        assert_eq!(model, Some("org/custom-model".to_string()));
+    }
+
+    #[test]
+    fn a_matching_explicit_provider_and_model_prefix_is_fine() {
+        let (provider, model) = resolve_provider_and_model(
+            Some(frontend::Provider::Gemini),
+            Some("gemini/gemini-3-flash-preview".to_string()),
+        )
+        .expect("should resolve");
+        assert_eq!(provider, Some(frontend::Provider::Gemini));
+        assert_eq!(model, Some("gemini-3-flash-preview".to_string()));
+    }
+
+    #[test]
+    fn a_conflicting_explicit_provider_and_model_prefix_is_a_clear_usage_error() {
+        let err = resolve_provider_and_model(
+            Some(frontend::Provider::Claude),
+            Some("gemini/gemini-3-flash-preview".to_string()),
+        )
+        .expect_err("conflicting provider/prefix should be rejected");
+        assert!(err.contains("--provider=claude"));
+        assert!(err.contains("--model=gemini/gemini-3-flash-preview"));
+    }
+
+    #[test]
+    fn no_model_at_all_passes_the_explicit_provider_through_unchanged() {
+        let (provider, model) =
+            resolve_provider_and_model(Some(frontend::Provider::OpenAI), None).expect("should resolve");
+        assert_eq!(provider, Some(frontend::Provider::OpenAI));
+        assert_eq!(model, None);
+    }
 
     fn args_with_no_cache(no_cache: bool) -> Args {
         Args {

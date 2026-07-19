@@ -607,6 +607,22 @@ all three providers' requests.
 - **Out of scope:** validating that a given model name is real/callable —
   an invalid name surfaces as whatever error the provider's API returns for
   it (same posture as today's behavior for a bad API key).
+- **`"<provider>/<model>"` shorthand (confirmed 2026-07-19):** `--model`
+  also accepts a provider-prefixed model name -- the same shape LiteLLM/
+  OpenRouter use, e.g. `gemini/gemini-3-flash-preview`,
+  `anthropic/claude-opus-4-8`. `main.rs::split_provider_prefixed_model`
+  recognizes each provider's own `Provider::as_str` spelling plus one
+  common alternate (`anthropic` for Claude, `google` for Gemini);
+  anything else (no `/`, or a `/`-containing name that doesn't match a
+  known provider -- e.g. a locally-hosted or namespaced model id) passes
+  through unchanged as a bare model name, exactly as before this existed.
+  When the prefix is present, it sets the effective provider the same as
+  an explicit `--provider` would; an explicit `--provider` that
+  *disagrees* with the prefix is a usage error (exit 2) naming both,
+  never silently resolved one way over the other. Applies to both the
+  normal compile path and `--list-models` (so `--list-models
+  --model=gemini/gemini-3-flash-preview` with no `--provider` also
+  works).
 
 ### 2. `--list-models` (live when a key is available; confirmed 2026-07-19)
 
@@ -682,6 +698,9 @@ all three providers' requests.
 - [x] `--model` overrides the default for all three providers; `CLAUDE_MODEL`
       env var works the same way `GEMINI_MODEL`/`OPENAI_MODEL` already do
 - [x] `--model` flag takes precedence over the env var, matching `--api-key`
+- [x] `--model=<provider>/<name>` sets the effective provider from the
+      prefix; a conflicting explicit `--provider` is a clear usage error
+      (exit 2) naming both, not silently resolved
 - [x] `--list-models` runs with no API key set and no `<INPUT>` given, exits 0
 - [x] `--list-models --provider gemini` prints only Gemini's model(s)
 - [x] `--list-models` with no `--provider` prints all three, in
