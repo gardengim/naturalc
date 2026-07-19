@@ -263,3 +263,36 @@ bump). Details, acceptance criteria, and verification per task:
       live check (user-run) that a multi-module plain-English input
       produces a Pass 2 call visibly consistent with another module's
       Pass 1 skeleton still pending
+
+## Phase 18: Native Primitives, Part 1 -- `extern` calls + library delivery (post-MVP; SPEC "Native Primitives, Part 1", confirmed 2026-07-18)
+
+Supersedes an earlier "Math Intrinsics" draft (seven hardcoded per-
+function intrinsics) with one generic, low-level `Expr::Extern` HIR node
+-- call a named native (C ABI) symbol with a declared signature, one
+generic lowering path, no per-function compiler code ever again. A
+"library" becomes just an ordinary HIR `Module` (hand-authored JSON or
+LLM-compiled-once-and-frozen, no new file format), proven via a hand-
+authored `lib/std/math.json`. `main.rs` gains per-file frontend dispatch
+so a JSON library and an LLM-compiled user file can compile together.
+First of several planned phases (raw alloc/store primitives; `unique`/
+`shared` reference kinds; a Rust-vocabulary rename) -- only this phase is
+in scope here. Details, acceptance criteria, and verification per task:
+`tasks/plan.md`.
+
+- [ ] Task 56: `Expr::Extern` HIR schema + validation (M)
+- [ ] Task 57: `lower.rs` generic extern-call lowering (M) -- depends on
+      Task 56
+- [ ] Task 58: `main.rs` per-file frontend dispatch (S) -- independent of
+      Tasks 56-57
+- [ ] **Checkpoint Y:** backend complete; `cargo test` offline-green;
+      clippy clean; every new type/function has a dedicated test; human
+      review before touching `SYSTEM_PROMPT`
+- [ ] Task 59: `lib/std/math.json` + cross-module e2e proof (M) --
+      depends on Tasks 56-57
+- [ ] Task 60: `SYSTEM_PROMPT` update for `Expr::Extern` (M) -- depends
+      on Tasks 56-59
+- [ ] **Checkpoint Z:** all SPEC.md "Native Primitives, Part 1"
+      acceptance criteria met; `cargo test` offline-green; clippy clean;
+      live check (user-run) that `naturalc lib/std/math.json main.md -o
+      out` actually compiles a live LLM-generated file against the
+      hand-authored library

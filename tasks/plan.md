@@ -2922,6 +2922,245 @@ clippy clean.
 
 ---
 
+# Phase 18: Native Primitives, Part 1 -- `extern` calls + library delivery
+
+Supersedes an earlier "Math Intrinsics" draft (seven hardcoded per-
+function intrinsics, one Rust match-arm each) with one generic, low-level
+`Expr::Extern` HIR node instead. Full design: `SPEC.md`'s "Native
+Primitives, Part 1" section. This phase is deliberately scoped to just
+the primitive + a proof-of-concept library (`lib/std/math.json`); raw
+alloc/store primitives, `unique`/`shared` reference kinds, and the
+Rust-vocabulary rename are each their own future phase, not bundled here.
+
+## Dependency graph
+
+```
+Task 56 (Expr::Extern HIR schema + validation)
+   |
+   +--> Task 57 (lower.rs generic extern-call lowering)
+   |       |
+   |       +--> Task 59 (lib/std/math.json + cross-module e2e proof)
+   |
+Task 58 (main.rs per-file frontend dispatch) -- independent, parallel work
+   |
+Checkpoint Y (backend complete, human review before touching SYSTEM_PROMPT)
+   |
+Task 60 (SYSTEM_PROMPT update for Expr::Extern)
+   |
+Checkpoint Z (feature complete, live check pending)
+```
+
+Task 58 doesn't depend on `Expr::Extern` existing at all -- it's a pure
+CLI frontend-selection change, testable via a `MockFrontend`/
+`HirJsonFrontend`-equivalent pair without any real extern call involved.
+Task 59's e2e proof goes through `pipeline::compile_modules_to_hir`
+directly with two JSON sources (the existing multi-module e2e test
+pattern from Agentic Frontend), not through `main.rs`, so it doesn't
+depend on Task 58 either -- Task 58 is proven independently, by its own
+dispatch-logic test.
+
+---
+
+## Task 56: `Expr::Extern` HIR schema + validation
+
+**Description:** `src/hir.rs`. New `Expr::Extern { symbol: String, args:
+Vec<Expr>, param_tys: Vec<Ty>, ty: Ty }` variant. `validate` checks:
+argument count matches `param_tys.len()`; each argument's type matches
+the corresponding `param_tys` entry exactly (same "no implicit
+coercions" rule as every other typed node); every type in `param_tys`
+and `ty` is one of `I64`/`F64`/`Bool`/`Str`/`Unit` (`Unit` valid only for
+`ty`, never inside `param_tys` -- a native function can return nothing
+but can't take a "nothing" argument) -- anything else (`Array`, `Adt`,
+`Owned`, `Box`) is a semantic error naming the offending type and
+explaining it's not representable across the extern boundary. `symbol`
+is plain data (a string field), not a HIR identifier -- it is NOT run
+through `check_identifier`'s reserved-name collision check, since it
+names an external function, not something the user is declaring.
+
+**Acceptance criteria:**
+- [ ] `Expr::Extern` parses and round-trips through `serde_json` like
+      every other `Expr` variant (`deny_unknown_fields`)
+- [ ] Arity mismatch (args.len() != param_tys.len()) is a semantic error
+      naming the mismatch
+- [ ] An argument whose type doesn't exactly match its `param_tys` entry
+      is a semantic error naming the mismatch (same shape as `BinOp`'s
+      existing operand-type-mismatch check)
+- [ ] `Array`/`Adt`/`Owned`/`Box` anywhere in `param_tys` or as `ty` is a
+      semantic error naming the offending type; `Unit` is accepted as
+      `ty` but rejected inside `param_tys`
+- [ ] A well-formed `Extern` call (all-representable types, matching
+      arity) passes validation and reports the correct `ty`
+- [ ] `cargo test` offline-green; clippy clean
+
+**Dependencies:** none.
+**Files likely touched:** `src/hir.rs`, `tests/hir_validate.rs`
+**Estimated scope:** M
+
+---
+
+## Task 57: `lower.rs` generic extern-call lowering
+
+**Description:** `src/lower.rs`. A first pass over each function's body
+collects every distinct `symbol` used by an `Expr::Extern` node in that
+module (mirroring the existing `module_uses_box`/`module_uses_free`
+gated-declare pattern, generalized to a dedup'd set rather than a single
+bool), then emits one `declare <llvm_ty(ty)> @<symbol>(<llvm_ty(param_tys)...>)`
+per distinct symbol in the module preamble (same section as the existing
+`printf`/`malloc`/import declares) -- if the same symbol is used with two
+different signatures within one module, that's a `LowerError` (or
+caught earlier in `validate` if cheaper there; implementer's call,
+document whichever is chosen). Lowering an `Expr::Extern` node itself
+emits the arguments, then a `call` to the declared symbol -- one generic
+code path handles every `(param_tys, ty)` combination, no per-function
+special-casing.
+
+**Acceptance criteria:**
+- [ ] Exactly one `declare` per distinct `symbol` per module, regardless
+      of how many times it's called (proven via a fixture calling the
+      same extern symbol twice)
+- [ ] A lowering test for each representable `ty` (`I64`, `F64`, `Bool`,
+      `Str`, `Unit`) as the return type, and at least one multi-argument
+      case
+- [ ] Two `Expr::Extern` nodes naming the same `symbol` with different
+      signatures is caught (either a validation or a lowering error --
+      never silently emits two conflicting `declare`s, and never emits
+      IR that would fail to assemble)
+- [ ] A module that never uses `Expr::Extern` emits no extern-related
+      `declare`s beyond what it already emits today (no regression to
+      existing "no malloc anywhere in the IR" style assertions)
+- [ ] `cargo test` offline-green; clippy clean
+
+**Dependencies:** Task 56.
+**Files likely touched:** `src/lower.rs`
+**Estimated scope:** M
+
+---
+
+## Task 58: `main.rs` per-file frontend dispatch
+
+**Description:** `src/main.rs`. Today's `args.inputs.iter().all(is_hir_json)`
+check (line 30) picks one frontend for the entire run. Replace with a
+three-way branch: **all** inputs `.json` -> unchanged, `HirJsonFrontend`
+only, no live frontend built, no API key required (preserves today's
+keyless dev-path exactly); **none** `.json` -> unchanged, build the live
+frontend (+ optional `CachingFrontend`) as today; **mixed** -> build the
+live frontend (+ optional `CachingFrontend`) *and* wrap it together with
+`HirJsonFrontend` in a new dispatching `Frontend` impl (e.g.
+`MixedFrontend`) that routes each `compile_to_skeleton`/`compile_to_hir`
+call by the `file` argument's extension. This is what makes `naturalc
+lib/std/math.json main.md -o out` -- a hand-authored library alongside
+an LLM-compiled file -- actually work from the CLI.
+
+**Acceptance criteria:**
+- [ ] All-JSON inputs still build no live frontend and require no API
+      key (regression-proof for today's dev-path)
+- [ ] A dedicated test on the new dispatching `Frontend` (not a full
+      binary invocation) proves: a `.json`-named file routes to
+      `HirJsonFrontend`'s parse-only behavior; a non-`.json`-named file
+      routes to the wrapped inner frontend (a `MockFrontend` in the
+      test)
+- [ ] `CachingFrontend`, when applied, wraps only the live half of the
+      dispatch, never the `HirJsonFrontend` half (a JSON library never
+      touches `.naturalc/cache/`)
+- [ ] `cargo test` offline-green; clippy clean
+
+**Dependencies:** none (independent of Tasks 56-57).
+**Files likely touched:** `src/main.rs`
+**Estimated scope:** S
+
+---
+
+## Checkpoint Y: Native Primitives Part 1 backend complete
+
+- [ ] `cargo test` offline-green; clippy clean
+- [ ] Every new type/function has at least one dedicated test
+      (Checkpoint B's invariant, carried forward)
+- [ ] Human review before touching `SYSTEM_PROMPT`
+
+---
+
+## Task 59: `lib/std/math.json` + cross-module e2e proof
+
+**Description:** Hand-author `lib/std/math.json` -- a `Module`-shaped
+HIR JSON file (name e.g. `"math"`) exporting `sqrt`/`abs`/`pow`/`fmin`/
+`fmax`/`floor`/`ceil`, each a thin function body that calls the
+corresponding libm/libc symbol via `Expr::Extern` and returns the
+result. `abs`/`fmin`/`fmax` need an integer path too (`labs` for `i64`
+`abs`; `fmin`/`fmax` are float-only in libm, so the `i64` versions are
+hand-written with ordinary `if`/comparison HIR, not `Expr::Extern` --
+document this distinction directly in the file's exported functions,
+e.g. `abs_f64`/`abs_i64` as distinct exports rather than one overloaded
+name, since HIR call resolution is by exact name, not overload
+resolution). Add an e2e test (same pattern as `pipeline.rs`'s existing
+`compile_modules_links_two_files_via_import_export`) that compiles
+`lib/std/math.json` alongside a second hand-written fixture module that
+imports and calls at least `sqrt`, one `abs` variant, and one `fmin`/
+`fmax` variant, links, and runs, asserting the correct numeric output.
+
+**Acceptance criteria:**
+- [ ] `lib/std/math.json` validates (`hir::validate` passes) on its own
+- [ ] A cross-module e2e test compiles `lib/std/math.json` + a second
+      module through `pipeline::compile_modules_to_ir`/`link`, runs the
+      resulting binary, and asserts correct stdout for calls into at
+      least three of the exported functions
+- [ ] `cargo test` offline-green; clippy clean
+
+**Dependencies:** Tasks 56-57.
+**Files likely touched:** `lib/std/math.json` (new), `tests/*`
+**Estimated scope:** M
+
+---
+
+## Task 60: `SYSTEM_PROMPT` update for `Expr::Extern`
+
+**Description:** `src/frontend/prompt.rs`. Document `Expr::Extern`'s
+shape and the representable-type restriction (never `Array`/`Adt`/
+`Owned`/`Box`), and add a few-shot example. Given this phase's math
+library is delivered as a pre-compiled file (never LLM-generated), the
+prompt does *not* need to teach the model how to author a whole library
+-- only how to *call* an already-imported extern-backed function
+(indistinguishable from calling any other imported function from the
+model's point of view; `Expr::Extern` itself is only ever emitted by a
+library file, not by ordinary LLM-generated user code in this phase).
+Extend the no-wildcard prompt/schema sync test pattern to cover
+`Expr::Extern`'s fields.
+
+**Acceptance criteria:**
+- [ ] `SYSTEM_PROMPT` documents `Expr::Extern`'s shape and its type
+      restriction
+- [ ] At least one few-shot example includes an `Expr::Extern` node
+- [ ] Prompt/schema sync tests extended and exhaustive for the new
+      variant (no-wildcard-match pattern, same as every prior node kind)
+- [ ] `cargo test` offline-green; clippy clean
+
+**Dependencies:** Tasks 56-59.
+**Files likely touched:** `src/frontend/prompt.rs`
+**Estimated scope:** M
+
+---
+
+## Checkpoint Z: Native Primitives Part 1 feature complete
+
+- [ ] All `SPEC.md` "Native Primitives, Part 1" acceptance criteria
+      checked off
+- [ ] `cargo test` offline-green; clippy clean
+- [ ] Live check (user-run -- per `CLAUDE.md`, never from an agent tool
+      call): `cargo run -- lib/std/math.json main.md -o out -v` where
+      `main.md` is a plain-English file that calls one of `math`'s
+      exported functions, with a live provider key set. Confirm the
+      compile succeeds, the binary runs and prints the correct result,
+      and (via `--emit=hir`) that `main`'s generated `"imports"` entry
+      matches `math`'s exported signature exactly -- proving the mixed
+      JSON-library/LLM-generated-file compile actually works end to end,
+      not just in the offline pipeline-level test from Task 59.
+
+## Verification (all tasks, offline)
+
+`cargo build`, `cargo test`, `cargo clippy --all-targets -- -D warnings`
+after every task, same discipline as every prior phase.
+
+---
+
 ## Risks and Mitigations
 
 **Biggest open risk: prompt engineering and LLM usage optimization.** Every

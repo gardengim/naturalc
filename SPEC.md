@@ -1910,6 +1910,150 @@ silently decided. **Files likely touched:** `src/hir.rs` (new
 instructions + sync tests), `src/pipeline.rs` (two-pass restructuring),
 `tests/*`.
 
+## Native Primitives, Part 1: `extern` calls + library delivery (Post-MVP, confirmed 2026-07-18)
+
+**Objective:** naturalc has no way to express anything beyond `+ - * /`
+today -- no square root, no absolute value, no rounding, nothing from
+libm or libc beyond the handful of symbols the compiler already
+hardcodes (`printf`, `malloc`, `strcmp`, etc. inside `print`/`to_str`/
+`free`'s own lowering). This is the first of several planned phases
+toward closing the "stdlib beyond libc" gap named in "Out of Scope
+(MVP)" -- and a deliberate architectural pivot away from an earlier draft
+of this spec, which proposed seven hardcoded intrinsics
+(`sqrt`/`abs`/`pow`/`min`/`max`/`floor`/`ceil`), one Rust match-arm each.
+That approach doesn't scale: every future native function would need its
+own compiler change. This phase instead adds *one* generic, low-level
+primitive the compiler needs to understand exactly once, and treats
+everything built from it -- including math -- as a **library**, not a
+compiler feature.
+
+**Naming direction (applies to this phase and the ones after it):** move
+away from Rust-flavored vocabulary (`Owned`, `Box`, "move-check") toward
+plain, semantically obvious names an LLM can reliably map free-form
+English onto. `extern` fits this already -- it's the ordinary systems
+term, not a naturalc invention.
+
+- **New `Expr::Extern { symbol: String, args: Vec<Expr>, param_tys:
+  Vec<Ty>, ty: Ty }`** -- calls a named native (C ABI) function with a
+  declared signature. `lower.rs` handles it with exactly one generic code
+  path: declare `symbol` on first use (same on-demand `declare` pattern
+  already used for `printf`/`malloc`/`strcmp`), then emit a `call`. No
+  per-function Rust code is ever needed again for a new native function --
+  this is what makes it "dynamic" rather than needing the compiler to
+  understand what any given symbol *means*.
+- **Restricted to types with an unambiguous C ABI mapping:** `param_tys`
+  and `ty` may only be `I64`, `F64`, `Bool`, `Str`, or `Unit` (return
+  only). `Array`/`Adt`/`Owned`/`Box` are rejected with a semantic error --
+  those have naturalc-specific layout (fixed-size stack arrays, tagged-
+  union heap ADTs, the ownership header word) that a foreign function
+  can't be assumed to understand. Passing structured/owned data through
+  the extern boundary is explicitly out of scope for this phase.
+- **A library is just a `Module`.** No new file format, no new schema:
+  the exact same `deny_unknown_fields` HIR JSON shape every user file
+  already produces. A library can be hand-authored directly as JSON
+  (never touches an LLM at all), or written in natural language and
+  compiled once through the existing `Frontend` machinery, then frozen
+  to JSON and shipped as a file -- indistinguishable to the pipeline
+  either way once it's on disk.
+- **`main.rs` gains per-file frontend dispatch.** Today's check
+  (`args.inputs.iter().all(is_hir_json)`, `src/main.rs:30`) picks one
+  frontend for the *entire* compile -- either every input is JSON or none
+  are. This phase replaces it with a dispatcher that decides per file:
+  `.json` -> parse directly (`HirJsonFrontend`'s existing logic, just
+  scoped to one file instead of gating the whole run); anything else ->
+  the real `Frontend`. This is what makes `naturalc lib/std/math.json
+  main.md -o out` -- a hand-authored library alongside an LLM-compiled
+  user file -- actually compile.
+- **Resolution stays explicit.** A library is a file named on the
+  command line, reusing the exact multi-module machinery Agentic
+  Frontend already built (skeleton linkage, cross-module imports/
+  exports all already work regardless of how a given file's HIR was
+  produced). No implicit `use math`/auto-discovery/bundling yet -- a
+  natural follow-up, not required to prove the mechanism works.
+- **First library: `lib/std/math.json`.** Hand-authored, exports
+  `sqrt`/`abs`/`pow`/`fmin`/`fmax`/`floor`/`ceil` as thin `Expr::Extern`
+  wrappers around libm (all seven exist as real C functions with simple
+  `double`-in-`double`-out signatures, except `abs`/`fmin`/`fmax` also
+  need an integer path -- `labs`/manual `select`-based min/max for
+  `i64`, since libm's `fmin`/`fmax` are float-only). Proves the mechanism
+  end to end; not itself a new compiler feature.
+
+**Acceptance criteria:**
+- [ ] `Expr::Extern` parses; `hir::validate` enforces the type
+      restriction above (rejecting `Array`/`Adt`/`Owned`/`Box` in
+      `param_tys` or `ty` with a semantic error naming the offending
+      type) and checks argument count/types against `param_tys` the same
+      way every other `Expr::Call`-shaped node already does
+- [ ] `lower.rs` declares each distinct `symbol` exactly once per module
+      (no duplicate `declare`s for repeated calls to the same extern
+      function) and emits a correct `call` for every representable
+      `(param_tys, ty)` combination; at least one lowering test per
+      representable type
+- [ ] `main.rs`'s frontend selection is per-file, not per-run; a fixture
+      test proves a `.json` input and a `MockFrontend`-routed non-JSON
+      input compile together in one run
+- [ ] `lib/std/math.json` exists, validates, and an e2e fixture using at
+      least `sqrt`, `abs`, and one of `fmin`/`fmax` from it (alongside a
+      separate user module that imports them) compiles, links, and runs,
+      printing the correct numeric result
+- [ ] `SYSTEM_PROMPT` updated with `Expr::Extern`'s shape, the type
+      restriction, and a few-shot example; prompt/schema sync tests
+      extended (no-wildcard-match pattern, same as every prior node kind)
+- [ ] `cargo test` offline-green; clippy clean
+
+**Boundaries specific to this feature:**
+- **Always:** validate `Expr::Extern`'s argument types/arity and the
+  `param_tys`/`ty` representability restriction before lowering -- never
+  let an unrepresentable type or arity mismatch reach LLVM IR generation.
+- **Ask first:** widening the representable-type restriction (letting
+  `Array`/`Adt`/`Owned` cross the extern boundary), and every later phase
+  named below -- each is its own spec/checkpoint, not silently bundled
+  into this one.
+- **Never:** silently treat `Expr::Extern` as validated against the
+  *real* signature of whatever `symbol` happens to name at link time --
+  naturalc has no way to check that a hand-authored library's declared
+  `param_tys`/`ty` actually match the native function's real signature;
+  a mismatch is a `clang`/runtime failure, not a naturalc compile error.
+  This is the accepted trust boundary for this mechanism (whoever
+  authors a library is trusted to get the signature right), not a
+  silently swept-under-the-rug gap -- documented here so it stays
+  visible.
+
+**Dependencies:** none (builds on existing intrinsic-call and multi-
+module machinery). **Files likely touched:** `src/hir.rs` (`Expr::Extern`
++ validation), `src/lower.rs` (generic extern-call lowering + on-demand
+declare-tracking), `src/main.rs` (per-file frontend dispatch),
+`src/frontend/prompt.rs` (new node shape + few-shot example), `lib/std/
+math.json` (new), `tests/fixtures/*`, `tests/hir_validate.rs`,
+`tests/e2e_backend.rs`.
+
+**Roadmap (not part of this phase's acceptance criteria -- each gets its
+own future spec once this phase lands):**
+- **Part 2:** decompose today's `Expr::Box`/`Unbox` (heap allocate-and-
+  store) into smaller, plainly-named primitives -- raw `alloc(size) ->
+  ptr` / raw load/store -- so allocation stops being one Rust-hardcoded
+  operation and becomes something built from the same kind of primitive
+  `extern`/memory ops a library could also use.
+- **Part 3:** two compiler-enforced, safety-checked reference kinds
+  built on top of Part 2's raw primitives -- **unique** (renamed from
+  today's `Ty::Owned`; same ownership-transfer-checked, single-owner
+  semantics) and **shared** (new; refcounted -- reuses/extends the
+  existing runtime header-word mechanism from the memory-safety net,
+  incrementing/decrementing on copy, freed at zero). Refcounted was
+  chosen over a compile-time-checked/zero-runtime-cost borrow scheme as
+  the smaller engineering lift; revisit only if refcount overhead proves
+  to matter in practice.
+- **Part 4 (maybe):** decompose `print`/`to_str`/`exit` onto Parts 1-2's
+  primitives too, once they exist -- not required for Parts 1-3 to be
+  useful on their own.
+- **Vocabulary rename** (spans Parts 2-3): `Ty::Owned` -> `Ty::Unique`,
+  `Ty::Box(inner)` -> a plain "pointer" name (not decided --
+  `Ty::Ptr(inner)` is the leading candidate), `Expr::Box` -> `Expr::Alloc`,
+  "move-check" -> a name describing what it checks rather than Rust's
+  internal name for the mechanism. Exact names to be finalized when Part
+  2's spec is written, using the same "plain, LLM-mappable" test applied
+  to `extern` in this phase.
+
 ## Project Structure
 
 ```
