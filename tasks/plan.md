@@ -4139,12 +4139,14 @@ vectors already extended in Tasks 72-74.
 - [x] All `SPEC.md` "Native Primitives, Part 2" acceptance criteria
       checked off
 - [x] `cargo test` offline-green; clippy clean
-- [ ] Live check (user-run): an LLM-generated file using `alloc`/`load`/
+- [x] Live check (user-run): an LLM-generated file using `alloc`/`load`/
       `store` (and `dealloc` on the resulting raw pointer) compiles and
-      runs correctly through the real CLI binary against a live model --
-      same protocol as every prior checkpoint's live check, **pending,
-      needs to be run by you** (per this project's boundary: live LLM
-      calls are never made from a tool call)
+      runs correctly through the real CLI binary against a live model.
+      Confirmed 2026-07-19 against `gemini-2.5-flash`: a plain-English
+      input ("Manually allocate 8 raw bytes on the heap, write the
+      number 123 into them, read the number back out, and print it.
+      Then release the memory.") compiled with `lib/std/io.nir` and
+      printed `123` correctly.
 
 ---
 

@@ -341,4 +341,4 @@ Details, acceptance criteria, and verification per task: `tasks/plan.md`.
 - [x] Task 77: `SYSTEM_PROMPT` update (M) -- depends on Checkpoint AD
 - [x] **Checkpoint AE:** all SPEC.md "Native Primitives, Part 2"
       acceptance criteria met; `cargo test` offline-green; clippy clean;
-      live check pending (user-run)
+      live check confirmed 2026-07-19 (gemini-2.5-flash)
