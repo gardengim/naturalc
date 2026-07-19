@@ -609,6 +609,44 @@ fn void_call_statement_fixture_compiles_links_and_runs() {
 }
 
 #[test]
+fn lib_std_math_json_library_links_against_a_caller_module_and_runs_correctly() {
+    // Proves SPEC.md "Native Primitives, Part 1" end to end: a
+    // hand-authored library (lib/std/math.json, outside tests/fixtures/)
+    // compiles alongside a separate caller module through the real CLI
+    // binary, calling into three of its exported functions (sqrt_f64,
+    // abs_i64, fmax_f64). sqrt_f64(25)=5.0, abs_i64(-3)=3,
+    // fmax_f64(2,9)=9.0 -- printed back to back with no separators, the
+    // same "%f"/"%lld" formatting convention every other float/int print
+    // test in this file relies on.
+    let output_path =
+        std::env::temp_dir().join(format!("naturalc-math-lib-{}", std::process::id()));
+
+    let run = Command::new(env!("CARGO_BIN_EXE_naturalc"))
+        .arg("lib/std/math.json")
+        .arg("tests/fixtures/math_lib_caller.json")
+        .arg("-o")
+        .arg(&output_path)
+        .output()
+        .expect("naturalc binary should run");
+    assert!(
+        run.status.success(),
+        "compile should succeed: {:?}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+
+    let program_run = Command::new(&output_path)
+        .output()
+        .expect("binary should run");
+    let _ = std::fs::remove_file(&output_path);
+
+    assert_eq!(
+        String::from_utf8_lossy(&program_run.stdout),
+        "5.00000039.000000"
+    );
+    assert_eq!(program_run.status.code(), Some(0));
+}
+
+#[test]
 fn cli_accepts_two_json_input_files_and_links_them_together() {
     let output_path =
         std::env::temp_dir().join(format!("naturalc-cli-multi-module-{}", std::process::id()));

@@ -577,6 +577,28 @@ fn extern_math_fixture_parses_and_validates() {
 }
 
 #[test]
+fn lib_std_math_validates_on_its_own() {
+    // Not under tests/fixtures/ -- this is the real shipped library
+    // (SPEC.md "Native Primitives, Part 1"), validated the same way any
+    // standalone module is: hir::validate has no "must have a main"
+    // requirement (that's a pipeline/cross-module linkage concern), so a
+    // library with no main function validates cleanly on its own.
+    let json = std::fs::read_to_string("lib/std/math.json").expect("lib/std/math.json should exist");
+    let module = hir::parse_module(&json).expect("lib/std/math.json should parse and validate");
+
+    assert_eq!(module.name, "math");
+    for name in [
+        "sqrt_f64", "abs_f64", "abs_i64", "pow_f64", "fmin_f64", "min_i64", "fmax_f64", "max_i64", "floor_f64",
+        "ceil_f64",
+    ] {
+        assert!(
+            module.exports.contains(&name.to_string()),
+            "math library should export `{name}`"
+        );
+    }
+}
+
+#[test]
 fn extern_with_wrong_arity_is_a_semantic_error() {
     let json = fixture("malformed_extern_wrong_arity.json");
     let err = hir::parse_module(&json).expect_err("extern call with 0 args against a 1-param_tys signature should fail validation");

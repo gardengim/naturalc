@@ -287,7 +287,7 @@ in scope here. Details, acceptance criteria, and verification per task:
 - [x] **Checkpoint Y:** backend complete; `cargo test` offline-green;
       clippy clean; every new type/function has a dedicated test; human
       review before touching `SYSTEM_PROMPT`
-- [ ] Task 59: `lib/std/math.json` + cross-module e2e proof (M) --
+- [x] Task 59: `lib/std/math.json` + cross-module e2e proof (M) --
       depends on Tasks 56-57
 - [ ] Task 60: `SYSTEM_PROMPT` update for `Expr::Extern` (M) -- depends
       on Tasks 56-59

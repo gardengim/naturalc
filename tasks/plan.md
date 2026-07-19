@@ -3145,16 +3145,34 @@ imports and calls at least `sqrt`, one `abs` variant, and one `fmin`/
 `fmax` variant, links, and runs, asserting the correct numeric output.
 
 **Acceptance criteria:**
-- [ ] `lib/std/math.json` validates (`hir::validate` passes) on its own
-- [ ] A cross-module e2e test compiles `lib/std/math.json` + a second
+- [x] `lib/std/math.json` validates (`hir::validate` passes) on its own
+- [x] A cross-module e2e test compiles `lib/std/math.json` + a second
       module through `pipeline::compile_modules_to_ir`/`link`, runs the
       resulting binary, and asserts correct stdout for calls into at
       least three of the exported functions
-- [ ] `cargo test` offline-green; clippy clean
+- [x] `cargo test` offline-green; clippy clean
 
 **Dependencies:** Tasks 56-57.
 **Files likely touched:** `lib/std/math.json` (new), `tests/*`
 **Estimated scope:** M
+
+**Implementation note:** Exports 10 functions, not 7 -- `abs_f64`/
+`abs_i64`, `fmin_f64`/`min_i64`, `fmax_f64`/`max_i64` are distinct names
+per the plan (no overload resolution), and `sqrt`/`pow`/`floor`/`ceil`
+were renamed to `sqrt_f64`/`pow_f64`/`floor_f64`/`ceil_f64` after
+discovering a real LLVM collision during manual testing: a naturalc
+function named `sqrt` that internally declares `extern "sqrt"` produces
+both a `define @sqrt` and a `declare @sqrt` for the same symbol in one
+module, which clang rejects as "invalid redefinition of function". Every
+export whose libm-backed name would otherwise exactly match its own
+wrapper's name needed the `_f64` suffix; the four that already differ
+from their C symbol (`abs_f64`/`fabs`, `fmin_f64`/`fmin`, etc.) were
+never affected. `min_i64`/`max_i64` are hand-written `cond_jump`
+comparisons (no libm equivalent). The e2e proof runs through the actual
+CLI binary (`lib/std/math.json` + `tests/fixtures/math_lib_caller.json`,
+`tests/e2e_backend.rs`), not a `MockFrontend`-driven pipeline call --
+simpler, and it's the literal command a user would run. `cargo test`:
+355 passed (up from 339 at the start of this phase); clippy clean.
 
 ---
 

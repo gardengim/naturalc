@@ -1,0 +1,85 @@
+{
+  "name": "app",
+  "exports": [],
+  "imports": [
+    { "name": "sqrt_f64", "params": ["f64"], "ret_ty": "f64" },
+    { "name": "abs_i64", "params": ["i64"], "ret_ty": "i64" },
+    { "name": "fmax_f64", "params": ["f64", "f64"], "ret_ty": "f64" }
+  ],
+  "functions": [
+    {
+      "name": "main",
+      "params": [],
+      "ret_ty": "i64",
+      "body": [
+        {
+          "kind": "let",
+          "name": "root",
+          "ty": "f64",
+          "value": {
+            "kind": "call",
+            "callee": "sqrt_f64",
+            "args": [{ "kind": "float_lit", "value": 25.0, "ty": "f64" }],
+            "ty": "f64"
+          }
+        },
+        {
+          "kind": "expr",
+          "expr": {
+            "kind": "call",
+            "callee": "print",
+            "args": [{ "kind": "var", "name": "root", "ty": "f64" }],
+            "ty": "unit"
+          }
+        },
+        {
+          "kind": "let",
+          "name": "magnitude",
+          "ty": "i64",
+          "value": {
+            "kind": "call",
+            "callee": "abs_i64",
+            "args": [{ "kind": "int_lit", "value": -3, "ty": "i64" }],
+            "ty": "i64"
+          }
+        },
+        {
+          "kind": "expr",
+          "expr": {
+            "kind": "call",
+            "callee": "print",
+            "args": [{ "kind": "var", "name": "magnitude", "ty": "i64" }],
+            "ty": "unit"
+          }
+        },
+        {
+          "kind": "let",
+          "name": "biggest",
+          "ty": "f64",
+          "value": {
+            "kind": "call",
+            "callee": "fmax_f64",
+            "args": [
+              { "kind": "float_lit", "value": 2.0, "ty": "f64" },
+              { "kind": "float_lit", "value": 9.0, "ty": "f64" }
+            ],
+            "ty": "f64"
+          }
+        },
+        {
+          "kind": "expr",
+          "expr": {
+            "kind": "call",
+            "callee": "print",
+            "args": [{ "kind": "var", "name": "biggest", "ty": "f64" }],
+            "ty": "unit"
+          }
+        },
+        {
+          "kind": "return",
+          "value": { "kind": "int_lit", "value": 0, "ty": "i64" }
+        }
+      ]
+    }
+  ]
+}
