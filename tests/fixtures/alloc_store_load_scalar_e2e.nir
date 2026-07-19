@@ -1,0 +1,42 @@
+{
+  "name": "alloc_store_load_scalar_e2e",
+  "imports": [
+    { "name": "print", "params": ["str"], "ret_ty": "unit" }
+  ],
+  "functions": [
+    {
+      "name": "main",
+      "params": [],
+      "ret_ty": "i64",
+      "body": [
+        {
+          "kind": "let",
+          "name": "p",
+          "ty": "ptr",
+          "value": { "kind": "alloc", "size": { "kind": "int_lit", "value": 8, "ty": "i64" }, "ty": "ptr" }
+        },
+        {
+          "kind": "store",
+          "ptr": { "kind": "var", "name": "p", "ty": "ptr" },
+          "offset": { "kind": "int_lit", "value": 0, "ty": "i64" },
+          "value": { "kind": "int_lit", "value": 99, "ty": "i64" }
+        },
+        {
+          "kind": "let",
+          "name": "v",
+          "ty": "i64",
+          "value": { "kind": "load", "ptr": { "kind": "var", "name": "p", "ty": "ptr" }, "offset": { "kind": "int_lit", "value": 0, "ty": "i64" }, "ty": "i64" }
+        },
+        {
+          "kind": "expr",
+          "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "call", "callee": "to_str", "args": [ { "kind": "var", "name": "v", "ty": "i64" } ], "ty": "str" } ], "ty": "unit" }
+        },
+        {
+          "kind": "expr",
+          "expr": { "kind": "call", "callee": "dealloc", "args": [ { "kind": "var", "name": "p", "ty": "ptr" } ], "ty": "unit" }
+        },
+        { "kind": "return", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } }
+      ]
+    }
+  ]
+}

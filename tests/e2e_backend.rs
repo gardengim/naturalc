@@ -708,6 +708,29 @@ fn cli_accepts_two_json_input_files_and_links_them_together() {
 }
 
 #[test]
+fn alloc_store_load_dealloc_round_trips_a_scalar_value() {
+    // SPEC.md "Native Primitives, Part 2": raw alloc/store/load/dealloc,
+    // proven end to end for a scalar (i64) value -- store 99, load it
+    // back, print it, and the printed value must match what was stored.
+    let Some((stdout, code)) = compile_and_run("alloc_store_load_scalar_e2e.nir") else {
+        return;
+    };
+    assert_eq!(stdout, "99");
+    assert_eq!(code, 0);
+}
+
+#[test]
+fn alloc_store_load_dealloc_round_trips_a_structured_adt_value() {
+    // Same round trip, for a structured (Adt) value -- store a Pair {x:
+    // 7, y: 13}, load it back, print both fields.
+    let Some((stdout, code)) = compile_and_run("alloc_store_load_adt_e2e.nir") else {
+        return;
+    };
+    assert_eq!(stdout, "713");
+    assert_eq!(code, 0);
+}
+
+#[test]
 fn raw_ll_input_paired_with_a_skeleton_compiles_links_and_runs_correctly() {
     // SPEC.md "Native Primitives, Part 5": `raw_ir_helper.ll` is
     // already-lowered IR (never parsed as HIR, never passed through

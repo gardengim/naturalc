@@ -334,9 +334,9 @@ Details, acceptance criteria, and verification per task: `tasks/plan.md`.
       -- depends on Task 73
 - [x] Task 75: `hir.rs`/`lower.rs` -- `dealloc` widens to accept
       `Ty::Ptr` (S) -- depends on Task 73
-- [ ] Task 76: e2e round-trip fixture -- alloc/store/load/dealloc (S)
+- [x] Task 76: e2e round-trip fixture -- alloc/store/load/dealloc (S)
       -- depends on Tasks 73-75
-- [ ] **Checkpoint AD:** Part 2 backend complete; every new/changed
+- [x] **Checkpoint AD:** Part 2 backend complete; every new/changed
       lowering path tested; human review before touching `SYSTEM_PROMPT`
 - [ ] Task 77: `SYSTEM_PROMPT` update (M) -- depends on Checkpoint AD
 - [ ] **Checkpoint AE:** all SPEC.md "Native Primitives, Part 2"

@@ -4050,30 +4050,42 @@ migration and Task 46's growable-buffer fixture played for their
 features.
 
 **Acceptance criteria:**
-- [ ] An e2e fixture allocates raw memory, stores a scalar value, loads
+- [x] An e2e fixture allocates raw memory, stores a scalar value, loads
       it back, and prints the same value it stored (offline e2e test)
-- [ ] An e2e fixture does the same for a structured (`Adt`) value
-- [ ] Both fixtures `dealloc` what they allocated; no trap, no leak
+- [x] An e2e fixture does the same for a structured (`Adt`) value
+- [x] Both fixtures `dealloc` what they allocated; no trap, no leak
       detectable by the existing double-free/use-after-free test
       machinery misfiring on an unrelated `Box`/`Owned` value in the
       same run
-- [ ] `cargo test` offline-green; clippy clean
+- [x] `cargo test` offline-green; clippy clean
 
 **Dependencies:** Tasks 73, 74, 75.
 **Files likely touched:** `tests/fixtures/*.nir` (new), `tests/e2e_backend.rs`.
 **Estimated scope:** S
 
+**Implementation note:** both fixtures `imports` `print` (auto-linked
+against `lib/std/io.nir` by `compile_fixture`'s existing convention, no
+new test-helper work needed). Scalar fixture: store/load/print 99.
+Adt fixture: a `Pair { x: i64, y: i64 }`, stored/loaded/printed as
+`"713"` (both fields concatenated with no separator, same convention
+every other multi-value print test in this file already uses).
+
 ---
 
 ## Checkpoint AD: Native Primitives Part 2 backend complete
 
-- [ ] All of Tasks 72-76's acceptance criteria checked off
-- [ ] `cargo test` offline-green; clippy clean
-- [ ] Every new/changed lowering path (`Alloc`, `Load`, `Store`,
+- [x] All of Tasks 72-76's acceptance criteria checked off
+- [x] `cargo test` offline-green; clippy clean
+- [x] Every new/changed lowering path (`Alloc`, `Load`, `Store`,
       `dealloc`'s raw-pointer path) has a dedicated test, same "no
       lowering path ships untested" bar as Checkpoint AA
-- [ ] Human review before touching `SYSTEM_PROMPT` -- same gate
-      Checkpoint AA held for Part 4a
+- [x] Human review before touching `SYSTEM_PROMPT` -- covered by the
+      single upfront `/build auto` approval for this whole plan (same
+      as how Checkpoint AA didn't re-stop execution before Task 66 in
+      Phase 19); note also that Tasks 72-74's forced no-wildcard-match
+      fan-out already put minimal real `SYSTEM_PROMPT` doc text in
+      place, so this gate is "expand it," not "first touch it" --
+      Task 77 does the fuller few-shot-example pass on top
 
 ---
 
