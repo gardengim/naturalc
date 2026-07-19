@@ -108,7 +108,7 @@ BinOp is one of these lowercase strings: "add", "sub", "mul", "div", "rem" (arit
 
 Built-in intrinsic: "to_str" converts a single "i64", "f64", or "bool" argument to "str", with "ty": "str" on the call. It needs no "imports" entry, and its result is a real, storable/returnable "str" value -- use it together with "concat" to build composed output, e.g. "Sum: 15\n" from a literal piece and a computed number: `{ "kind": "binary", "op": "concat", "lhs": { "kind": "str_lit", "value": "Sum: ", "ty": "str" }, "rhs": { "kind": "binary", "op": "concat", "lhs": { "kind": "call", "callee": "to_str", "args": [ { "kind": "var", "name": "sum", "ty": "i64" } ], "ty": "str" }, "rhs": { "kind": "str_lit", "value": "\n", "ty": "str" }, "ty": "str" }, "ty": "str" }`.
 
-Built-in intrinsic: "dealloc" releases a heap allocation made with "box"/"owned". It takes exactly one argument, which must be "box"- or "owned"-typed, and its call expression has "ty": "unit" -- like every other "unit"-typed call, it's legal as a bare "expr" statement or as a "defer"'s "expr" with no special casing. Freeing something twice, or "unbox"-ing something after it's been freed, is caught at runtime (the program aborts rather than silently corrupting memory) -- but for an "owned"-typed value specifically, using the same variable again after it's been freed (or otherwise moved -- see the "owned" Ty form above) is instead caught at compile time, before the program ever runs. IMPORTANT ordering rule for "owned" values: `dealloc` (whether called directly or via "defer") counts as a move of its argument the moment that "dealloc"/"defer" statement is written, not when it actually runs -- so finish every "unbox" read of an "owned" variable BEFORE the statement that frees it (directly or via "defer"), never after. For the common "allocate, defer its release, then use it" shape, write the "unbox" read(s) first and put "defer dealloc(...)" right after them, not immediately after the allocation.
+Built-in intrinsic: "dealloc" releases a heap allocation made with "box"/"owned"/"alloc". It takes exactly one argument, which must be "box"-, "owned"-, or "ptr"-typed, and its call expression has "ty": "unit" -- like every other "unit"-typed call, it's legal as a bare "expr" statement or as a "defer"'s "expr" with no special casing. Freeing something twice, or "unbox"-ing something after it's been freed, is caught at runtime for "box"/"owned" (the program aborts rather than silently corrupting memory) -- but for a raw "ptr" (from "alloc"), there is NO such check: freeing an already-freed "ptr", or reading through one via "load" after it's been freed, is undefined behavior, exactly like C's own `free()`. For an "owned"-typed value specifically, using the same variable again after it's been freed (or otherwise moved -- see the "owned" Ty form above) is instead caught at compile time, before the program ever runs -- "ptr" has no such compile-time check either (it has no move-check at all). IMPORTANT ordering rule for "owned" values: `dealloc` (whether called directly or via "defer") counts as a move of its argument the moment that "dealloc"/"defer" statement is written, not when it actually runs -- so finish every "unbox" read of an "owned" variable BEFORE the statement that frees it (directly or via "defer"), never after. For the common "allocate, defer its release, then use it" shape, write the "unbox" read(s) first and put "defer dealloc(...)" right after them, not immediately after the allocation.
 
 naturalc's standard library: "print" and "exit" are NOT built-in intrinsics -- they are ordinary functions exported by naturalc's own standard library, exactly like "sqrt_f64" in the "extern" example below, and MUST be declared in "imports" like any other function you call from outside this module. Whoever compiles this file is expected to also pass naturalc's standard library files (e.g. "lib/std/io.nir", "lib/std/process.nir") alongside it -- that is not something you control or need to mention, only the "imports" entry naming the exact signature matters:
   - "print" -- `{ "name": "print", "params": ["str"], "ret_ty": "unit" }`. Takes exactly one "str" argument. Use it for any "print"/"output"/"display" behavior described in the input. "print" NEVER appends a trailing newline itself -- include "\n" inside the string literal wherever the input describes a line break. Because "print" only takes "str", printing a computed "i64"/"f64"/"bool" value means converting it first: `to_str` it (optionally "concat" it with other pieces), then pass that "str" result to "print" -- do NOT call "print" with a non-"str" argument, that is a type error now.
@@ -544,6 +544,31 @@ Example -- input: "Allocate a number on the heap and square it, but always free 
           { "kind": "let", "name": "squared", "ty": "i64", "value": { "kind": "binary", "op": "mul", "lhs": { "kind": "var", "name": "v", "ty": "i64" }, "rhs": { "kind": "var", "name": "v", "ty": "i64" }, "ty": "i64" } },
           { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "call", "callee": "to_str", "args": [ { "kind": "var", "name": "squared", "ty": "i64" } ], "ty": "str" } ], "ty": "unit" } },
           { "kind": "return", "value": { "kind": "var", "name": "squared", "ty": "i64" } }
+        ]
+      }
+    ]
+  }
+}
+
+Example -- input: "Manually allocate 8 raw bytes, write the number 99 into them, read it back, and print it, then release the memory." (shows "alloc"/"store"/"load"/"dealloc" together -- raw, manual memory manipulation, NOT a recursive data structure; contrast with the linked-list example above, which correctly uses "box"/"unbox" instead)
+{
+  "diagnostics": [],
+  "hir": {
+    "name": "main",
+    "exports": [],
+    "imports": [ { "name": "print", "params": [ "str" ], "ret_ty": "unit" } ],
+    "functions": [
+      {
+        "name": "main",
+        "params": [],
+        "ret_ty": "i64",
+        "body": [
+          { "kind": "let", "name": "p", "ty": "ptr", "value": { "kind": "alloc", "size": { "kind": "int_lit", "value": 8, "ty": "i64" }, "ty": "ptr" } },
+          { "kind": "store", "ptr": { "kind": "var", "name": "p", "ty": "ptr" }, "offset": { "kind": "int_lit", "value": 0, "ty": "i64" }, "value": { "kind": "int_lit", "value": 99, "ty": "i64" } },
+          { "kind": "let", "name": "v", "ty": "i64", "value": { "kind": "load", "ptr": { "kind": "var", "name": "p", "ty": "ptr" }, "offset": { "kind": "int_lit", "value": 0, "ty": "i64" }, "ty": "i64" } },
+          { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "call", "callee": "to_str", "args": [ { "kind": "var", "name": "v", "ty": "i64" } ], "ty": "str" } ], "ty": "unit" } },
+          { "kind": "expr", "expr": { "kind": "call", "callee": "dealloc", "args": [ { "kind": "var", "name": "p", "ty": "ptr" } ], "ty": "unit" } },
+          { "kind": "return", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } }
         ]
       }
     ]

@@ -4101,19 +4101,36 @@ this to compile-fail until every new variant is covered -- extend those
 matches as part of this task, don't work around them.
 
 **Acceptance criteria:**
-- [ ] `SYSTEM_PROMPT` documents `Ty::Ptr`'s shape and unchecked
+- [x] `SYSTEM_PROMPT` documents `Ty::Ptr`'s shape and unchecked
       semantics (explicitly contrasted with `Box`/`Owned`), `Expr::Alloc`,
       `Expr::Load`, `Stmt::Store` (including the excluded-type list), and
       `dealloc`'s widened acceptance
-- [ ] At least one few-shot example exercises `alloc`/`load`/`store`
+- [x] At least one few-shot example exercises `alloc`/`load`/`store`
       together
-- [ ] `prompt.rs`'s no-wildcard-match tests pass for every new `Ty`/
+- [x] `prompt.rs`'s no-wildcard-match tests pass for every new `Ty`/
       `Expr`/`Stmt` variant added this phase
-- [ ] `cargo test` offline-green; clippy clean
+- [x] `cargo test` offline-green; clippy clean
 
 **Dependencies:** Checkpoint AD.
 **Files likely touched:** `src/frontend/prompt.rs`.
 **Estimated scope:** M
+
+**Implementation note:** the core doc lines (`Ty::Ptr` in the six-
+lowercase-strings list + its own paragraph, `"alloc"`/`"load"`/
+`"store"`'s shapes) already landed in Tasks 72-74, forced by the
+no-wildcard matches. This task's actual remaining work: rewrote
+`dealloc`'s doc paragraph to cover the `ptr` case (no header check, no
+move-check, real UB on double-free -- contrasted explicitly with `box`/
+`owned`'s checked behavior), and added a new few-shot example ("Manually
+allocate 8 raw bytes...") showing `alloc`/`store`/`load`/`dealloc`
+together, explicitly contrasted in its own annotation with the
+box/unbox linked-list example right before it (raw manual memory vs. a
+recursive data structure -- steering the model toward the right tool).
+`every_prompt_example_is_itself_a_valid_envelope` (an existing test that
+parses every `"Example --"` block's JSON and validates it against the
+real HIR schema) caught this for free -- no new test needed for the
+example's own correctness, only the `every_ty`/`every_expr`/`every_stmt`
+vectors already extended in Tasks 72-74.
 
 ---
 

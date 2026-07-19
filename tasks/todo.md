@@ -338,7 +338,7 @@ Details, acceptance criteria, and verification per task: `tasks/plan.md`.
       -- depends on Tasks 73-75
 - [x] **Checkpoint AD:** Part 2 backend complete; every new/changed
       lowering path tested; human review before touching `SYSTEM_PROMPT`
-- [ ] Task 77: `SYSTEM_PROMPT` update (M) -- depends on Checkpoint AD
+- [x] Task 77: `SYSTEM_PROMPT` update (M) -- depends on Checkpoint AD
 - [ ] **Checkpoint AE:** all SPEC.md "Native Primitives, Part 2"
       acceptance criteria met; `cargo test` offline-green; clippy clean;
       live check pending (user-run)
