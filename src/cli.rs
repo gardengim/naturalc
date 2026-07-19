@@ -15,8 +15,8 @@ use crate::frontend::{Effort, Provider};
 )]
 pub struct Args {
     /// Input files to compile (each file is one module). Not required when
-    /// `--list-models` is passed.
-    #[arg(required_unless_present = "list_models")]
+    /// `--list-models` or `--harness` is passed.
+    #[arg(required_unless_present_any = ["list_models", "harness"])]
     pub inputs: Vec<PathBuf>,
 
     /// Output path for the linked executable (or object file with -c)
@@ -73,6 +73,18 @@ pub struct Args {
     /// Print pipeline stage timings and token usage
     #[arg(short = 'v', long = "verbose")]
     pub verbose: bool,
+
+    /// Run the LLM evaluation harness: compile and run every
+    /// `examples/*.expect.json` case against every provider with an API
+    /// key set, reporting PASS/FAIL/SKIP. Needs no `<INPUTS>`. Makes real
+    /// network calls -- see SPEC.md's "LLM Evaluation Harness" section.
+    #[arg(long = "harness")]
+    pub harness: bool,
+
+    /// Directory to discover harness cases from (only meaningful with
+    /// `--harness`). Overridable mainly for the harness's own tests.
+    #[arg(long = "examples-dir", default_value = "examples")]
+    pub examples_dir: PathBuf,
 }
 
 impl std::fmt::Debug for Args {
@@ -92,6 +104,8 @@ impl std::fmt::Debug for Args {
             .field("effort", &self.effort)
             .field("no_cache", &self.no_cache)
             .field("verbose", &self.verbose)
+            .field("harness", &self.harness)
+            .field("examples_dir", &self.examples_dir)
             .finish()
     }
 }
@@ -130,6 +144,21 @@ mod tests {
         assert!(!args.no_cache);
         assert!(!args.verbose);
         assert_eq!(args.effort, None);
+        assert!(!args.harness);
+        assert_eq!(args.examples_dir, PathBuf::from("examples"));
+    }
+
+    #[test]
+    fn harness_flag_is_parsed_and_needs_no_input_file() {
+        let args = Args::try_parse_from(["naturalc", "--harness"]).expect("should parse without <INPUT>");
+        assert!(args.harness);
+        assert!(args.inputs.is_empty());
+    }
+
+    #[test]
+    fn examples_dir_flag_overrides_the_default() {
+        let args = parse(&["--harness", "--examples-dir=other"]);
+        assert_eq!(args.examples_dir, PathBuf::from("other"));
     }
 
     #[test]

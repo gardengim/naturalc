@@ -1768,6 +1768,30 @@ one narrow MVP gate to a repeatable harness over every example.
 `scripts/harness.sh` (new), `examples/*.expect.json`/`examples/multi/*/
 expect.json` (new, one per existing example), `readme.md`.
 
+### Native rewrite: `--harness` (confirmed 2026-07-18)
+
+The bash+jq driver above was a deliberate MVP choice, but on reflection
+it's the wrong shape for a harness that's meant to be a first-class,
+ongoing part of measuring this compiler's own top risk (prompt
+engineering) -- it duplicated the pipeline invocation logic in a second
+language instead of reusing the real `Frontend`/`pipeline` code paths
+directly, and a self-test of its OWN pass/fail logic needed a fake
+shell-script stand-in for `naturalc` (`scripts/harness_selftest.sh`)
+instead of just being ordinary `cargo test` coverage.
+
+`scripts/harness.sh`/`scripts/harness_selftest.sh` are removed, replaced
+by a `--harness` CLI flag (`src/harness.rs`) that does the exact same
+job -- same expectation-file schema, same case-discovery convention,
+same `PASS`/`FAIL`/`SKIP` output, same provider-key-driven skip
+behavior, same non-zero exit on any failure -- but calls
+`pipeline::compile_modules` and `frontend::build_frontend` directly,
+inside the compiler binary, instead of shelling out to a separately-
+built `naturalc` process per case. The case-checking logic
+(`check_success`/`check_failure`) is now pure and unit-tested in the
+normal `cargo test` suite -- no fake-binary self-test script needed.
+Every acceptance criterion above still holds, just against `--harness`
+instead of `scripts/harness.sh`.
+
 ## Agentic Frontend: skeleton-then-body two-stage generation (Post-MVP, confirmed 2026-07-18)
 
 **Objective:** every frontend call today is one shot -- the full

@@ -164,6 +164,19 @@ const PROVIDER_ENV_VARS: [(Provider, &str); 3] = [
     (Provider::Gemini, "GEMINI_API_KEY"),
 ];
 
+/// Every provider whose API key environment variable is currently set, in
+/// `PROVIDER_ENV_VARS`'s fixed order. Unlike [`select_provider`] (which
+/// picks exactly one, erroring on ambiguity), this returns all of them --
+/// used by the harness (`--harness`), which runs every case against every
+/// available provider rather than choosing one.
+pub fn providers_with_keys_set() -> Vec<Provider> {
+    PROVIDER_ENV_VARS
+        .iter()
+        .filter(|(_, var)| std::env::var(var).is_ok())
+        .map(|(p, _)| *p)
+        .collect()
+}
+
 /// Determine which provider to use. `explicit` (from `--provider`) always
 /// wins. Otherwise, auto-detect from whichever provider's API key
 /// environment variable is set -- zero or more than one set without an

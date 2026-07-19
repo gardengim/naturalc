@@ -297,3 +297,25 @@ in scope here. Details, acceptance criteria, and verification per task:
       `naturalc lib/std/math.json main.md -o out` compiles a live
       LLM-generated file against the hand-authored library and runs
       correctly (`sqrt_f64(25)` printed `5.000000`)
+
+## Phase 19: Native LLM Evaluation Harness -- `--harness` (post-MVP; SPEC "LLM Evaluation Harness" > "Native rewrite", confirmed 2026-07-18)
+
+Supersedes Task 48/49's `scripts/harness.sh`/`scripts/harness_selftest.sh`
+bash+jq driver with a `--harness` CLI flag (`src/harness.rs`) that does
+the identical job -- same expectation schema, same case discovery, same
+`PASS`/`FAIL`/`SKIP` output, same non-zero exit on failure -- but reuses
+`pipeline::compile_modules`/`frontend::build_frontend` directly inside
+the compiler, instead of shelling out to a separately-built `naturalc`
+process per case. The self-test that used to need a fake stub binary is
+now just ordinary, hermetic `cargo test` coverage over the pure
+`check_success`/`check_failure` functions.
+
+- [x] Task 61: `--harness` CLI flag + `src/harness.rs` (case discovery,
+      pure success/failure checkers, live-calling glue reusing
+      `pipeline`/`frontend` directly) (M)
+- [x] **Checkpoint AA:** `scripts/harness.sh`/`scripts/harness_selftest.sh`
+      removed; `SPEC.md`/`readme.md` updated; `cargo test` offline-green
+      (369 passed, up from 355); clippy clean; `cargo run -- --harness`
+      manually confirmed offline (no key set -> 18 `SKIP` lines, correct
+      case discovery across single- and multi-module examples) -- full
+      live run (`PASS`/`FAIL` against a real provider) still pending user

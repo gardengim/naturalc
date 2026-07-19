@@ -3242,6 +3242,87 @@ after every task, same discipline as every prior phase.
 
 ---
 
+# Phase 19: Native LLM Evaluation Harness -- `--harness`
+
+Reverses a considered decision from Task 48/49 (bash+jq driver,
+`SPEC.md`'s original "LLM Evaluation Harness" section) after the user
+asked for the harness to be "part of the compiler, not an external
+script." Same expectation-file schema and case-discovery convention as
+before -- this is a rewrite of the driver, not a redesign of what the
+harness checks. Full rationale: `SPEC.md`'s "Native rewrite" addendum.
+
+## Task 61: `--harness` CLI flag + `src/harness.rs`
+
+**Description:** New `src/harness.rs` module: `ExpectFile` (serde
+`deny_unknown_fields` struct mirroring the JSON schema exactly),
+`Case`/`discover_cases` (single-module `<name>.expect.json` + sibling
+`.md`/`.txt`, and multi-module `multi/<name>/expect.json` + every
+`.md`/`.txt` in that directory -- same convention as the bash version),
+pure `check_success`/`check_failure` functions (the actual pass/fail
+logic, fully unit-testable without a live call), and `run` (the live-
+calling glue: for each case x each provider from a new
+`frontend::providers_with_keys_set()` helper, builds a real `Frontend`
+via `frontend::build_frontend`, compiles via `pipeline::compile_modules`,
+runs the resulting binary, checks the result, prints `PASS`/`FAIL`).
+`src/cli.rs` gains `--harness` (bool, `<INPUTS>` not required when set,
+same carve-out as `--list-models`) and `--examples-dir` (default
+`"examples"`). `main.rs` dispatches to `harness::run` before the
+existing `--list-models`/JSON-dev-path branches, printing a summary line
+and exiting 1 if anything failed -- same exit-code convention as the
+bash driver.
+
+**Acceptance criteria:**
+- [x] `ExpectFile` parses the exact same JSON shape the bash driver used
+      (`compiles`, `exit_code`, `stdout_contains`, `expect_error_diagnostic`),
+      rejecting unknown fields
+- [x] `discover_cases` finds every case in the real `examples/` directory
+      (single- and multi-module), and returns a clear error naming the
+      case when an `.expect.json` has no matching input file
+- [x] `check_success`/`check_failure` are pure and unit-tested against
+      every branch (exit code match/mismatch, missing stdout substring,
+      error-diagnostic present/absent) -- no live call needed to test the
+      checking logic itself
+- [x] `--harness` needs no `<INPUTS>`, same as `--list-models`; a
+      provider with no key set produces `SKIP`, not `FAIL`, and doesn't
+      affect the exit code
+- [x] `cargo test` offline-green; clippy clean
+
+**Dependencies:** none (reuses existing `Frontend`/`pipeline` machinery
+unchanged). **Files likely touched:** `src/harness.rs` (new),
+`src/cli.rs`, `src/main.rs`, `src/frontend/mod.rs`
+(`providers_with_keys_set`), `src/lib.rs`, `SPEC.md`, `readme.md`,
+`scripts/harness.sh`/`scripts/harness_selftest.sh` (removed).
+**Estimated scope:** M
+
+**Implementation note:** `providers_with_keys_set()` factors the same
+`PROVIDER_ENV_VARS` list `select_provider` already uses, so the harness
+never duplicates the env-var-name list. `run_one`'s per-case glue is
+deliberately the *only* untested part of the module (network/filesystem/
+process-spawn side effects) -- matches this project's established "thin
+network seam, pure checker" split, same shape as every provider's
+`handle_response`. `scripts/harness.sh`/`scripts/harness_selftest.sh`
+deleted outright, not deprecated in place -- `SPEC.md`'s "Native
+rewrite" addendum documents the supersession, so there's no ambiguity
+about which is authoritative. `cargo test`: 369 passed (up from 355);
+clippy clean.
+
+---
+
+## Checkpoint AA: Native LLM Evaluation Harness complete
+
+- [x] `scripts/harness.sh`/`scripts/harness_selftest.sh` removed;
+      `SPEC.md`/`readme.md` updated to describe `--harness`
+- [x] `cargo test` offline-green (369 passed); clippy clean
+- [x] `cargo run -- --harness` manually confirmed offline (no provider
+      key set): 18 `SKIP` lines, one per discovered case, correct
+      discovery across every single- and multi-module example
+- [ ] Live check (user-run -- per `CLAUDE.md`, never from an agent tool
+      call): `cargo run -- --harness` with at least one provider key set,
+      confirming real `PASS`/`FAIL` lines against a live model (not just
+      offline `SKIP` behavior)
+
+---
+
 ## Risks and Mitigations
 
 **Biggest open risk: prompt engineering and LLM usage optimization.** Every
