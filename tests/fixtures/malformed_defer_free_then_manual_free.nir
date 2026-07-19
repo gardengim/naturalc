@@ -9,8 +9,8 @@
       "ret_ty": "i64",
       "body": [
         { "kind": "let", "name": "p", "ty": { "owned": "i64" }, "value": { "kind": "box", "value": { "kind": "int_lit", "value": 42, "ty": "i64" }, "ty": { "owned": "i64" } } },
-        { "kind": "defer", "expr": { "kind": "call", "callee": "free", "args": [ { "kind": "var", "name": "p", "ty": { "owned": "i64" } } ], "ty": "unit" } },
-        { "kind": "expr", "expr": { "kind": "call", "callee": "free", "args": [ { "kind": "var", "name": "p", "ty": { "owned": "i64" } } ], "ty": "unit" } },
+        { "kind": "defer", "expr": { "kind": "call", "callee": "dealloc", "args": [ { "kind": "var", "name": "p", "ty": { "owned": "i64" } } ], "ty": "unit" } },
+        { "kind": "expr", "expr": { "kind": "call", "callee": "dealloc", "args": [ { "kind": "var", "name": "p", "ty": { "owned": "i64" } } ], "ty": "unit" } },
         { "kind": "return", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } }
       ]
     }

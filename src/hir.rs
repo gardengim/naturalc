@@ -55,7 +55,11 @@ pub const EXIT_INTRINSIC: &str = "exit";
 /// uses -- no separate statement-legality check needed. Freeing an already-
 /// freed pointer, or unboxing one after it's been freed, traps via
 /// `abort()` at runtime (see `lower.rs`) rather than corrupting memory.
-pub const FREE_INTRINSIC: &str = "free";
+/// Named `dealloc`, not `free` (renamed for clarity -- pairs with a future
+/// `alloc` primitive; SPEC.md's "Vocabulary rename" roadmap) -- still
+/// calls libc's real `free()` symbol at the LLVM level, only the HIR-level
+/// intrinsic name changed.
+pub const DEALLOC_INTRINSIC: &str = "dealloc";
 
 /// A value type in the HIR. `Array` makes this recursive (via `Box`), so
 /// `Ty` is no longer `Copy` -- every call site that used to rely on an
@@ -598,7 +602,7 @@ fn check_identifier(name: &str, context: &str) -> Result<(), HirError> {
             )));
         }
     }
-    if matches!(name, PRINT_INTRINSIC | TO_STR_INTRINSIC | EXIT_INTRINSIC | FREE_INTRINSIC | "printf" | "abort" | "malloc" | "strtoll" | "strtod" | "dprintf" | "strcmp") {
+    if matches!(name, PRINT_INTRINSIC | TO_STR_INTRINSIC | EXIT_INTRINSIC | DEALLOC_INTRINSIC | "printf" | "abort" | "malloc" | "strtoll" | "strtod" | "dprintf" | "strcmp") {
         return Err(HirError::Semantic(format!("{context} `{name}` conflicts with a built-in intrinsic or runtime symbol")));
     }
     // Reserved label name
@@ -1255,23 +1259,23 @@ fn validate_expr(
                 return Ok(());
             }
 
-            if callee == FREE_INTRINSIC {
+            if callee == DEALLOC_INTRINSIC {
                 if args.len() != 1 {
                     return Err(HirError::Semantic(format!(
-                        "in function `{in_function}`: `{FREE_INTRINSIC}` expects 1 argument(s), got {}",
+                        "in function `{in_function}`: `{DEALLOC_INTRINSIC}` expects 1 argument(s), got {}",
                         args.len()
                     )));
                 }
                 validate_expr(&args[0], scope, local_sigs, import_sigs, adt_sigs, in_function, false)?;
                 if !matches!(args[0].ty(), Ty::Box(_) | Ty::Owned(_)) {
                     return Err(HirError::Semantic(format!(
-                        "in function `{in_function}`: `{FREE_INTRINSIC}` does not support arguments of type {:?}",
+                        "in function `{in_function}`: `{DEALLOC_INTRINSIC}` does not support arguments of type {:?}",
                         args[0].ty()
                     )));
                 }
                 if *ty != Ty::Unit {
                     return Err(HirError::Semantic(format!(
-                        "in function `{in_function}`: `{FREE_INTRINSIC}` call declared as returning {ty:?}, expected unit"
+                        "in function `{in_function}`: `{DEALLOC_INTRINSIC}` call declared as returning {ty:?}, expected unit"
                     )));
                 }
                 return Ok(());

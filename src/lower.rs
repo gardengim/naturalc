@@ -19,7 +19,7 @@ use std::collections::HashMap;
 use thiserror::Error;
 
 use crate::hir::{
-    AdtDef, BinOp, EXIT_INTRINSIC, Expr, FREE_INTRINSIC, Function, Module, PRINT_INTRINSIC, Stmt,
+    AdtDef, BinOp, DEALLOC_INTRINSIC, EXIT_INTRINSIC, Expr, Function, Module, PRINT_INTRINSIC, Stmt,
     TO_STR_INTRINSIC, Ty, UnaryOp,
 };
 
@@ -145,7 +145,7 @@ pub fn lower_module(module: &Module) -> Result<String, LowerError> {
     // Backs the `free` intrinsic (SPEC.md "Memory Control", resolving
     // Open Question 6). Emitted only when the module actually calls
     // `free`, same rationale as `malloc`'s gating above.
-    if module_uses_free(module) {
+    if module_uses_dealloc(module) {
         out.push_str("declare void @free(ptr)\n");
     }
 
@@ -709,7 +709,7 @@ fn lower_stmt_expr(
             instructions.push("  unreachable".to_string());
             Ok(true)
         }
-        Expr::Call { callee, args, .. } if callee == FREE_INTRINSIC => {
+        Expr::Call { callee, args, .. } if callee == DEALLOC_INTRINSIC => {
             if args.len() != 1 {
                 return Err(LowerError::Unsupported(format!(
                     "free called with {} arguments; expected 1",
@@ -1433,7 +1433,7 @@ fn module_uses_box(module: &Module) -> bool {
 /// Whether any function body in `module` calls the `free` intrinsic --
 /// used to decide whether `free` needs declaring at all (see
 /// `lower_module`), same gating rationale as `module_uses_box`/`malloc`.
-fn module_uses_free(module: &Module) -> bool {
+fn module_uses_dealloc(module: &Module) -> bool {
     module
         .functions
         .iter()
@@ -1443,19 +1443,19 @@ fn module_uses_free(module: &Module) -> bool {
 fn stmt_uses_free(stmt: &Stmt) -> bool {
     match stmt {
         Stmt::Expr { expr } | Stmt::Let { value: expr, .. } | Stmt::Assign { value: expr, .. } => {
-            expr_uses_free(expr)
+            expr_uses_dealloc(expr)
         }
-        Stmt::Defer { expr } => expr_uses_free(expr),
-        Stmt::Return { value: Some(expr) } => expr_uses_free(expr),
+        Stmt::Defer { expr } => expr_uses_dealloc(expr),
+        Stmt::Return { value: Some(expr) } => expr_uses_dealloc(expr),
         Stmt::Return { value: None } | Stmt::Label { .. } | Stmt::Jump { .. } => false,
-        Stmt::CondJump { cond, .. } => expr_uses_free(cond),
+        Stmt::CondJump { cond, .. } => expr_uses_dealloc(cond),
     }
 }
 
-fn expr_uses_free(expr: &Expr) -> bool {
+fn expr_uses_dealloc(expr: &Expr) -> bool {
     match expr {
         Expr::Call { callee, args, .. } => {
-            callee == FREE_INTRINSIC || args.iter().any(expr_uses_free)
+            callee == DEALLOC_INTRINSIC || args.iter().any(expr_uses_dealloc)
         }
         Expr::IntLit { .. }
         | Expr::FloatLit { .. }
@@ -1463,16 +1463,16 @@ fn expr_uses_free(expr: &Expr) -> bool {
         | Expr::StrLit { .. }
         | Expr::Var { .. } => false,
         Expr::ArrayLit { elements: args, .. } | Expr::Extern { args, .. } => {
-            args.iter().any(expr_uses_free)
+            args.iter().any(expr_uses_dealloc)
         }
-        Expr::Binary { lhs, rhs, .. } => expr_uses_free(lhs) || expr_uses_free(rhs),
-        Expr::Unary { value, .. } => expr_uses_free(value),
-        Expr::Index { array, index, .. } => expr_uses_free(array) || expr_uses_free(index),
-        Expr::AdtLit { fields, .. } => fields.iter().any(|f| expr_uses_free(&f.value)),
+        Expr::Binary { lhs, rhs, .. } => expr_uses_dealloc(lhs) || expr_uses_dealloc(rhs),
+        Expr::Unary { value, .. } => expr_uses_dealloc(value),
+        Expr::Index { array, index, .. } => expr_uses_dealloc(array) || expr_uses_dealloc(index),
+        Expr::AdtLit { fields, .. } => fields.iter().any(|f| expr_uses_dealloc(&f.value)),
         Expr::AdtTag { value, .. }
         | Expr::AdtField { value, .. }
         | Expr::Unbox { value, .. }
-        | Expr::Box { value, .. } => expr_uses_free(value),
+        | Expr::Box { value, .. } => expr_uses_dealloc(value),
     }
 }
 
@@ -1717,7 +1717,7 @@ mod tests {
     }
 
     #[test]
-    fn no_free_declaration_when_the_module_never_calls_free() {
+    fn no_free_declaration_when_the_module_never_calls_dealloc() {
         let module = fixture_module("linked_list.nir");
         let ir = lower_module(&module).expect("should lower");
 

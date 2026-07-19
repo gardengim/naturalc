@@ -3231,19 +3231,33 @@ unchanged, only the name changes). Rename every `tests/fixtures/*.nir`
 `"callee": "free"` to `"callee": "dealloc"` (scripted).
 
 **Acceptance criteria:**
-- [ ] `hir::validate` recognizes `dealloc`, not `free`, as the
+- [x] `hir::validate` recognizes `dealloc`, not `free`, as the
       deallocation intrinsic; a bare `free` call is treated as an
       ordinary (unresolved) identifier, not the intrinsic
-- [ ] Every fixture/prompt/doc reference to `free`-as-intrinsic is
+- [x] Every fixture/prompt/doc reference to `free`-as-intrinsic is
       updated to `dealloc`; no leftover `"callee": "free"` in
       `tests/fixtures/*.nir`
-- [ ] `cargo test` offline-green; clippy clean
+- [x] `cargo test` offline-green; clippy clean
 
 **Dependencies:** Task 61 (fixtures already renamed to `.nir`, avoids
 touching the same files twice under two different names).
 **Files likely touched:** `src/hir.rs`, `src/lower.rs`,
 `src/frontend/prompt.rs`, `tests/fixtures/*.nir` (content, not filename).
 **Estimated scope:** S
+
+**Implementation note:** `FREE_INTRINSIC` -> `DEALLOC_INTRINSIC`
+(`"dealloc"`), `module_uses_free`/`expr_uses_free` -> `_dealloc` for
+consistency. The LLVM-level `@free`/`declare void @free(ptr)` is
+deliberately untouched -- that's the real libc symbol `dealloc` still
+calls; only the HIR-level intrinsic name changed. New RED-first test
+(`tests/hir_validate.rs`) proves both directions: `dealloc` recognized,
+bare `free` now an ordinary unresolved-call error. 10 fixtures'
+`"callee": "free"` -> `"dealloc"` (content only, filenames unchanged --
+e.g. `malformed_free_non_box.nir` keeps its name, deliberately, per
+this task's own scope). `SYSTEM_PROMPT` paragraph + both few-shot
+examples using `free`/`defer free(...)` updated to `dealloc`. `cargo
+test`: 220 lib + 6 bin + 7 `cli_flags` + 43 `e2e_backend` + 86
+`hir_validate` (+1 new) = 362 passed; clippy clean.
 
 ---
 

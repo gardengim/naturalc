@@ -55,7 +55,7 @@
         },
         {
           "kind": "expr",
-          "expr": { "kind": "call", "callee": "free", "args": [ { "kind": "var", "name": "buf1", "ty": { "owned": { "array": { "elem": "i64", "len": 2 } } } } ], "ty": "unit" }
+          "expr": { "kind": "call", "callee": "dealloc", "args": [ { "kind": "var", "name": "buf1", "ty": { "owned": { "array": { "elem": "i64", "len": 2 } } } } ], "ty": "unit" }
         },
         {
           "kind": "let",
@@ -89,7 +89,7 @@
         },
         {
           "kind": "expr",
-          "expr": { "kind": "call", "callee": "free", "args": [ { "kind": "var", "name": "buf2", "ty": { "owned": { "array": { "elem": "i64", "len": 3 } } } } ], "ty": "unit" }
+          "expr": { "kind": "call", "callee": "dealloc", "args": [ { "kind": "var", "name": "buf2", "ty": { "owned": { "array": { "elem": "i64", "len": 3 } } } } ], "ty": "unit" }
         },
         { "kind": "return", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } }
       ]

@@ -283,7 +283,7 @@ prerequisite renames: the `.nir` HIR file extension, and `free` ->
 `tasks/plan.md`.
 
 - [x] Task 61: `.nir` file extension (M) -- scripted rename, ~90 files
-- [ ] Task 62: `free` -> `dealloc` rename (S) -- depends on Task 61
+- [x] Task 62: `free` -> `dealloc` rename (S) -- depends on Task 61
 - [ ] Task 63: real `to_str` materialization in `lower.rs` (M)
 - [ ] Task 64: lift `to_str`/`concat`'s print-only restriction; remove
       `PRINT_INTRINSIC`/`EXIT_INTRINSIC` from `hir.rs` (M) -- depends on

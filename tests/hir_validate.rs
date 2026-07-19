@@ -133,6 +133,42 @@ fn freeing_a_non_box_argument_is_a_semantic_error() {
     assert!(err.to_string().contains("does not support arguments of type"));
 }
 
+/// `free` was renamed to `dealloc` for clarity (pairs with the future
+/// `alloc` primitive) -- `dealloc` must be recognized as the
+/// deallocation intrinsic, and a bare `free` call must no longer be,
+/// falling through to ordinary (unresolved-name) call resolution instead.
+#[test]
+fn dealloc_is_the_deallocation_intrinsic_and_bare_free_is_an_ordinary_unresolved_call() {
+    let module_calling = |callee: &str| {
+        format!(
+            r#"{{
+                "name": "main",
+                "functions": [
+                    {{ "name": "main", "params": [], "ret_ty": "i64",
+                       "body": [
+                         {{ "kind": "let", "name": "p", "ty": {{ "box": "i64" }},
+                            "value": {{ "kind": "box", "value": {{ "kind": "int_lit", "value": 1, "ty": "i64" }}, "ty": {{ "box": "i64" }} }} }},
+                         {{ "kind": "expr", "expr": {{ "kind": "call", "callee": "{callee}",
+                              "args": [ {{ "kind": "var", "name": "p", "ty": {{ "box": "i64" }} }} ], "ty": "unit" }} }},
+                         {{ "kind": "return", "value": {{ "kind": "int_lit", "value": 0, "ty": "i64" }} }}
+                       ] }}
+                ]
+            }}"#
+        )
+    };
+
+    hir::parse_module(&module_calling("dealloc"))
+        .expect("dealloc should be recognized as the deallocation intrinsic");
+
+    let err = hir::parse_module(&module_calling("free"))
+        .expect_err("a bare `free` call should no longer be recognized as an intrinsic");
+    assert!(matches!(err, HirError::Semantic(_)));
+    assert!(
+        err.to_string().contains("free"),
+        "error should name the unresolved call: {err}"
+    );
+}
+
 #[test]
 fn free_with_wrong_arity_is_a_semantic_error() {
     let json = fixture("malformed_free_wrong_arity.nir");

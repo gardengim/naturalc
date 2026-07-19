@@ -8,7 +8,7 @@
       "params": [],
       "ret_ty": "i64",
       "body": [
-        { "kind": "expr", "expr": { "kind": "call", "callee": "free", "args": [], "ty": "unit" } },
+        { "kind": "expr", "expr": { "kind": "call", "callee": "dealloc", "args": [], "ty": "unit" } },
         { "kind": "return", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } }
       ]
     }

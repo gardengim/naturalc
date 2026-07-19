@@ -108,7 +108,7 @@
         },
         {
           "kind": "expr",
-          "expr": { "kind": "call", "callee": "free", "args": [ { "kind": "var", "name": "tail_ptr", "ty": { "owned": { "adt": "List" } } } ], "ty": "unit" }
+          "expr": { "kind": "call", "callee": "dealloc", "args": [ { "kind": "var", "name": "tail_ptr", "ty": { "owned": { "adt": "List" } } } ], "ty": "unit" }
         },
         { "kind": "jump", "target": "loop_cond" },
         { "kind": "label", "name": "loop_end" },
