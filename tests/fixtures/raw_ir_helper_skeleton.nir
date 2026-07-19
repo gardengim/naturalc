@@ -1,0 +1,12 @@
+{
+  "name": "helper",
+  "exports": ["add_one"],
+  "imports": [],
+  "functions": [
+    {
+      "name": "add_one",
+      "params": [{ "name": "n", "ty": "i64" }],
+      "ret_ty": "i64"
+    }
+  ]
+}

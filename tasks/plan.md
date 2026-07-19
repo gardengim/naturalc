@@ -3773,28 +3773,53 @@ argument: if a given input filename doesn't exist as given (relative to
 cwd or absolute), each `-I` directory is tried in order before failing.
 
 **Acceptance criteria:**
-- [ ] A `.ll` input paired with a `.nir` skeleton compiles and links
+- [x] A `.ll` input paired with a `.nir` skeleton compiles and links
       correctly into a multi-module binary (e2e test)
-- [ ] A `.ll` input with no paired skeleton anywhere in the compile's
+- [x] A `.ll` input with no paired skeleton anywhere in the compile's
       inputs is a clear usage error, not a silent no-validation pass
       or an unrelated panic
-- [ ] `-I dir` lets a compile input be named without its full path when
+- [x] `-I dir` lets a compile input be named without its full path when
       it exists under `dir`, resolved the same way regardless of
       whether the resolved file is `.nir`, `.ll`, or a source file
-- [ ] `cargo test` offline-green; clippy clean
+- [x] `cargo test` offline-green; clippy clean
 
 **Dependencies:** Task 69; independent of Task 70.
 **Files likely touched:** `src/main.rs`, `tests/fixtures/*` (a `.ll` +
 paired-skeleton pair), `tests/e2e_backend.rs`.
 **Estimated scope:** M
 
+**Implementation note:** `.nir` inputs now classify into two mutually
+exclusive shapes by content, not just extension: `hir::parse_module`
+(full `Module`, requires every function's `body`) tried first, falling
+back to `serde_json::from_str::<ModuleSkeleton>` (rejects `body` via
+`deny_unknown_fields`) -- the two schemas can never both match the same
+JSON, so classification is unambiguous. A skeleton-only `.nir` never
+reaches `Frontend` at all; it's collected as an "extra skeleton" folded
+into both `hir::validate_skeleton_linkage` (directly) and
+`hir::validate_linkage` (via a new `ModuleSkeleton::to_synthetic_module`,
+which widens a skeleton into a `Module` with empty function bodies --
+`validate_linkage` never reads bodies, only exports/imports/signatures).
+`pipeline.rs` gained `compile_modules_to_hir_with_extra_skeletons`/
+`compile_modules_to_ir_with_extra_skeletons`, with the existing
+`compile_modules_to_hir`/`compile_modules_to_ir` becoming thin `&[]`
+wrappers -- every existing caller/test untouched. `.ll` files bypass
+`Frontend`/`lower::lower_module` entirely: read as text in
+`main.rs::classify_inputs`, appended straight onto the lowered-IR list
+right before linking/`-c`/`--emit=llvm`. The `-c`/`--emit=llvm` output-
+naming loops were switched from zipping `args.inputs` against the IR list
+(no longer positionally aligned once `.ll`/skeleton-only files enter) to
+deriving the stem from each `(file, ir)` pair's own `file` string
+instead. `-I` resolution (`resolve_input`) is a flat "exists as given,
+else try each `-I` dir joined with the given path, else pass through
+unchanged" -- runs once per input before classification.
+
 ---
 
 ## Checkpoint AC: Native Primitives Part 5 feature complete
 
-- [ ] All `SPEC.md` "Native Primitives, Part 5" acceptance criteria
+- [x] All `SPEC.md` "Native Primitives, Part 5" acceptance criteria
       checked off
-- [ ] `cargo test` offline-green; clippy clean
+- [x] `cargo test` offline-green; clippy clean
 - [ ] Live check (user-run): `-l`/`-L`-linked native library and a
       precompiled `.ll`+paired-skeleton pair both compile/link correctly
       through the real CLI binary

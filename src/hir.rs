@@ -413,6 +413,34 @@ pub struct ModuleSkeleton {
     pub functions: Vec<FunctionSignature>,
 }
 
+impl ModuleSkeleton {
+    /// Widens this skeleton into a full [`Module`] with an empty body for
+    /// every function -- lets an externally-declared skeleton (the paired
+    /// skeleton for a precompiled `.ll` module, SPEC.md "Native
+    /// Primitives, Part 5") fold into [`validate_linkage`]'s full-module
+    /// check alongside real compiled modules. The synthetic bodies are
+    /// never read by `validate_linkage` (it only reads name/params/ret_ty/
+    /// exports/imports) and this `Module` is never passed to [`validate`].
+    pub fn to_synthetic_module(&self) -> Module {
+        Module {
+            name: self.name.clone(),
+            exports: self.exports.clone(),
+            imports: self.imports.clone(),
+            adts: self.adts.clone(),
+            functions: self
+                .functions
+                .iter()
+                .map(|f| Function {
+                    name: f.name.clone(),
+                    params: f.params.clone(),
+                    ret_ty: f.ret_ty.clone(),
+                    body: Vec::new(),
+                })
+                .collect(),
+        }
+    }
+}
+
 /// Parse and semantically validate a HIR module from its JSON text.
 pub fn parse_module(json: &str) -> Result<Module, HirError> {
     let module: Module =

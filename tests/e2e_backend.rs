@@ -708,6 +708,86 @@ fn cli_accepts_two_json_input_files_and_links_them_together() {
 }
 
 #[test]
+fn raw_ll_input_paired_with_a_skeleton_compiles_links_and_runs_correctly() {
+    // SPEC.md "Native Primitives, Part 5": `raw_ir_helper.ll` is
+    // already-lowered IR (never parsed as HIR, never passed through
+    // `lower::lower_module`) for the same `helper` module
+    // `multi_module_helper.nir` defines. `raw_ir_helper_skeleton.nir` is
+    // its explicitly co-passed `ModuleSkeleton` -- no naming/pairing
+    // convention connects the two files; both are just ordinary inputs.
+    let output_path =
+        std::env::temp_dir().join(format!("naturalc-raw-ll-{}", std::process::id()));
+
+    let run = Command::new(env!("CARGO_BIN_EXE_naturalc"))
+        .arg("tests/fixtures/multi_module_app.nir")
+        .arg("tests/fixtures/raw_ir_helper.ll")
+        .arg("tests/fixtures/raw_ir_helper_skeleton.nir")
+        .arg("-o")
+        .arg(&output_path)
+        .output()
+        .expect("naturalc binary should run");
+    assert!(
+        run.status.success(),
+        "compile should succeed: {:?}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+
+    let program_run = Command::new(&output_path).output().expect("binary should run");
+    let _ = std::fs::remove_file(&output_path);
+
+    // main() calls add_one(41) from the raw-.ll module -> 42
+    assert_eq!(String::from_utf8_lossy(&program_run.stdout), "42\n");
+    assert_eq!(program_run.status.code(), Some(0));
+}
+
+#[test]
+fn raw_ll_input_with_no_paired_skeleton_is_a_clear_usage_error() {
+    let output_path = std::env::temp_dir()
+        .join(format!("naturalc-raw-ll-no-skeleton-{}", std::process::id()));
+
+    let run = Command::new(env!("CARGO_BIN_EXE_naturalc"))
+        .arg("tests/fixtures/multi_module_app.nir")
+        .arg("tests/fixtures/raw_ir_helper.ll")
+        .arg("-o")
+        .arg(&output_path)
+        .output()
+        .expect("naturalc binary should run");
+
+    assert!(!run.status.success());
+    assert_eq!(run.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(stderr.contains("raw_ir_helper.ll"), "stderr: {stderr}");
+    assert!(stderr.contains("paired"), "stderr: {stderr}");
+}
+
+#[test]
+fn include_dir_resolves_an_input_named_without_its_full_path() {
+    let output_path =
+        std::env::temp_dir().join(format!("naturalc-include-dir-{}", std::process::id()));
+
+    let run = Command::new(env!("CARGO_BIN_EXE_naturalc"))
+        .arg("multi_module_app.nir")
+        .arg("multi_module_helper.nir")
+        .arg("-I")
+        .arg("tests/fixtures")
+        .arg("-o")
+        .arg(&output_path)
+        .output()
+        .expect("naturalc binary should run");
+    assert!(
+        run.status.success(),
+        "compile should succeed: {:?}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+
+    let program_run = Command::new(&output_path).output().expect("binary should run");
+    let _ = std::fs::remove_file(&output_path);
+
+    assert_eq!(String::from_utf8_lossy(&program_run.stdout), "42\n");
+    assert_eq!(program_run.status.code(), Some(0));
+}
+
+#[test]
 fn missing_main_produces_a_clear_compile_error_not_clang_gibberish() {
     let output_path =
         std::env::temp_dir().join(format!("naturalc-missing-main-{}", std::process::id()));

@@ -350,6 +350,24 @@ pub fn compile_modules_to_hir<F: Frontend + ?Sized>(
     frontend: &F,
     sources: &[(String, String)],
 ) -> Result<ModulesToHirResult, PipelineError> {
+    compile_modules_to_hir_with_extra_skeletons(frontend, sources, &[])
+}
+
+/// [`compile_modules_to_hir`], plus `extra_skeletons` -- [`ModuleSkeleton`]s
+/// declared outside the frontend entirely (SPEC.md "Native Primitives,
+/// Part 5": the paired skeleton for a precompiled `.ll` input, which never
+/// goes through a `Frontend` and so has no full [`Module`] of its own).
+/// Folded into both linkage checks (via [`hir::validate_skeleton_linkage`]
+/// and, widened through [`ModuleSkeleton::to_synthetic_module`], into
+/// [`hir::validate_linkage`]) exactly like any frontend-produced module's
+/// skeleton, so a real module's `imports` of a `.ll`-declared export
+/// resolves. Never appears in the returned `modules`/`skeletons` -- those
+/// stay frontend-produced only, matching every other caller's expectations.
+pub fn compile_modules_to_hir_with_extra_skeletons<F: Frontend + ?Sized>(
+    frontend: &F,
+    sources: &[(String, String)],
+    extra_skeletons: &[ModuleSkeleton],
+) -> Result<ModulesToHirResult, PipelineError> {
     let mut diagnostics = Vec::new();
     let mut usage = UsageTotals::default();
 
@@ -365,7 +383,12 @@ pub fn compile_modules_to_hir<F: Frontend + ?Sized>(
         skeletons.push(skeleton);
     }
 
-    if let Err(e) = hir::validate_skeleton_linkage(&skeletons) {
+    let all_skeletons: Vec<ModuleSkeleton> = skeletons
+        .iter()
+        .cloned()
+        .chain(extra_skeletons.iter().cloned())
+        .collect();
+    if let Err(e) = hir::validate_skeleton_linkage(&all_skeletons) {
         let messages = Diagnostic::error("link", e.to_string()).to_string();
         return Err(PipelineError::Diagnostics(messages));
     }
@@ -408,7 +431,12 @@ pub fn compile_modules_to_hir<F: Frontend + ?Sized>(
         )),
     }
 
-    if let Err(e) = hir::validate_linkage(&modules) {
+    let modules_for_linkage: Vec<Module> = modules
+        .iter()
+        .cloned()
+        .chain(extra_skeletons.iter().map(ModuleSkeleton::to_synthetic_module))
+        .collect();
+    if let Err(e) = hir::validate_linkage(&modules_for_linkage) {
         diagnostics.push(Diagnostic::error("link", e.to_string()));
     }
 
@@ -439,7 +467,18 @@ pub fn compile_modules_to_ir<F: Frontend + ?Sized>(
     frontend: &F,
     sources: &[(String, String)],
 ) -> Result<ModulesToIrResult, PipelineError> {
-    let (modules, skeletons, diagnostics, mut usage) = compile_modules_to_hir(frontend, sources)?;
+    compile_modules_to_ir_with_extra_skeletons(frontend, sources, &[])
+}
+
+/// [`compile_modules_to_ir`] plus `extra_skeletons` -- see
+/// [`compile_modules_to_hir_with_extra_skeletons`].
+pub fn compile_modules_to_ir_with_extra_skeletons<F: Frontend + ?Sized>(
+    frontend: &F,
+    sources: &[(String, String)],
+    extra_skeletons: &[ModuleSkeleton],
+) -> Result<ModulesToIrResult, PipelineError> {
+    let (modules, skeletons, diagnostics, mut usage) =
+        compile_modules_to_hir_with_extra_skeletons(frontend, sources, extra_skeletons)?;
 
     let mut irs: Vec<(String, String)> = Vec::with_capacity(modules.len());
     for (i, (file, module)) in modules.into_iter().enumerate() {

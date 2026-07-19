@@ -26,7 +26,7 @@ fn main() {
         return;
     }
 
-    if args.inputs.iter().all(|p| is_hir_json(p)) {
+    if args.inputs.iter().all(|p| !needs_live_frontend(p)) {
         // The dev-path never calls an LLM, so there's nothing to cache --
         // and never wrapping it means it never creates `.naturalc/`.
         run_backend(&args, &HirJsonFrontend);
@@ -215,6 +215,111 @@ fn is_hir_json(path: &Path) -> bool {
     path.extension().and_then(|e| e.to_str()) == Some("nir")
 }
 
+/// Already-lowered LLVM IR text (SPEC.md "Native Primitives, Part 5") --
+/// read straight through to `link.rs`, skipping the `Frontend` and
+/// `lower::lower_module` entirely for this input.
+fn is_llvm_ir(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()) == Some("ll")
+}
+
+/// Whether `path` needs a live LLM `Frontend` call at all -- false for
+/// `.nir` (parsed directly) and `.ll` (already lowered, never parsed as
+/// HIR in the first place).
+fn needs_live_frontend(path: &Path) -> bool {
+    !is_hir_json(path) && !is_llvm_ir(path)
+}
+
+/// Resolves each of `args.inputs` against `args.include_dirs` before
+/// reading: a filename that doesn't exist as given (relative to cwd or
+/// absolute) is tried under each `-I` directory in order, first match
+/// wins -- same semantics as a C compiler's header search path (generic
+/// path search, not a naturalc-specific pairing/discovery convention;
+/// SPEC.md "Native Primitives, Part 5"). A filename resolved by neither
+/// is passed through unchanged so the eventual read error names the
+/// original path the user gave.
+fn resolve_inputs(args: &Args) -> Vec<PathBuf> {
+    args.inputs.iter().map(|input| resolve_input(input, &args.include_dirs)).collect()
+}
+
+fn resolve_input(input: &Path, include_dirs: &[PathBuf]) -> PathBuf {
+    if input.exists() {
+        return input.to_path_buf();
+    }
+    for dir in include_dirs {
+        let candidate = dir.join(input);
+        if candidate.exists() {
+            return candidate;
+        }
+    }
+    input.to_path_buf()
+}
+
+/// Every resolved input, sorted into what the rest of the pipeline needs:
+/// `sources` (files that go through `Frontend` -- natural language, or a
+/// `.nir` that parses as a full [`hir::Module`]), `extra_skeletons` (a
+/// `.nir` that parses only as a [`ModuleSkeleton`] -- the explicitly
+/// co-passed pairing for a `.ll` input, SPEC.md "Native Primitives, Part
+/// 5"; no naming/pairing convention, both are just ordinary compile
+/// inputs), and `raw_ir` (`.ll` files, already-lowered IR text ready to
+/// hand straight to `link.rs`).
+struct ClassifiedInputs {
+    sources: Vec<(String, String)>,
+    extra_skeletons: Vec<hir::ModuleSkeleton>,
+    raw_ir: Vec<(String, String)>,
+}
+
+fn classify_inputs(inputs: &[PathBuf]) -> ClassifiedInputs {
+    let mut sources = Vec::new();
+    let mut extra_skeletons = Vec::new();
+    let mut raw_ir = Vec::new();
+
+    for input in inputs {
+        let text = match std::fs::read_to_string(input) {
+            Ok(text) => text,
+            Err(e) => {
+                eprintln!("naturalc: failed to read `{}`: {e}", input.display());
+                std::process::exit(1);
+            }
+        };
+        let file = input.display().to_string();
+
+        if is_llvm_ir(input) {
+            raw_ir.push((file, text));
+        } else if is_hir_json(input) {
+            // A `.nir` file is either a full module (existing behavior) or
+            // -- new in Part 5 -- skeleton-only (no function bodies at
+            // all). `deny_unknown_fields` on both `Function` (requires
+            // `body`) and `FunctionSignature` (rejects `body`) makes the
+            // two shapes mutually exclusive, so trying `Module` first and
+            // falling back to `ModuleSkeleton` never misclassifies either.
+            match hir::parse_module(&text) {
+                Ok(_) => sources.push((file, text)),
+                Err(module_err) => match serde_json::from_str::<hir::ModuleSkeleton>(&text) {
+                    Ok(skeleton) => extra_skeletons.push(skeleton),
+                    Err(_) => {
+                        eprintln!("naturalc: {file}: error: {module_err}");
+                        std::process::exit(1);
+                    }
+                },
+            }
+        } else {
+            sources.push((file, text));
+        }
+    }
+
+    if !raw_ir.is_empty() && extra_skeletons.is_empty() {
+        eprintln!(
+            "naturalc: `{}`: a raw LLVM IR (`.ll`) input requires an explicitly paired \
+             ModuleSkeleton `.nir` input listed among the compile's inputs -- naturalc infers \
+             no naming/pairing convention between them, pass both files yourself",
+            raw_ir[0].0
+        );
+        std::process::exit(2);
+    }
+
+    ClassifiedInputs { sources, extra_skeletons, raw_ir }
+}
+
 /// Dev-only frontend that treats the input file as literal HIR JSON,
 /// bypassing the LLM entirely. Lets the deterministic pipeline (retry
 /// policy, diagnostics, cross-module linkage, lowering, linking) be
@@ -330,25 +435,21 @@ fn report_cache_outcomes(frontend: &dyn Frontend, sources: &[(String, String)]) 
 /// CLI's JSON dev-path ([`HirJsonFrontend`]) or a real LLM-backed
 /// [`Frontend`] -- everything past reading the input files is identical.
 fn run_backend(args: &Args, frontend: &dyn Frontend) {
-    let mut sources = Vec::with_capacity(args.inputs.len());
-    for input in &args.inputs {
-        match std::fs::read_to_string(input) {
-            Ok(text) => sources.push((input.display().to_string(), text)),
-            Err(e) => {
-                eprintln!("naturalc: failed to read `{}`: {e}", input.display());
-                std::process::exit(1);
-            }
-        }
-    }
+    let resolved_inputs = resolve_inputs(args);
+    let classified = classify_inputs(&resolved_inputs);
 
     if args.emit == Some(EmitKind::Hir) {
-        run_emit_hir(args, frontend, &sources);
+        run_emit_hir(args, frontend, &classified.sources, &classified.extra_skeletons);
         return;
     }
 
     let frontend_start = Instant::now();
-    let (irs, diagnostics, usage) =
-        exit_on_error(pipeline::compile_modules_to_ir(frontend, &sources));
+    let (mut irs, diagnostics, usage) = exit_on_error(pipeline::compile_modules_to_ir_with_extra_skeletons(
+        frontend,
+        &classified.sources,
+        &classified.extra_skeletons,
+    ));
+    irs.extend(classified.raw_ir);
 
     for diagnostic in &diagnostics {
         eprintln!("{diagnostic}");
@@ -359,13 +460,13 @@ fn run_backend(args: &Args, frontend: &dyn Frontend) {
             "naturalc: frontend + lowering: {:?}",
             frontend_start.elapsed()
         );
-        report_cache_outcomes(frontend, &sources);
+        report_cache_outcomes(frontend, &classified.sources);
         report_token_usage(usage);
     }
 
     if args.emit == Some(EmitKind::Llvm) {
-        for (input, (_file, ir)) in args.inputs.iter().zip(&irs) {
-            let path = stem_output_path(input, "ll");
+        for (file, ir) in &irs {
+            let path = stem_output_path(Path::new(file), "ll");
             if let Err(e) = std::fs::write(&path, ir) {
                 eprintln!("naturalc: failed to write `{}`: {e}", path.display());
                 std::process::exit(1);
@@ -378,12 +479,13 @@ fn run_backend(args: &Args, frontend: &dyn Frontend) {
     }
 
     if args.compile_only {
-        for (input, (file, ir)) in args.inputs.iter().zip(&irs) {
-            let path = stem_output_path(input, "o");
+        for (file, ir) in &irs {
+            let path = stem_output_path(Path::new(file), "o");
             exit_on_error(link::compile_object(ir, &path, args.opt_level));
             // Only now -- clang actually assembled this file's IR without
             // error -- is its frontend response worth caching; see
-            // `Frontend::commit`'s doc comment.
+            // `Frontend::commit`'s doc comment. A no-op for a `.ll` file's
+            // own name -- `frontend` never had a cache entry for it.
             frontend.commit(file);
             if args.verbose {
                 eprintln!("naturalc: wrote {}", path.display());
@@ -416,10 +518,16 @@ fn run_backend(args: &Args, frontend: &dyn Frontend) {
 /// `--emit=hir`: run the frontend and cross-module linkage checks (same
 /// gating as a normal compile) but stop before lowering, and print each
 /// module's validated HIR as pretty-printed JSON to stdout.
-fn run_emit_hir(args: &Args, frontend: &dyn Frontend, sources: &[(String, String)]) {
+fn run_emit_hir(
+    args: &Args,
+    frontend: &dyn Frontend,
+    sources: &[(String, String)],
+    extra_skeletons: &[hir::ModuleSkeleton],
+) {
     let frontend_start = Instant::now();
-    let (modules, _skeletons, diagnostics, usage) =
-        exit_on_error(pipeline::compile_modules_to_hir(frontend, sources));
+    let (modules, _skeletons, diagnostics, usage) = exit_on_error(
+        pipeline::compile_modules_to_hir_with_extra_skeletons(frontend, sources, extra_skeletons),
+    );
 
     for diagnostic in &diagnostics {
         eprintln!("{diagnostic}");
