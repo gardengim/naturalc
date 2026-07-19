@@ -139,7 +139,7 @@ pub fn lower_module(module: &Module) -> Result<String, LowerError> {
     // assert "no malloc anywhere in the IR" as their proof that arrays/
     // structs/ADTs-without-`box` never heap-allocate, so an unconditional
     // declaration would make that assertion meaningless.
-    if module_uses_box(module) {
+    if module_uses_box(module) || module_uses_to_str(module) {
         out.push_str("declare ptr @malloc(i64)\n");
     }
     // Backs the `free` intrinsic (SPEC.md "Memory Control", resolving
@@ -147,6 +147,15 @@ pub fn lower_module(module: &Module) -> Result<String, LowerError> {
     // `free`, same rationale as `malloc`'s gating above.
     if module_uses_dealloc(module) {
         out.push_str("declare void @free(ptr)\n");
+    }
+    // Backs `to_str`'s real materialization for `i64`/`f64` (a `bool`
+    // argument needs neither -- it selects between two static string
+    // constants). `snprintf` over `sprintf`: takes a bound so a very wide
+    // `%f` rendering of an extreme `f64` can't overflow the malloc'd
+    // buffer, same variadic-call-with-a-per-callsite-signature trick
+    // `printf`'s own declaration already relies on.
+    if module_uses_to_str(module) {
+        out.push_str("declare i32 @snprintf(ptr, i64, ptr, ...)\n");
     }
 
     // One `declare` per distinct native symbol reached via `Expr::Extern`
@@ -860,6 +869,60 @@ fn lower_to_str_piece(
     }
 }
 
+/// Materializes `to_str`'s result as a real, general-purpose `str` value
+/// (a `ptr`) -- used when `to_str` appears anywhere other than `print`'s
+/// own direct argument (see [`lower_to_str_piece`] for the still-
+/// flattened print-argument path, unchanged by this). `i64`/`f64` malloc
+/// a small fixed-size buffer and `snprintf` the formatted value into it
+/// (bounded, so an extreme `f64` can't overflow it); `bool` needs no
+/// allocation at all -- it selects between two static string constants.
+fn lower_to_str_materialized(
+    arg: &Expr,
+    ctx: &mut LowerCtx,
+    instructions: &mut Vec<String>,
+    reg: &mut usize,
+    locals: &Locals,
+) -> Result<String, LowerError> {
+    // `i64::MIN` is 20 digits (incl. sign) + a null terminator = 21;
+    // `f64`'s `%f` rendering can in principle be far longer for an
+    // extreme exponent, so this is a pragmatic bound, not an exact one.
+    // ponytail: fixed-size to_str buffer, revisit if a realistic f64
+    // input overflows it -- `snprintf` truncates safely either way
+    // (bounded write), never corrupts memory, just an incomplete string.
+    const TO_STR_BUFFER_SIZE: usize = 64;
+
+    match arg.ty() {
+        Ty::I64 | Ty::F64 => {
+            let operand = lower_expr(arg, ctx, instructions, reg, locals)?;
+            let buf = next_reg(reg);
+            instructions.push(format!("  {buf} = call ptr @malloc(i64 {TO_STR_BUFFER_SIZE})"));
+            let (fmt_global, llvm_ty) = match arg.ty() {
+                Ty::I64 => (".fmt.i64", "i64"),
+                Ty::F64 => (".fmt.f64", "double"),
+                _ => unreachable!("matched above"),
+            };
+            instructions.push(format!(
+                "  call i32 (ptr, i64, ptr, ...) @snprintf(ptr {buf}, i64 {TO_STR_BUFFER_SIZE}, \
+                 ptr @{fmt_global}, {llvm_ty} {operand})"
+            ));
+            Ok(buf)
+        }
+        Ty::Bool => {
+            let operand = lower_expr(arg, ctx, instructions, reg, locals)?;
+            let true_str = ctx.intern_string("true");
+            let false_str = ctx.intern_string("false");
+            let dest = next_reg(reg);
+            instructions.push(format!(
+                "  {dest} = select i1 {operand}, ptr @{true_str}, ptr @{false_str}"
+            ));
+            Ok(dest)
+        }
+        other => Err(LowerError::Unsupported(format!(
+            "to_str does not support arguments of type {other:?}"
+        ))),
+    }
+}
+
 fn lower_return(
     value: &Option<Expr>,
     is_entry: bool,
@@ -937,6 +1000,9 @@ fn lower_expr(
             let dest = next_reg(reg);
             instructions.push(format!("  {dest} = {instr}"));
             Ok(dest)
+        }
+        Expr::Call { callee, args, .. } if callee == TO_STR_INTRINSIC => {
+            lower_to_str_materialized(&args[0], ctx, instructions, reg, locals)
         }
         Expr::Call { callee, args, .. } => {
             if callee == PRINT_INTRINSIC {
@@ -1476,6 +1542,69 @@ fn expr_uses_dealloc(expr: &Expr) -> bool {
     }
 }
 
+/// Whether any function body in `module` calls `to_str` somewhere other
+/// than `print`'s own direct argument -- gates `malloc`/`snprintf`'s
+/// declarations (see `lower_module`). *Is* context-sensitive, unlike
+/// `module_uses_box`/`module_uses_dealloc`: a `to_str` call flattened
+/// directly into `print`'s own argument (`lower_print_piece`) never
+/// reaches `lower_to_str_materialized`, so it must not trigger this gate
+/// -- several existing fixtures use `to_str` only that way, and "no
+/// malloc anywhere in the IR" is an existing test invariant elsewhere in
+/// this module that an over-inclusive gate would silently break.
+fn module_uses_to_str(module: &Module) -> bool {
+    module
+        .functions
+        .iter()
+        .any(|f| f.body.iter().any(stmt_uses_to_str))
+}
+
+/// `print`/`defer print(...)`'s own argument can never itself contain a
+/// nested `print` (a `unit`-returning call is never legal as a
+/// sub-expression argument), so checking only the outermost callee here
+/// is sufficient to exempt everything `lower_print_piece` will flatten.
+fn expr_uses_to_str_as_statement(expr: &Expr) -> bool {
+    match expr {
+        Expr::Call { callee, .. } if callee == PRINT_INTRINSIC => false,
+        other => expr_uses_to_str(other),
+    }
+}
+
+fn stmt_uses_to_str(stmt: &Stmt) -> bool {
+    match stmt {
+        Stmt::Expr { expr } | Stmt::Defer { expr } => expr_uses_to_str_as_statement(expr),
+        Stmt::Let { value: expr, .. } | Stmt::Assign { value: expr, .. } => {
+            expr_uses_to_str(expr)
+        }
+        Stmt::Return { value: Some(expr) } => expr_uses_to_str(expr),
+        Stmt::Return { value: None } | Stmt::Label { .. } | Stmt::Jump { .. } => false,
+        Stmt::CondJump { cond, .. } => expr_uses_to_str(cond),
+    }
+}
+
+fn expr_uses_to_str(expr: &Expr) -> bool {
+    match expr {
+        Expr::Call { callee, args, .. } => {
+            callee == TO_STR_INTRINSIC || args.iter().any(expr_uses_to_str)
+        }
+        Expr::IntLit { .. }
+        | Expr::FloatLit { .. }
+        | Expr::BoolLit { .. }
+        | Expr::StrLit { .. }
+        | Expr::Var { .. } => false,
+        Expr::ArrayLit { elements: args, .. } | Expr::Extern { args, .. } => {
+            args.iter().any(expr_uses_to_str)
+        }
+        Expr::Binary { lhs, rhs, .. } => expr_uses_to_str(lhs) || expr_uses_to_str(rhs),
+        Expr::Unary { value, .. } => expr_uses_to_str(value),
+        Expr::Index { array, index, .. } => expr_uses_to_str(array) || expr_uses_to_str(index),
+        Expr::AdtLit { fields, .. } => fields.iter().any(|f| expr_uses_to_str(&f.value)),
+        Expr::AdtTag { value, .. }
+        | Expr::AdtField { value, .. }
+        | Expr::Unbox { value, .. }
+        | Expr::Box { value, .. } => expr_uses_to_str(value),
+    }
+}
+
 fn stmt_uses_box(stmt: &Stmt) -> bool {
     match stmt {
         Stmt::Expr { expr } | Stmt::Let { value: expr, .. } | Stmt::Assign { value: expr, .. } => {
@@ -1941,6 +2070,113 @@ mod tests {
 
         let err = lower_module(&module).expect_err("float return should be unsupported");
         assert!(matches!(err, LowerError::Unsupported(_)));
+    }
+
+    /// `to_str` outside `print`'s own argument has no lowering support yet
+    /// today -- `hir::validate` still restricts it to `print`'s direct
+    /// argument (Task 64's job to lift), so this is built by hand,
+    /// bypassing `hir::validate` entirely, same precedent as
+    /// `unsupported_return_shape_is_rejected_not_panicked` above. Proves
+    /// `to_str`'s result can be stored in a `let` and read back later --
+    /// not just inlined into an active `printf` composition.
+    fn to_str_stored_in_a_let_module(arg: Expr) -> Module {
+        Module {
+            name: "main".to_string(),
+            exports: vec![],
+            imports: vec![],
+            adts: vec![],
+            functions: vec![Function {
+                name: "main".to_string(),
+                params: vec![],
+                ret_ty: Ty::I64,
+                body: vec![
+                    Stmt::Let {
+                        name: "s".to_string(),
+                        ty: Ty::Str,
+                        value: Expr::Call {
+                            callee: TO_STR_INTRINSIC.to_string(),
+                            args: vec![arg],
+                            ty: Ty::Str,
+                        },
+                    },
+                    Stmt::Expr {
+                        expr: Expr::Call {
+                            callee: PRINT_INTRINSIC.to_string(),
+                            args: vec![Expr::Var { name: "s".to_string(), ty: Ty::Str }],
+                            ty: Ty::Unit,
+                        },
+                    },
+                    Stmt::Return { value: Some(Expr::IntLit { value: 0, ty: Ty::I64 }) },
+                ],
+            }],
+        }
+    }
+
+    #[test]
+    fn to_str_of_an_i64_stored_in_a_let_materializes_a_real_ptr() {
+        let module = to_str_stored_in_a_let_module(Expr::IntLit { value: 42, ty: Ty::I64 });
+        let ir = lower_module(&module).expect("to_str stored in a let should now lower");
+
+        assert!(ir.contains("declare ptr @malloc(i64)"));
+        assert!(ir.contains("@snprintf"));
+        assert!(ir.contains("call ptr @malloc"));
+    }
+
+    #[test]
+    fn to_str_of_an_f64_stored_in_a_let_materializes_a_real_ptr() {
+        let module = to_str_stored_in_a_let_module(Expr::FloatLit { value: 3.5, ty: Ty::F64 });
+        let ir = lower_module(&module).expect("to_str(f64) stored in a let should lower");
+
+        assert!(ir.contains("call ptr @malloc"));
+        assert!(ir.contains("@.fmt.f64"));
+    }
+
+    #[test]
+    fn to_str_of_a_bool_stored_in_a_let_materializes_a_static_string_ptr() {
+        let module = to_str_stored_in_a_let_module(Expr::BoolLit { value: true, ty: Ty::Bool });
+        let ir = lower_module(&module).expect("to_str(bool) stored in a let should lower");
+
+        // No allocation needed -- selects between two static constants.
+        assert!(ir.contains("select i1"));
+    }
+
+    #[test]
+    fn to_str_stored_in_a_let_and_printed_produces_the_correct_digits() {
+        // End-to-end proof, not just IR-text assertions: compiles and runs.
+        let module = to_str_stored_in_a_let_module(Expr::IntLit { value: 42, ty: Ty::I64 });
+        let ir = lower_module(&module).expect("should lower");
+
+        let dir = std::env::temp_dir().join(format!(
+            "naturalc-to-str-materialize-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        let ll_path = dir.join("main.ll");
+        std::fs::write(&ll_path, &ir).expect("should write .ll");
+        let output_path = dir.join("main.out");
+
+        let clang = std::process::Command::new("clang")
+            .arg(&ll_path)
+            .arg("-o")
+            .arg(&output_path)
+            .output();
+        let Ok(clang_output) = clang else {
+            eprintln!("skipping: clang not found on PATH");
+            return;
+        };
+        if !clang_output.status.success() {
+            panic!(
+                "clang failed: {}",
+                String::from_utf8_lossy(&clang_output.stderr)
+            );
+        }
+
+        let run = std::process::Command::new(&output_path)
+            .output()
+            .expect("compiled binary should run");
+        assert_eq!(String::from_utf8_lossy(&run.stdout), "42");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // The struct-lowering tests that used to live here (`%struct.Point =

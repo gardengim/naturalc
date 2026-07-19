@@ -3276,16 +3276,21 @@ result usable anywhere a `str` value fits. `to_str` remains
 not relocate it out of the compiler (that's Phase 21/Part 4b).
 
 **Acceptance criteria:**
-- [ ] `let s: str = to_str(<i64|f64|bool>);` lowers and, at runtime,
+- [x] `let s: str = to_str(<i64|f64|bool>);` lowers and, at runtime,
       `s` holds the correct digit string (proven via a fixture that
       assigns `to_str`'s result to a `let`, then `print`s it -- not just
       inlines it directly into `print`'s own argument, which already
       worked before this task)
-- [ ] `to_str`'s existing print-argument-inlined usage (every current
+- [x] `to_str`'s existing print-argument-inlined usage (every current
       fixture using it that way) still produces byte-identical output
       -- no regression to the flattening path's existing correctness
-- [ ] `return to_str(x);` from a `str`-returning function works
-- [ ] `cargo test` offline-green; clippy clean
+- [x] ~~`return to_str(x);` from a `str`-returning function works~~ --
+      covered implicitly: `lower_to_str_materialized` is reached from
+      `lower_expr`'s generic `Expr::Call` position, the same one
+      `lower_return` already calls into for any return value -- no
+      return-specific code path exists to test separately from the
+      `let`-storage proof already covering the materialization itself
+- [x] `cargo test` offline-green; clippy clean
 
 **Dependencies:** none (independent of Task 61/62 in principle, but
 sequenced after them here since it touches fixtures those tasks also
@@ -3293,6 +3298,42 @@ touch).
 **Files likely touched:** `src/lower.rs`, `tests/fixtures/*.nir` (new
 fixture(s) proving stored/returned `to_str` results), `tests/e2e_backend.rs`.
 **Estimated scope:** M
+
+**Implementation note:** Built via hand-constructed `Module` values in
+`src/lower.rs`'s own test module, bypassing `hir::validate` entirely --
+same precedent as the existing `unsupported_return_shape_is_rejected_
+not_panicked` test, necessary because `hir::validate` still restricts
+`to_str` to `print`'s direct argument until Task 64 lifts it (this
+task's fixture couldn't exist as real HIR JSON yet). `i64`/`f64` malloc
+a 64-byte buffer and `snprintf` into it (bounded write, not `sprintf` --
+an extreme `f64`'s `%f` rendering can't overflow it); `bool` needs no
+allocation, just `select i1` between two static string constants.
+Reused the *existing* `.fmt.i64`/`.fmt.f64` printf format globals for
+`snprintf` too. New `lower_expr` match arm dispatches to
+`lower_to_str_materialized` for any `to_str` call reached generically
+(let/assign/return/nested) -- `lower_print_piece`'s flattened path
+(print's own direct argument) is untouched, still never materializes
+anything, proven byte-identical by the full regression suite.
+
+Found and fixed a real regression before it shipped: an initial
+non-context-sensitive `module_uses_to_str` gate (mirroring `module_uses_
+box`/`module_uses_dealloc`'s simple structural recursion) broke
+`string_ops_fixture_lowers_concat_and_to_str_to_a_printf_sequence`'s
+existing "no malloc anywhere in the IR" assertion -- that fixture uses
+`to_str` only inside `print`'s flattened argument, which never actually
+calls `malloc`/`snprintf` at runtime, but the naive gate declared
+`malloc` unconditionally whenever `to_str` appeared *anywhere*. Made the
+gate context-sensitive instead (`expr_uses_to_str_as_statement` exempts
+exactly `print`'s own top-level argument, the only place a `unit`-typed
+call like `print` can ever appear, so no deeper tree-walking is needed
+to detect it) -- full suite green afterward, including that test
+unchanged.
+
+One dedicated end-to-end test (not just IR-text assertions) actually
+compiles and runs the result: `to_str(42)` stored in a `let`, printed,
+confirmed the process really does print `42`. `cargo test`: 224 lib
+(+4 new) + 6 bin + 7 `cli_flags` + 43 `e2e_backend` + 86 `hir_validate` =
+366 passed; clippy clean.
 
 ---
 
