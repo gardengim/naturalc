@@ -19,8 +19,7 @@ use std::collections::HashMap;
 use thiserror::Error;
 
 use crate::hir::{
-    AdtDef, BinOp, DEALLOC_INTRINSIC, EXIT_INTRINSIC, Expr, Function, Module, PRINT_INTRINSIC, Stmt,
-    TO_STR_INTRINSIC, Ty, UnaryOp,
+    AdtDef, BinOp, DEALLOC_INTRINSIC, Expr, Function, Module, Stmt, TO_STR_INTRINSIC, Ty, UnaryOp,
 };
 
 /// Errors produced while lowering HIR to LLVM IR text.
@@ -117,8 +116,16 @@ pub fn lower_module(module: &Module) -> Result<String, LowerError> {
     // Used only for the array-index bounds trap -- `noreturn` lets LLVM
     // treat the block after a call to it as genuinely unreachable.
     out.push_str("declare void @abort() noreturn\n");
-    // Backs the `exit(code)` intrinsic.
-    out.push_str("declare void @exit(i32) noreturn\n");
+    // Backs `main`'s own CLI-argument-count validation error path (below),
+    // unconditional in every module regardless of content. Deliberately
+    // `_exit`, not the ordinary libc `exit` -- `exit` is no longer a
+    // compiler-reserved name (SPEC.md "Native Primitives, Part 4a": it's
+    // an ordinary naturalc function `lib/std/process.nir` exports), so a
+    // module importing it would `declare @exit` with its own signature;
+    // using a different native symbol here means the two declarations of
+    // the *naturalc* name "exit" (this internal one, and any user
+    // `imports`) never collide, even in the same module.
+    out.push_str("declare void @_exit(i32) noreturn\n");
     // Backs `main`'s CLI-argument parsing for i64/f64-typed params.
     out.push_str("declare i64 @strtoll(ptr, ptr, i32)\n");
     out.push_str("declare double @strtod(ptr, ptr)\n");
@@ -139,7 +146,7 @@ pub fn lower_module(module: &Module) -> Result<String, LowerError> {
     // assert "no malloc anywhere in the IR" as their proof that arrays/
     // structs/ADTs-without-`box` never heap-allocate, so an unconditional
     // declaration would make that assertion meaningless.
-    if module_uses_box(module) || module_uses_to_str(module) {
+    if module_uses_box(module) || module_uses_to_str(module) || module_uses_concat(module) {
         out.push_str("declare ptr @malloc(i64)\n");
     }
     // Backs the `free` intrinsic (SPEC.md "Memory Control", resolving
@@ -156,6 +163,13 @@ pub fn lower_module(module: &Module) -> Result<String, LowerError> {
     // `printf`'s own declaration already relies on.
     if module_uses_to_str(module) {
         out.push_str("declare i32 @snprintf(ptr, i64, ptr, ...)\n");
+    }
+    // Backs `BinOp::Concat`'s real materialization -- `strlen` sizes the
+    // destination buffer, `strcpy`/`strcat` build the result.
+    if module_uses_concat(module) {
+        out.push_str("declare i64 @strlen(ptr)\n");
+        out.push_str("declare ptr @strcpy(ptr, ptr)\n");
+        out.push_str("declare ptr @strcat(ptr, ptr)\n");
     }
 
     // One `declare` per distinct native symbol reached via `Expr::Extern`
@@ -399,7 +413,7 @@ fn lower_main_cli_args(
     instructions.push(format!(
         "  call i32 (i32, ptr, ...) @dprintf(i32 2, ptr @{argc_msg}, i32 {actual_args})"
     ));
-    instructions.push("  call void @exit(i32 1)".to_string());
+    instructions.push("  call void @_exit(i32 1)".to_string());
     instructions.push("  unreachable".to_string());
 
     instructions.push(format!("{argc_ok_label}:"));
@@ -512,7 +526,7 @@ fn lower_cli_parse_check(
     instructions.push(format!(
         "  call i32 (i32, ptr, ...) @dprintf(i32 2, ptr @{msg}, ptr {arg_str})"
     ));
-    instructions.push("  call void @exit(i32 1)".to_string());
+    instructions.push("  call void @_exit(i32 1)".to_string());
     instructions.push("  unreachable".to_string());
 
     instructions.push(format!("{ok_label}:"));
@@ -659,13 +673,15 @@ fn lower_stmts(
 }
 
 /// Lowers a `Stmt::Expr`'s expression -- any call whose declared `ty` is
-/// `unit` (`hir::validate` already enforces this; `print`/`exit` are two
-/// such calls with their own dedicated expansion below, everything else
-/// falls through to an ordinary `call void`). Returns `true` if this
-/// statement unconditionally terminates the current basic block (only
-/// `exit` does this -- mirrors `Stmt::Return`'s `true` in `lower_stmts`),
-/// `false` otherwise, so callers know whether to keep lowering the rest of
-/// the containing statement list.
+/// `unit` (`hir::validate` already enforces this; `dealloc` has its own
+/// dedicated expansion below, everything else -- including `print`/`exit`,
+/// now ordinary `std`-provided functions, not compiler intrinsics -- falls
+/// through to an ordinary `call void`). Returns `true` if this statement
+/// unconditionally terminates the current basic block (mirrors
+/// `Stmt::Return`'s `true` in `lower_stmts`; nothing does this anymore --
+/// `exit` no longer does, since it's an ordinary call now, not a
+/// compiler-recognized terminator), `false` otherwise, so callers know
+/// whether to keep lowering the rest of the containing statement list.
 fn lower_stmt_expr(
     expr: &Expr,
     ctx: &mut LowerCtx,
@@ -674,50 +690,6 @@ fn lower_stmt_expr(
     locals: &Locals,
 ) -> Result<bool, LowerError> {
     match expr {
-        Expr::Call { callee, args, .. } if callee == PRINT_INTRINSIC => {
-            if args.len() != 1 {
-                return Err(LowerError::Unsupported(format!(
-                    "print called with {} arguments; expected 1",
-                    args.len()
-                )));
-            }
-            let arg = &args[0];
-            match arg.ty() {
-                Ty::Str => lower_print_piece(arg, ctx, instructions, reg, locals)?,
-                Ty::I64 => {
-                    let operand = lower_expr(arg, ctx, instructions, reg, locals)?;
-                    instructions.push(format!(
-                        "  call i32 (ptr, ...) @printf(ptr @.fmt.i64, i64 {operand})"
-                    ));
-                }
-                Ty::F64 => {
-                    let operand = lower_expr(arg, ctx, instructions, reg, locals)?;
-                    instructions.push(format!(
-                        "  call i32 (ptr, ...) @printf(ptr @.fmt.f64, double {operand})"
-                    ));
-                }
-                other => {
-                    return Err(LowerError::Unsupported(format!(
-                        "print does not support arguments of type {other:?}"
-                    )));
-                }
-            }
-            Ok(false)
-        }
-        Expr::Call { callee, args, .. } if callee == EXIT_INTRINSIC => {
-            if args.len() != 1 {
-                return Err(LowerError::Unsupported(format!(
-                    "exit called with {} arguments; expected 1",
-                    args.len()
-                )));
-            }
-            let operand = lower_expr(&args[0], ctx, instructions, reg, locals)?;
-            let code = next_reg(reg);
-            instructions.push(format!("  {code} = trunc i64 {operand} to i32"));
-            instructions.push(format!("  call void @exit(i32 {code})"));
-            instructions.push("  unreachable".to_string());
-            Ok(true)
-        }
         Expr::Call { callee, args, .. } if callee == DEALLOC_INTRINSIC => {
             if args.len() != 1 {
                 return Err(LowerError::Unsupported(format!(
@@ -756,123 +728,36 @@ fn lower_stmt_expr(
             ));
             Ok(false)
         }
+        // A `unit`-returning `extern` call as a bare statement -- e.g.
+        // `lib/std/io.nir`'s `print` wraps `puts`/`printf` exactly this
+        // way. `lower_expr`'s own `Expr::Extern` arm rejects `ty: Unit`
+        // (same "no legal void sub-expression value" limitation as an
+        // ordinary `Call`), so this is that arm's statement-position
+        // counterpart, mirroring the generic `Expr::Call` arm just above.
+        Expr::Extern { symbol, args, param_tys, ty } if *ty == Ty::Unit => {
+            ctx.declare_extern(symbol, param_tys, ty)?;
+            let mut arg_operands = Vec::with_capacity(args.len());
+            for (arg, param_ty) in args.iter().zip(param_tys) {
+                let operand = lower_expr(arg, ctx, instructions, reg, locals)?;
+                arg_operands.push(format!("{} {operand}", map_ty(param_ty)?));
+            }
+            instructions.push(format!(
+                "  call void @{symbol}({})",
+                arg_operands.join(", ")
+            ));
+            Ok(false)
+        }
         other => Err(LowerError::Unsupported(format!(
             "expression statement `{other:?}` not yet supported"
         ))),
     }
 }
 
-/// Lowers one `str`-typed piece of a `print` call's argument -- a bare
-/// string literal, or (recursively) a `Concat`/`to_str` tree -- into one or
-/// more `printf` calls, left to right, with no intermediate `str` value
-/// ever materialized. This is the lowering side of `hir::validate`'s
-/// `in_print_arg` restriction: nothing reaches here except what that check
-/// already allowed.
-fn lower_print_piece(
-    expr: &Expr,
-    ctx: &mut LowerCtx,
-    instructions: &mut Vec<String>,
-    reg: &mut usize,
-    locals: &Locals,
-) -> Result<(), LowerError> {
-    match expr {
-        Expr::StrLit { value, .. } => {
-            let name = ctx.intern_string(value);
-            instructions.push(format!(
-                "  call i32 (ptr, ...) @printf(ptr @.fmt.s, ptr @{name})"
-            ));
-            Ok(())
-        }
-        Expr::Binary {
-            op: BinOp::Concat,
-            lhs,
-            rhs,
-            ..
-        } => {
-            lower_print_piece(lhs, ctx, instructions, reg, locals)?;
-            lower_print_piece(rhs, ctx, instructions, reg, locals)
-        }
-        Expr::Call { callee, args, .. } if callee == TO_STR_INTRINSIC => {
-            lower_to_str_piece(&args[0], ctx, instructions, reg, locals)
-        }
-        // Any other str-typed expression (a variable, a CLI-sourced main
-        // param, a field access, ...) -- str values are ordinary operands
-        // now (see `Ty::Str` comparison support), so print just needs to
-        // load/compute the pointer and hand it to printf like any other
-        // scalar argument; only `Concat`/`to_str` get the special
-        // no-materialization treatment above.
-        other => {
-            let operand = lower_expr(other, ctx, instructions, reg, locals)?;
-            instructions.push(format!(
-                "  call i32 (ptr, ...) @printf(ptr @.fmt.s, ptr {operand})"
-            ));
-            Ok(())
-        }
-    }
-}
-
-/// Lowers `to_str`'s argument straight into a `printf` call -- never a real
-/// runtime `str` value. Numeric types reuse the existing `%lld`/`%f`
-/// format globals; `bool` has no printf format, so it branches on the
-/// value and prints one of two interned string globals, same basic-block
-/// discipline as `lower_if`.
-fn lower_to_str_piece(
-    arg: &Expr,
-    ctx: &mut LowerCtx,
-    instructions: &mut Vec<String>,
-    reg: &mut usize,
-    locals: &Locals,
-) -> Result<(), LowerError> {
-    match arg.ty() {
-        Ty::I64 => {
-            let operand = lower_expr(arg, ctx, instructions, reg, locals)?;
-            instructions.push(format!(
-                "  call i32 (ptr, ...) @printf(ptr @.fmt.i64, i64 {operand})"
-            ));
-            Ok(())
-        }
-        Ty::F64 => {
-            let operand = lower_expr(arg, ctx, instructions, reg, locals)?;
-            instructions.push(format!(
-                "  call i32 (ptr, ...) @printf(ptr @.fmt.f64, double {operand})"
-            ));
-            Ok(())
-        }
-        Ty::Bool => {
-            let operand = lower_expr(arg, ctx, instructions, reg, locals)?;
-            let id = next_id(reg);
-            let true_label = format!("to_str.true.{id}");
-            let false_label = format!("to_str.false.{id}");
-            let done_label = format!("to_str.done.{id}");
-            let true_str = ctx.intern_string("true");
-            let false_str = ctx.intern_string("false");
-
-            instructions.push(format!(
-                "  br i1 {operand}, label %{true_label}, label %{false_label}"
-            ));
-            instructions.push(format!("{true_label}:"));
-            instructions.push(format!(
-                "  call i32 (ptr, ...) @printf(ptr @.fmt.s, ptr @{true_str})"
-            ));
-            instructions.push(format!("  br label %{done_label}"));
-            instructions.push(format!("{false_label}:"));
-            instructions.push(format!(
-                "  call i32 (ptr, ...) @printf(ptr @.fmt.s, ptr @{false_str})"
-            ));
-            instructions.push(format!("  br label %{done_label}"));
-            instructions.push(format!("{done_label}:"));
-            Ok(())
-        }
-        other => Err(LowerError::Unsupported(format!(
-            "to_str does not support arguments of type {other:?}"
-        ))),
-    }
-}
-
 /// Materializes `to_str`'s result as a real, general-purpose `str` value
-/// (a `ptr`) -- used when `to_str` appears anywhere other than `print`'s
-/// own direct argument (see [`lower_to_str_piece`] for the still-
-/// flattened print-argument path, unchanged by this). `i64`/`f64` malloc
+/// (a `ptr`) -- `print` is no longer a compiler intrinsic (SPEC.md "Native
+/// Primitives, Part 4a"), so `to_str` no longer has a flattened,
+/// non-materializing print-argument fast path either; every `to_str` call
+/// goes through this now. `i64`/`f64` malloc
 /// a small fixed-size buffer and `snprintf` the formatted value into it
 /// (bounded, so an extreme `f64` can't overflow it); `bool` needs no
 /// allocation at all -- it selects between two static string constants.
@@ -986,6 +871,9 @@ fn lower_expr(
         Expr::Binary { op, lhs, rhs, .. } => {
             let l = lower_expr(lhs, ctx, instructions, reg, locals)?;
             let r = lower_expr(rhs, ctx, instructions, reg, locals)?;
+            if *op == BinOp::Concat {
+                return Ok(lower_concat(&l, &r, instructions, reg));
+            }
             if lhs.ty() == Ty::Str {
                 return lower_str_comparison(*op, &l, &r, instructions, reg);
             }
@@ -1005,11 +893,6 @@ fn lower_expr(
             lower_to_str_materialized(&args[0], ctx, instructions, reg, locals)
         }
         Expr::Call { callee, args, .. } => {
-            if callee == PRINT_INTRINSIC {
-                return Err(LowerError::Unsupported(
-                    "print() may only appear as a top-level statement".to_string(),
-                ));
-            }
             let (param_tys, ret_ty) = ctx.function_sigs.get(callee).cloned().ok_or_else(|| {
                 LowerError::Unsupported(format!(
                     "call to unknown function `{callee}` during lowering"
@@ -1410,6 +1293,31 @@ fn lower_str_comparison(
     Ok(dest)
 }
 
+/// Lowers `BinOp::Concat` for real: `strlen` both operands, `malloc` a
+/// buffer sized to fit both plus a null terminator, `strcpy`/`strcat` to
+/// build the result -- no longer restricted to `print`'s argument
+/// (SPEC.md "Native Primitives, Part 4a"), yields an ordinary `str` value
+/// usable anywhere. Infallible (unlike `lower_str_comparison`, `Concat`
+/// has no other operator to reject here -- `hir::validate` already
+/// guarantees both operands are `str`).
+fn lower_concat(l: &str, r: &str, instructions: &mut Vec<String>, reg: &mut usize) -> String {
+    let len_l = next_reg(reg);
+    instructions.push(format!("  {len_l} = call i64 @strlen(ptr {l})"));
+    let len_r = next_reg(reg);
+    instructions.push(format!("  {len_r} = call i64 @strlen(ptr {r})"));
+    let sum = next_reg(reg);
+    instructions.push(format!("  {sum} = add i64 {len_l}, {len_r}"));
+    let total = next_reg(reg);
+    instructions.push(format!("  {total} = add i64 {sum}, 1"));
+    let buf = next_reg(reg);
+    instructions.push(format!("  {buf} = call ptr @malloc(i64 {total})"));
+    let copied = next_reg(reg);
+    instructions.push(format!("  {copied} = call ptr @strcpy(ptr {buf}, ptr {l})"));
+    let catted = next_reg(reg);
+    instructions.push(format!("  {catted} = call ptr @strcat(ptr {buf}, ptr {r})"));
+    buf
+}
+
 fn binary_instruction(op: BinOp, ty: &Ty, l: &str, r: &str) -> Result<String, LowerError> {
     let llvm_ty = map_ty(ty)?;
     let instr = match (op, ty) {
@@ -1542,15 +1450,12 @@ fn expr_uses_dealloc(expr: &Expr) -> bool {
     }
 }
 
-/// Whether any function body in `module` calls `to_str` somewhere other
-/// than `print`'s own direct argument -- gates `malloc`/`snprintf`'s
-/// declarations (see `lower_module`). *Is* context-sensitive, unlike
-/// `module_uses_box`/`module_uses_dealloc`: a `to_str` call flattened
-/// directly into `print`'s own argument (`lower_print_piece`) never
-/// reaches `lower_to_str_materialized`, so it must not trigger this gate
-/// -- several existing fixtures use `to_str` only that way, and "no
-/// malloc anywhere in the IR" is an existing test invariant elsewhere in
-/// this module that an over-inclusive gate would silently break.
+/// Whether any function body in `module` calls `to_str` -- gates
+/// `malloc`/`snprintf`'s declarations (see `lower_module`), same simple
+/// structural recursion as `module_uses_box`/`module_uses_dealloc`.
+/// `print` is no longer a compiler intrinsic (SPEC.md "Native Primitives,
+/// Part 4a"), so there's no more flattened print-argument fast path to
+/// exempt `to_str` from -- every call now genuinely needs materialization.
 fn module_uses_to_str(module: &Module) -> bool {
     module
         .functions
@@ -1558,23 +1463,12 @@ fn module_uses_to_str(module: &Module) -> bool {
         .any(|f| f.body.iter().any(stmt_uses_to_str))
 }
 
-/// `print`/`defer print(...)`'s own argument can never itself contain a
-/// nested `print` (a `unit`-returning call is never legal as a
-/// sub-expression argument), so checking only the outermost callee here
-/// is sufficient to exempt everything `lower_print_piece` will flatten.
-fn expr_uses_to_str_as_statement(expr: &Expr) -> bool {
-    match expr {
-        Expr::Call { callee, .. } if callee == PRINT_INTRINSIC => false,
-        other => expr_uses_to_str(other),
-    }
-}
-
 fn stmt_uses_to_str(stmt: &Stmt) -> bool {
     match stmt {
-        Stmt::Expr { expr } | Stmt::Defer { expr } => expr_uses_to_str_as_statement(expr),
-        Stmt::Let { value: expr, .. } | Stmt::Assign { value: expr, .. } => {
+        Stmt::Expr { expr } | Stmt::Let { value: expr, .. } | Stmt::Assign { value: expr, .. } => {
             expr_uses_to_str(expr)
         }
+        Stmt::Defer { expr } => expr_uses_to_str(expr),
         Stmt::Return { value: Some(expr) } => expr_uses_to_str(expr),
         Stmt::Return { value: None } | Stmt::Label { .. } | Stmt::Jump { .. } => false,
         Stmt::CondJump { cond, .. } => expr_uses_to_str(cond),
@@ -1602,6 +1496,52 @@ fn expr_uses_to_str(expr: &Expr) -> bool {
         | Expr::AdtField { value, .. }
         | Expr::Unbox { value, .. }
         | Expr::Box { value, .. } => expr_uses_to_str(value),
+    }
+}
+
+/// Whether any function body in `module` uses `BinOp::Concat` -- gates
+/// `malloc`/`strlen`/`strcpy`/`strcat`'s declarations (see
+/// `lower_module`), same rationale and shape as `module_uses_to_str`.
+fn module_uses_concat(module: &Module) -> bool {
+    module
+        .functions
+        .iter()
+        .any(|f| f.body.iter().any(stmt_uses_concat))
+}
+
+fn stmt_uses_concat(stmt: &Stmt) -> bool {
+    match stmt {
+        Stmt::Expr { expr } | Stmt::Let { value: expr, .. } | Stmt::Assign { value: expr, .. } => {
+            expr_uses_concat(expr)
+        }
+        Stmt::Defer { expr } => expr_uses_concat(expr),
+        Stmt::Return { value: Some(expr) } => expr_uses_concat(expr),
+        Stmt::Return { value: None } | Stmt::Label { .. } | Stmt::Jump { .. } => false,
+        Stmt::CondJump { cond, .. } => expr_uses_concat(cond),
+    }
+}
+
+fn expr_uses_concat(expr: &Expr) -> bool {
+    match expr {
+        Expr::Call { args, .. } => args.iter().any(expr_uses_concat),
+        Expr::IntLit { .. }
+        | Expr::FloatLit { .. }
+        | Expr::BoolLit { .. }
+        | Expr::StrLit { .. }
+        | Expr::Var { .. } => false,
+        Expr::ArrayLit { elements: args, .. } | Expr::Extern { args, .. } => {
+            args.iter().any(expr_uses_concat)
+        }
+        Expr::Binary { op, lhs, rhs, .. } => {
+            *op == BinOp::Concat || expr_uses_concat(lhs) || expr_uses_concat(rhs)
+        }
+        Expr::Unary { value, .. } => expr_uses_concat(value),
+        Expr::Index { array, index, .. } => expr_uses_concat(array) || expr_uses_concat(index),
+        Expr::AdtLit { fields, .. } => fields.iter().any(|f| expr_uses_concat(&f.value)),
+        Expr::AdtTag { value, .. }
+        | Expr::AdtField { value, .. }
+        | Expr::Unbox { value, .. }
+        | Expr::Box { value, .. } => expr_uses_concat(value),
     }
 }
 
@@ -1804,13 +1744,16 @@ mod tests {
     }
 
     #[test]
-    fn lowered_ir_contains_the_expected_printf_call() {
+    fn lowered_ir_contains_the_expected_print_call() {
+        // `print` is no longer a compiler intrinsic (SPEC.md "Native
+        // Primitives, Part 4a") -- `hello_world.nir` now `imports` it and
+        // calls it like any other function, routed through the generic
+        // `call void @print(...)` path, not a hardcoded `printf` call.
         let module = fixture_module("hello_world.nir");
         let ir = lower_module(&module).expect("should lower");
 
-        assert!(ir.contains("declare i32 @printf(ptr, ...)"));
         assert!(ir.contains("define i32 @main()"));
-        assert!(ir.contains("call i32 (ptr, ...) @printf(ptr @.fmt.s, ptr @.str.0)"));
+        assert!(ir.contains("call void @print(ptr @.str.0)"));
         assert!(ir.contains("Hello, world!"));
         assert!(ir.contains("trunc i64 0 to i32"));
         assert!(ir.contains("ret i32 %t0"));
@@ -2079,36 +2022,61 @@ mod tests {
     /// `unsupported_return_shape_is_rejected_not_panicked` above. Proves
     /// `to_str`'s result can be stored in a `let` and read back later --
     /// not just inlined into an active `printf` composition.
+    /// `print` is no longer a compiler intrinsic, so this hand-built module
+    /// (still bypassing `hir::validate`, same rationale as the module-level
+    /// doc comment above) defines its own tiny local `print` wrapping
+    /// `puts` via `extern` -- deliberately a fresh symbol name the compiler
+    /// never declares unconditionally elsewhere (unlike `printf`/`malloc`/
+    /// `exit`/`strcmp`), so it can't collide with the compiler's own
+    /// prelude declarations. `puts` appends a trailing newline (unlike the
+    /// real `lib/std/io.nir` print, Task 66's job, which uses a fixed
+    /// `"%s"` `printf` format specifically to avoid one) -- callers of
+    /// this helper account for that in their own assertions.
     fn to_str_stored_in_a_let_module(arg: Expr) -> Module {
         Module {
             name: "main".to_string(),
             exports: vec![],
             imports: vec![],
             adts: vec![],
-            functions: vec![Function {
-                name: "main".to_string(),
-                params: vec![],
-                ret_ty: Ty::I64,
-                body: vec![
-                    Stmt::Let {
-                        name: "s".to_string(),
-                        ty: Ty::Str,
-                        value: Expr::Call {
-                            callee: TO_STR_INTRINSIC.to_string(),
-                            args: vec![arg],
-                            ty: Ty::Str,
-                        },
-                    },
-                    Stmt::Expr {
-                        expr: Expr::Call {
-                            callee: PRINT_INTRINSIC.to_string(),
+            functions: vec![
+                Function {
+                    name: "print".to_string(),
+                    params: vec![crate::hir::Param { name: "s".to_string(), ty: Ty::Str }],
+                    ret_ty: Ty::Unit,
+                    body: vec![Stmt::Expr {
+                        expr: Expr::Extern {
+                            symbol: "puts".to_string(),
                             args: vec![Expr::Var { name: "s".to_string(), ty: Ty::Str }],
+                            param_tys: vec![Ty::Str],
                             ty: Ty::Unit,
                         },
-                    },
-                    Stmt::Return { value: Some(Expr::IntLit { value: 0, ty: Ty::I64 }) },
-                ],
-            }],
+                    }],
+                },
+                Function {
+                    name: "main".to_string(),
+                    params: vec![],
+                    ret_ty: Ty::I64,
+                    body: vec![
+                        Stmt::Let {
+                            name: "s".to_string(),
+                            ty: Ty::Str,
+                            value: Expr::Call {
+                                callee: TO_STR_INTRINSIC.to_string(),
+                                args: vec![arg],
+                                ty: Ty::Str,
+                            },
+                        },
+                        Stmt::Expr {
+                            expr: Expr::Call {
+                                callee: "print".to_string(),
+                                args: vec![Expr::Var { name: "s".to_string(), ty: Ty::Str }],
+                                ty: Ty::Unit,
+                            },
+                        },
+                        Stmt::Return { value: Some(Expr::IntLit { value: 0, ty: Ty::I64 }) },
+                    ],
+                },
+            ],
         }
     }
 
@@ -2174,7 +2142,10 @@ mod tests {
         let run = std::process::Command::new(&output_path)
             .output()
             .expect("compiled binary should run");
-        assert_eq!(String::from_utf8_lossy(&run.stdout), "42");
+        // `puts` (this test's stand-in `print`, see the helper's doc
+        // comment) appends a trailing newline, unlike the real
+        // `lib/std/io.nir` print.
+        assert_eq!(String::from_utf8_lossy(&run.stdout), "42\n");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2209,7 +2180,12 @@ mod tests {
         assert!(ir.contains("icmp eq i32"));
         assert!(ir.contains("adt_field.ok."));
         assert!(ir.contains("adt_field.trap."));
-        assert!(!ir.contains("malloc"));
+        // No longer asserting "no malloc anywhere in the IR" -- the fixture
+        // prints a computed f64 area via `to_str`, which legitimately
+        // mallocs a formatting buffer now (Task 63's real materialization);
+        // that's unrelated noise for what this test actually proves (the
+        // ADT/struct tagged-union layout itself never allocates -- stack
+        // `alloca` + byte-offset GEPs only, see the assertions above).
     }
 
     #[test]
@@ -2221,7 +2197,8 @@ mod tests {
         // Line's fields: start (Point, 4-byte tag + 16-byte payload = 20)
         // + end (Point, 20) + weights ([2 x i64], 16) = 56 bytes.
         assert!(ir.contains("%adt.Line = type { i32, [56 x i8] }"));
-        assert!(!ir.contains("malloc"));
+        // See `adt_shapes_fixture_...`'s comment above -- `to_str`'s own
+        // malloc is expected now, not evidence the struct layout allocates.
     }
 
     #[test]
@@ -2239,9 +2216,10 @@ mod tests {
 
         assert!(ir.contains("declare ptr @malloc(i64)"));
         // Three `box` expressions in the fixture (nil -> l3.tail, l3 ->
-        // l2.tail, l2 -> list.tail) -- exactly one `call ptr @malloc`
-        // each, no more.
-        assert_eq!(ir.matches("call ptr @malloc(i64").count(), 3);
+        // l2.tail, l2 -> list.tail) -- exactly one `call ptr @malloc` each,
+        // plus a fourth for `to_str`'s own formatting buffer (the fixture
+        // prints the computed sum), no more than that.
+        assert_eq!(ir.matches("call ptr @malloc(i64").count(), 4);
         // `unbox` is a plain load through the box pointer -- no bitcast
         // needed (opaque pointers), no allocation.
         assert!(ir.contains("= load %adt.List, ptr"));
@@ -2286,7 +2264,11 @@ mod tests {
         assert!(ir.contains("add i64"));
         assert!(ir.contains("mul i64"));
         assert!(ir.contains("alloca i64"));
-        assert!(ir.contains("call i32 (ptr, ...) @printf(ptr @.fmt.i64,"));
+        // `print` is no longer a compiler intrinsic -- the fixture now
+        // `to_str`s its computed value before printing it (real
+        // materialization, Task 63), routed through `snprintf`, not a
+        // direct `printf(@.fmt.i64, ...)` call.
+        assert!(ir.contains("@snprintf"));
     }
 
     #[test]
@@ -2307,26 +2289,33 @@ mod tests {
     }
 
     #[test]
-    fn string_ops_fixture_lowers_concat_and_to_str_to_a_printf_sequence() {
+    fn string_ops_fixture_lowers_concat_and_to_str_via_real_materialization() {
+        // `concat`/`to_str` are no longer restricted to `print`'s argument
+        // and no longer flatten into a direct `printf` sequence (SPEC.md
+        // "Native Primitives, Part 4a") -- this fixture's "Sum: " + to_str
+        // (sum) + "\n" now genuinely materializes a real `str` value via
+        // `strlen`/`malloc`/`strcpy`/`strcat` (`lower_concat`) and
+        // `snprintf` (`lower_to_str_materialized`), then hands the result
+        // to `print` as an ordinary one-argument call.
         let module = fixture_module("string_ops.nir");
         let ir = lower_module(&module).expect("should lower");
 
-        // "Sum: " concat to_str(sum) concat "\n" flattens into three printf
-        // calls -- one per leaf -- with no intermediate string value.
         assert!(ir.contains("Sum: "));
-        assert!(ir.contains("call i32 (ptr, ...) @printf(ptr @.fmt.i64,"));
+        assert!(ir.contains("@snprintf"));
+        assert!(ir.contains("call i64 @strlen(ptr"));
+        assert!(ir.contains("call ptr @strcpy(ptr"));
+        assert!(ir.contains("call ptr @strcat(ptr"));
+        assert!(ir.contains("call ptr @malloc(i64"));
 
-        // to_str(bool) has no printf format -- it branches and prints one of
-        // two interned string globals, same shape as `if` lowering.
-        assert!(ir.contains("to_str.true."));
-        assert!(ir.contains("to_str.false."));
-        assert!(ir.contains("to_str.done."));
+        // to_str(bool) has no snprintf format -- it selects between two
+        // interned string globals, no branching/allocation needed.
+        assert!(ir.contains("select i1"));
         assert!(ir.contains("true"));
         assert!(ir.contains("false"));
 
-        // No heap allocation anywhere -- string building is entirely a
-        // sequence of printf calls against interned globals and stack values.
-        assert!(!ir.contains("malloc"));
+        // Every result reaches `print` as an ordinary call, not a raw
+        // `printf`.
+        assert_eq!(ir.matches("call void @print(ptr").count(), 3);
     }
 
     #[test]
@@ -2348,8 +2337,10 @@ mod tests {
         assert!(ir.contains("unreachable"));
         assert!(ir.contains("getelementptr [3 x i64],"));
 
-        // No heap allocation -- arrays are stack-only aggregate values.
-        assert!(!ir.contains("malloc"));
+        // Arrays themselves are stack-only aggregate values -- no
+        // allocation there; not asserting "no malloc anywhere in the IR"
+        // overall, since the fixture prints an element via `to_str`, which
+        // legitimately mallocs its own formatting buffer now (Task 63).
     }
 
     #[test]

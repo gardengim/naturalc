@@ -1,13 +1,37 @@
 {
   "name": "main",
   "exports": [],
-  "imports": [],
+  "imports": [
+    {
+      "name": "print",
+      "params": [
+        "str"
+      ],
+      "ret_ty": "unit"
+    }
+  ],
   "adts": [
     {
       "name": "Shape",
       "variants": [
-        { "name": "Circle", "fields": [ { "name": "radius", "ty": "i64" } ] },
-        { "name": "Square", "fields": [ { "name": "side", "ty": "i64" } ] }
+        {
+          "name": "Circle",
+          "fields": [
+            {
+              "name": "radius",
+              "ty": "i64"
+            }
+          ]
+        },
+        {
+          "name": "Square",
+          "fields": [
+            {
+              "name": "side",
+              "ty": "i64"
+            }
+          ]
+        }
       ]
     }
   ],
@@ -20,15 +44,26 @@
         {
           "kind": "let",
           "name": "circle",
-          "ty": { "adt": "Shape" },
+          "ty": {
+            "adt": "Shape"
+          },
           "value": {
             "kind": "adt_lit",
             "adt": "Shape",
             "variant": "Circle",
             "fields": [
-              { "name": "radius", "value": { "kind": "int_lit", "value": 3, "ty": "i64" } }
+              {
+                "name": "radius",
+                "value": {
+                  "kind": "int_lit",
+                  "value": 3,
+                  "ty": "i64"
+                }
+              }
             ],
-            "ty": { "adt": "Shape" }
+            "ty": {
+              "adt": "Shape"
+            }
           }
         },
         {
@@ -37,7 +72,13 @@
           "ty": "i64",
           "value": {
             "kind": "adt_field",
-            "value": { "kind": "var", "name": "circle", "ty": { "adt": "Shape" } },
+            "value": {
+              "kind": "var",
+              "name": "circle",
+              "ty": {
+                "adt": "Shape"
+              }
+            },
             "variant": "Square",
             "field": "side",
             "ty": "i64"
@@ -48,11 +89,31 @@
           "expr": {
             "kind": "call",
             "callee": "print",
-            "args": [ { "kind": "var", "name": "side", "ty": "i64" } ],
+            "args": [
+              {
+                "kind": "call",
+                "callee": "to_str",
+                "args": [
+                  {
+                    "kind": "var",
+                    "name": "side",
+                    "ty": "i64"
+                  }
+                ],
+                "ty": "str"
+              }
+            ],
             "ty": "unit"
           }
         },
-        { "kind": "return", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } }
+        {
+          "kind": "return",
+          "value": {
+            "kind": "int_lit",
+            "value": 0,
+            "ty": "i64"
+          }
+        }
       ]
     }
   ]

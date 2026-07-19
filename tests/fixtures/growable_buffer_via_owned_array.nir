@@ -1,7 +1,15 @@
 {
   "name": "main",
   "exports": [],
-  "imports": [],
+  "imports": [
+    {
+      "name": "print",
+      "params": [
+        "str"
+      ],
+      "ret_ty": "unit"
+    }
+  ],
   "functions": [
     {
       "name": "main",
@@ -11,24 +19,58 @@
         {
           "kind": "let",
           "name": "buf1",
-          "ty": { "owned": { "array": { "elem": "i64", "len": 2 } } },
+          "ty": {
+            "owned": {
+              "array": {
+                "elem": "i64",
+                "len": 2
+              }
+            }
+          },
           "value": {
             "kind": "box",
             "value": {
               "kind": "array_lit",
               "elements": [
-                { "kind": "int_lit", "value": 10, "ty": "i64" },
-                { "kind": "int_lit", "value": 20, "ty": "i64" }
+                {
+                  "kind": "int_lit",
+                  "value": 10,
+                  "ty": "i64"
+                },
+                {
+                  "kind": "int_lit",
+                  "value": 20,
+                  "ty": "i64"
+                }
               ],
-              "ty": { "array": { "elem": "i64", "len": 2 } }
+              "ty": {
+                "array": {
+                  "elem": "i64",
+                  "len": 2
+                }
+              }
             },
-            "ty": { "owned": { "array": { "elem": "i64", "len": 2 } } }
+            "ty": {
+              "owned": {
+                "array": {
+                  "elem": "i64",
+                  "len": 2
+                }
+              }
+            }
           }
         },
         {
           "kind": "let",
           "name": "buf2",
-          "ty": { "owned": { "array": { "elem": "i64", "len": 3 } } },
+          "ty": {
+            "owned": {
+              "array": {
+                "elem": "i64",
+                "len": 3
+              }
+            }
+          },
           "value": {
             "kind": "box",
             "value": {
@@ -36,62 +78,323 @@
               "elements": [
                 {
                   "kind": "index",
-                  "array": { "kind": "unbox", "value": { "kind": "var", "name": "buf1", "ty": { "owned": { "array": { "elem": "i64", "len": 2 } } } }, "ty": { "array": { "elem": "i64", "len": 2 } } },
-                  "index": { "kind": "int_lit", "value": 0, "ty": "i64" },
+                  "array": {
+                    "kind": "unbox",
+                    "value": {
+                      "kind": "var",
+                      "name": "buf1",
+                      "ty": {
+                        "owned": {
+                          "array": {
+                            "elem": "i64",
+                            "len": 2
+                          }
+                        }
+                      }
+                    },
+                    "ty": {
+                      "array": {
+                        "elem": "i64",
+                        "len": 2
+                      }
+                    }
+                  },
+                  "index": {
+                    "kind": "int_lit",
+                    "value": 0,
+                    "ty": "i64"
+                  },
                   "ty": "i64"
                 },
                 {
                   "kind": "index",
-                  "array": { "kind": "unbox", "value": { "kind": "var", "name": "buf1", "ty": { "owned": { "array": { "elem": "i64", "len": 2 } } } }, "ty": { "array": { "elem": "i64", "len": 2 } } },
-                  "index": { "kind": "int_lit", "value": 1, "ty": "i64" },
+                  "array": {
+                    "kind": "unbox",
+                    "value": {
+                      "kind": "var",
+                      "name": "buf1",
+                      "ty": {
+                        "owned": {
+                          "array": {
+                            "elem": "i64",
+                            "len": 2
+                          }
+                        }
+                      }
+                    },
+                    "ty": {
+                      "array": {
+                        "elem": "i64",
+                        "len": 2
+                      }
+                    }
+                  },
+                  "index": {
+                    "kind": "int_lit",
+                    "value": 1,
+                    "ty": "i64"
+                  },
                   "ty": "i64"
                 },
-                { "kind": "int_lit", "value": 30, "ty": "i64" }
+                {
+                  "kind": "int_lit",
+                  "value": 30,
+                  "ty": "i64"
+                }
               ],
-              "ty": { "array": { "elem": "i64", "len": 3 } }
+              "ty": {
+                "array": {
+                  "elem": "i64",
+                  "len": 3
+                }
+              }
             },
-            "ty": { "owned": { "array": { "elem": "i64", "len": 3 } } }
+            "ty": {
+              "owned": {
+                "array": {
+                  "elem": "i64",
+                  "len": 3
+                }
+              }
+            }
           }
         },
         {
           "kind": "expr",
-          "expr": { "kind": "call", "callee": "dealloc", "args": [ { "kind": "var", "name": "buf1", "ty": { "owned": { "array": { "elem": "i64", "len": 2 } } } } ], "ty": "unit" }
+          "expr": {
+            "kind": "call",
+            "callee": "dealloc",
+            "args": [
+              {
+                "kind": "var",
+                "name": "buf1",
+                "ty": {
+                  "owned": {
+                    "array": {
+                      "elem": "i64",
+                      "len": 2
+                    }
+                  }
+                }
+              }
+            ],
+            "ty": "unit"
+          }
         },
         {
           "kind": "let",
           "name": "grown",
-          "ty": { "array": { "elem": "i64", "len": 3 } },
-          "value": { "kind": "unbox", "value": { "kind": "var", "name": "buf2", "ty": { "owned": { "array": { "elem": "i64", "len": 3 } } } }, "ty": { "array": { "elem": "i64", "len": 3 } } }
+          "ty": {
+            "array": {
+              "elem": "i64",
+              "len": 3
+            }
+          },
+          "value": {
+            "kind": "unbox",
+            "value": {
+              "kind": "var",
+              "name": "buf2",
+              "ty": {
+                "owned": {
+                  "array": {
+                    "elem": "i64",
+                    "len": 3
+                  }
+                }
+              }
+            },
+            "ty": {
+              "array": {
+                "elem": "i64",
+                "len": 3
+              }
+            }
+          }
         },
         {
           "kind": "expr",
-          "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "index", "array": { "kind": "var", "name": "grown", "ty": { "array": { "elem": "i64", "len": 3 } } }, "index": { "kind": "int_lit", "value": 0, "ty": "i64" }, "ty": "i64" } ], "ty": "unit" }
+          "expr": {
+            "kind": "call",
+            "callee": "print",
+            "args": [
+              {
+                "kind": "call",
+                "callee": "to_str",
+                "args": [
+                  {
+                    "kind": "index",
+                    "array": {
+                      "kind": "var",
+                      "name": "grown",
+                      "ty": {
+                        "array": {
+                          "elem": "i64",
+                          "len": 3
+                        }
+                      }
+                    },
+                    "index": {
+                      "kind": "int_lit",
+                      "value": 0,
+                      "ty": "i64"
+                    },
+                    "ty": "i64"
+                  }
+                ],
+                "ty": "str"
+              }
+            ],
+            "ty": "unit"
+          }
         },
         {
           "kind": "expr",
-          "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "str_lit", "value": "\n", "ty": "str" } ], "ty": "unit" }
+          "expr": {
+            "kind": "call",
+            "callee": "print",
+            "args": [
+              {
+                "kind": "str_lit",
+                "value": "\n",
+                "ty": "str"
+              }
+            ],
+            "ty": "unit"
+          }
         },
         {
           "kind": "expr",
-          "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "index", "array": { "kind": "var", "name": "grown", "ty": { "array": { "elem": "i64", "len": 3 } } }, "index": { "kind": "int_lit", "value": 1, "ty": "i64" }, "ty": "i64" } ], "ty": "unit" }
+          "expr": {
+            "kind": "call",
+            "callee": "print",
+            "args": [
+              {
+                "kind": "call",
+                "callee": "to_str",
+                "args": [
+                  {
+                    "kind": "index",
+                    "array": {
+                      "kind": "var",
+                      "name": "grown",
+                      "ty": {
+                        "array": {
+                          "elem": "i64",
+                          "len": 3
+                        }
+                      }
+                    },
+                    "index": {
+                      "kind": "int_lit",
+                      "value": 1,
+                      "ty": "i64"
+                    },
+                    "ty": "i64"
+                  }
+                ],
+                "ty": "str"
+              }
+            ],
+            "ty": "unit"
+          }
         },
         {
           "kind": "expr",
-          "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "str_lit", "value": "\n", "ty": "str" } ], "ty": "unit" }
+          "expr": {
+            "kind": "call",
+            "callee": "print",
+            "args": [
+              {
+                "kind": "str_lit",
+                "value": "\n",
+                "ty": "str"
+              }
+            ],
+            "ty": "unit"
+          }
         },
         {
           "kind": "expr",
-          "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "index", "array": { "kind": "var", "name": "grown", "ty": { "array": { "elem": "i64", "len": 3 } } }, "index": { "kind": "int_lit", "value": 2, "ty": "i64" }, "ty": "i64" } ], "ty": "unit" }
+          "expr": {
+            "kind": "call",
+            "callee": "print",
+            "args": [
+              {
+                "kind": "call",
+                "callee": "to_str",
+                "args": [
+                  {
+                    "kind": "index",
+                    "array": {
+                      "kind": "var",
+                      "name": "grown",
+                      "ty": {
+                        "array": {
+                          "elem": "i64",
+                          "len": 3
+                        }
+                      }
+                    },
+                    "index": {
+                      "kind": "int_lit",
+                      "value": 2,
+                      "ty": "i64"
+                    },
+                    "ty": "i64"
+                  }
+                ],
+                "ty": "str"
+              }
+            ],
+            "ty": "unit"
+          }
         },
         {
           "kind": "expr",
-          "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "str_lit", "value": "\n", "ty": "str" } ], "ty": "unit" }
+          "expr": {
+            "kind": "call",
+            "callee": "print",
+            "args": [
+              {
+                "kind": "str_lit",
+                "value": "\n",
+                "ty": "str"
+              }
+            ],
+            "ty": "unit"
+          }
         },
         {
           "kind": "expr",
-          "expr": { "kind": "call", "callee": "dealloc", "args": [ { "kind": "var", "name": "buf2", "ty": { "owned": { "array": { "elem": "i64", "len": 3 } } } } ], "ty": "unit" }
+          "expr": {
+            "kind": "call",
+            "callee": "dealloc",
+            "args": [
+              {
+                "kind": "var",
+                "name": "buf2",
+                "ty": {
+                  "owned": {
+                    "array": {
+                      "elem": "i64",
+                      "len": 3
+                    }
+                  }
+                }
+              }
+            ],
+            "ty": "unit"
+          }
         },
-        { "kind": "return", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } }
+        {
+          "kind": "return",
+          "value": {
+            "kind": "int_lit",
+            "value": 0,
+            "ty": "i64"
+          }
+        }
       ]
     }
   ]

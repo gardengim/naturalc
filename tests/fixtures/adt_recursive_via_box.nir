@@ -1,13 +1,40 @@
 {
   "name": "main",
   "exports": [],
-  "imports": [],
+  "imports": [
+    {
+      "name": "print",
+      "params": [
+        "str"
+      ],
+      "ret_ty": "unit"
+    }
+  ],
   "adts": [
     {
       "name": "List",
       "variants": [
-        { "name": "Nil", "fields": [] },
-        { "name": "Cons", "fields": [ { "name": "head", "ty": "i64" }, { "name": "tail", "ty": { "box": { "adt": "List" } } } ] }
+        {
+          "name": "Nil",
+          "fields": []
+        },
+        {
+          "name": "Cons",
+          "fields": [
+            {
+              "name": "head",
+              "ty": "i64"
+            },
+            {
+              "name": "tail",
+              "ty": {
+                "box": {
+                  "adt": "List"
+                }
+              }
+            }
+          ]
+        }
       ]
     }
   ],
@@ -17,37 +44,113 @@
       "params": [],
       "ret_ty": "i64",
       "body": [
-        { "kind": "let", "name": "nil", "ty": { "adt": "List" }, "value": { "kind": "adt_lit", "adt": "List", "variant": "Nil", "fields": [], "ty": { "adt": "List" } } },
+        {
+          "kind": "let",
+          "name": "nil",
+          "ty": {
+            "adt": "List"
+          },
+          "value": {
+            "kind": "adt_lit",
+            "adt": "List",
+            "variant": "Nil",
+            "fields": [],
+            "ty": {
+              "adt": "List"
+            }
+          }
+        },
         {
           "kind": "let",
           "name": "list",
-          "ty": { "adt": "List" },
+          "ty": {
+            "adt": "List"
+          },
           "value": {
             "kind": "adt_lit",
             "adt": "List",
             "variant": "Cons",
             "fields": [
-              { "name": "head", "value": { "kind": "int_lit", "value": 1, "ty": "i64" } },
+              {
+                "name": "head",
+                "value": {
+                  "kind": "int_lit",
+                  "value": 1,
+                  "ty": "i64"
+                }
+              },
               {
                 "name": "tail",
                 "value": {
                   "kind": "box",
-                  "value": { "kind": "var", "name": "nil", "ty": { "adt": "List" } },
-                  "ty": { "box": { "adt": "List" } }
+                  "value": {
+                    "kind": "var",
+                    "name": "nil",
+                    "ty": {
+                      "adt": "List"
+                    }
+                  },
+                  "ty": {
+                    "box": {
+                      "adt": "List"
+                    }
+                  }
                 }
               }
             ],
-            "ty": { "adt": "List" }
+            "ty": {
+              "adt": "List"
+            }
           }
         },
         {
           "kind": "let",
           "name": "head",
           "ty": "i64",
-          "value": { "kind": "adt_field", "value": { "kind": "var", "name": "list", "ty": { "adt": "List" } }, "variant": "Cons", "field": "head", "ty": "i64" }
+          "value": {
+            "kind": "adt_field",
+            "value": {
+              "kind": "var",
+              "name": "list",
+              "ty": {
+                "adt": "List"
+              }
+            },
+            "variant": "Cons",
+            "field": "head",
+            "ty": "i64"
+          }
         },
-        { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "var", "name": "head", "ty": "i64" } ], "ty": "unit" } },
-        { "kind": "return", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } }
+        {
+          "kind": "expr",
+          "expr": {
+            "kind": "call",
+            "callee": "print",
+            "args": [
+              {
+                "kind": "call",
+                "callee": "to_str",
+                "args": [
+                  {
+                    "kind": "var",
+                    "name": "head",
+                    "ty": "i64"
+                  }
+                ],
+                "ty": "str"
+              }
+            ],
+            "ty": "unit"
+          }
+        },
+        {
+          "kind": "return",
+          "value": {
+            "kind": "int_lit",
+            "value": 0,
+            "ty": "i64"
+          }
+        }
       ]
     }
   ]

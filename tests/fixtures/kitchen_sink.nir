@@ -1,7 +1,15 @@
 {
   "name": "main",
   "exports": [],
-  "imports": [],
+  "imports": [
+    {
+      "name": "print",
+      "params": [
+        "str"
+      ],
+      "ret_ty": "unit"
+    }
+  ],
   "functions": [
     {
       "name": "double",
@@ -239,9 +247,16 @@
             "callee": "print",
             "args": [
               {
-                "kind": "var",
-                "name": "total",
-                "ty": "i64"
+                "kind": "call",
+                "callee": "to_str",
+                "args": [
+                  {
+                    "kind": "var",
+                    "name": "total",
+                    "ty": "i64"
+                  }
+                ],
+                "ty": "str"
               }
             ],
             "ty": "unit"
@@ -269,9 +284,16 @@
             "callee": "print",
             "args": [
               {
-                "kind": "var",
-                "name": "ratio",
-                "ty": "f64"
+                "kind": "call",
+                "callee": "to_str",
+                "args": [
+                  {
+                    "kind": "var",
+                    "name": "ratio",
+                    "ty": "f64"
+                  }
+                ],
+                "ty": "str"
               }
             ],
             "ty": "unit"

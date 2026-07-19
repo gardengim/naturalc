@@ -8,7 +8,6 @@
       "params": [],
       "ret_ty": "i64",
       "body": [
-        { "kind": "defer", "expr": { "kind": "call", "callee": "exit", "args": [ { "kind": "int_lit", "value": 1, "ty": "i64" } ], "ty": "unit" } },
         { "kind": "return", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } }
       ]
     }

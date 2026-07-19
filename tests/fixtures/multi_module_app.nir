@@ -1,8 +1,38 @@
 {
   "name": "app",
   "exports": [],
-  "imports": [{ "name": "add_one", "params": ["i64"], "ret_ty": "i64" }],
+  "imports": [
+    {
+      "name": "add_one",
+      "params": [
+        "i64"
+      ],
+      "ret_ty": "i64"
+    }
+  ],
   "functions": [
+    {
+      "name": "print",
+      "params": [
+        { "name": "s", "ty": "str" }
+      ],
+      "ret_ty": "unit",
+      "body": [
+        {
+          "kind": "expr",
+          "expr": {
+            "kind": "extern",
+            "symbol": "puts",
+            "args": [
+              { "kind": "var", "name": "s", "ty": "str" }
+            ],
+            "param_tys": ["str"],
+            "ty": "unit"
+          }
+        },
+        { "kind": "return" }
+      ]
+    },
     {
       "name": "main",
       "params": [],
@@ -16,15 +46,35 @@
             "args": [
               {
                 "kind": "call",
-                "callee": "add_one",
-                "args": [{ "kind": "int_lit", "value": 41, "ty": "i64" }],
-                "ty": "i64"
+                "callee": "to_str",
+                "args": [
+                  {
+                    "kind": "call",
+                    "callee": "add_one",
+                    "args": [
+                      {
+                        "kind": "int_lit",
+                        "value": 41,
+                        "ty": "i64"
+                      }
+                    ],
+                    "ty": "i64"
+                  }
+                ],
+                "ty": "str"
               }
             ],
             "ty": "unit"
           }
         },
-        { "kind": "return", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } }
+        {
+          "kind": "return",
+          "value": {
+            "kind": "int_lit",
+            "value": 0,
+            "ty": "i64"
+          }
+        }
       ]
     }
   ]

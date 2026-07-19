@@ -463,8 +463,31 @@ mod tests {
     use crate::frontend::MockFrontend;
     use crate::hir;
 
+    /// A trivially valid, self-contained module -- no `imports`, so it
+    /// compiles and links standalone -- used throughout this file's tests
+    /// as generic "some successful HIR" filler wherever the *content*
+    /// doesn't matter, only that it validates/lowers/links successfully.
+    /// Deliberately not `hello_world.nir` itself: that fixture now
+    /// `imports` `print` from `lib/std/io.nir` (SPEC.md "Native
+    /// Primitives, Part 4a"), which a single-file compile in these tests
+    /// can never resolve (nothing else exports it) -- unrelated to what
+    /// any of these tests are actually checking (retry policy, caching,
+    /// diagnostic gating), so it isn't worth dragging a second module into
+    /// every one of them just to satisfy linkage.
     fn hello_world_module() -> crate::hir::Module {
-        fixture_module("hello_world.nir")
+        use crate::hir::{Expr, Function, Module, Stmt, Ty};
+        Module {
+            name: "main".to_string(),
+            exports: vec![],
+            imports: vec![],
+            adts: vec![],
+            functions: vec![Function {
+                name: "main".to_string(),
+                params: vec![],
+                ret_ty: Ty::I64,
+                body: vec![Stmt::Return { value: Some(Expr::IntLit { value: 0, ty: Ty::I64 }) }],
+            }],
+        }
     }
 
     fn fixture_module(name: &str) -> crate::hir::Module {
@@ -979,9 +1002,9 @@ mod tests {
 
         assert_eq!(irs.len(), 1);
         assert!(diagnostics.is_empty());
-        // The repaired module (hello_world) lowered successfully -- its IR
-        // contains the hello_world greeting, not anything from the
-        // original unlowerable module.
-        assert!(irs[0].1.contains("Hello"));
+        // The repaired module (the trivial "return 0" module) lowered
+        // successfully -- its IR contains no trace of the original
+        // unlowerable module's conflicting extern symbol.
+        assert!(!irs[0].1.contains("same_name"));
     }
 }

@@ -1,0 +1,41 @@
+{
+  "name": "io",
+  "exports": ["print"],
+  "imports": [],
+  "functions": [
+    {
+      "name": "print",
+      "params": [{ "name": "s", "ty": "str" }],
+      "ret_ty": "unit",
+      "body": [
+        {
+          "kind": "let",
+          "name": "len",
+          "ty": "i64",
+          "value": {
+            "kind": "extern",
+            "symbol": "strlen",
+            "args": [{ "kind": "var", "name": "s", "ty": "str" }],
+            "param_tys": ["str"],
+            "ty": "i64"
+          }
+        },
+        {
+          "kind": "expr",
+          "expr": {
+            "kind": "extern",
+            "symbol": "write",
+            "args": [
+              { "kind": "int_lit", "value": 1, "ty": "i64" },
+              { "kind": "var", "name": "s", "ty": "str" },
+              { "kind": "var", "name": "len", "ty": "i64" }
+            ],
+            "param_tys": ["i64", "str", "i64"],
+            "ty": "unit"
+          }
+        },
+        { "kind": "return" }
+      ]
+    }
+  ]
+}

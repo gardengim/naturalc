@@ -285,22 +285,23 @@ prerequisite renames: the `.nir` HIR file extension, and `free` ->
 - [x] Task 61: `.nir` file extension (M) -- scripted rename, ~90 files
 - [x] Task 62: `free` -> `dealloc` rename (S) -- depends on Task 61
 - [x] Task 63: real `to_str` materialization in `lower.rs` (M)
-- [ ] Task 64: lift `to_str`/`concat`'s print-only restriction; remove
+- [x] Task 64: lift `to_str`/`concat`'s print-only restriction; remove
       `PRINT_INTRINSIC`/`EXIT_INTRINSIC` from `hir.rs` (M) -- depends on
-      Task 63
-- [ ] Task 65: remove `print`/`exit`'s hardcoded `lower.rs` codegen (M)
+      Task 63 (landed together with Tasks 65-68, see plan.md's note --
+      couldn't be kept independently green)
+- [x] Task 65: remove `print`/`exit`'s hardcoded `lower.rs` codegen (M)
       -- depends on Task 64
-- [ ] **Checkpoint AA:** Part 4a backend complete; `cargo test`
+- [x] **Checkpoint AA:** Part 4a backend complete; `cargo test`
       offline-green; clippy clean; every new/changed lowering path has a
       dedicated test; human review before touching `SYSTEM_PROMPT`
-- [ ] Task 66: `lib/std/io.nir` + `lib/std/process.nir` (S) -- depends
+- [x] Task 66: `lib/std/io.nir` + `lib/std/process.nir` (S) -- depends
       on Task 65
-- [ ] Task 67: `SYSTEM_PROMPT` update for library-provided `print`/
+- [x] Task 67: `SYSTEM_PROMPT` update for library-provided `print`/
       `exit` (L) -- depends on Task 66
-- [ ] Task 68: fixture migration + e2e proof (L) -- depends on Task 67
-- [ ] **Checkpoint AB:** all SPEC.md "Native Primitives, Part 4a"
+- [x] Task 68: fixture migration + e2e proof (L) -- depends on Task 67
+- [x] **Checkpoint AB:** all SPEC.md "Native Primitives, Part 4a"
       acceptance criteria met; `cargo test` offline-green; clippy clean;
-      live check (user-run) pending
+      live check still pending (user-run required)
 
 ## Phase 20: Native Primitives, Part 5 -- `-l`/`-L`/`-I` and precompiled `.ll` inputs (post-MVP; SPEC "Native Primitives, Part 5", proposed 2026-07-19)
 

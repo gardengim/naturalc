@@ -1,7 +1,15 @@
 {
   "name": "main",
   "exports": [],
-  "imports": [],
+  "imports": [
+    {
+      "name": "print",
+      "params": [
+        "str"
+      ],
+      "ret_ty": "unit"
+    }
+  ],
   "functions": [
     {
       "name": "main",
@@ -14,7 +22,17 @@
             "kind": "call",
             "callee": "print",
             "args": [
-              { "kind": "str_lit", "value": "missing type" }
+              {
+                "kind": "call",
+                "callee": "to_str",
+                "args": [
+                  {
+                    "kind": "str_lit",
+                    "value": "missing type"
+                  }
+                ],
+                "ty": "str"
+              }
             ],
             "ty": "unit"
           }

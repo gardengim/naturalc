@@ -21,35 +21,20 @@ pub enum HirError {
     Semantic(String),
 }
 
-/// Name of the built-in print intrinsic. It is not declared via `imports` —
-/// validation and lowering recognize it directly, taking exactly one
-/// argument of type [`Ty::Str`], [`Ty::I64`], or [`Ty::F64`], and returning
-/// [`Ty::Unit`].
-pub const PRINT_INTRINSIC: &str = "print";
-
-/// Name of the built-in string-conversion intrinsic. Like [`PRINT_INTRINSIC`],
-/// it is not declared via `imports`. Takes exactly one argument of type
-/// [`Ty::I64`], [`Ty::F64`], or [`Ty::Bool`], and returns [`Ty::Str`].
-///
-/// Restricted, validation-enforced, to appearing only inside the argument
-/// expression of a `print` call (directly, or nested through [`BinOp::Concat`]
-/// operands) -- same restriction as `Concat` itself, and for the same
-/// reason: the backend never materializes a real runtime `str` value, only
-/// flattens a print-argument concat tree into a sequence of `printf` calls.
+/// Name of the built-in string-conversion intrinsic. Takes exactly one
+/// argument of type [`Ty::I64`], [`Ty::F64`], or [`Ty::Bool`], and returns
+/// [`Ty::Str`] -- a real, materialized value (`lower.rs`'s
+/// `lower_to_str_materialized`), usable anywhere any other `str` value is:
+/// a `let`, a `return`, a function argument, nested inside [`BinOp::Concat`].
+/// No longer restricted to appearing only inside a `print` call's argument
+/// (SPEC.md "Native Primitives, Part 4a") -- `print` itself is not a
+/// compiler intrinsic anymore, just an ordinary function `lib/std/io.nir`
+/// exports. `to_str` remains a compiler intrinsic, not yet relocated to a
+/// library (SPEC.md "Part 4b", blocked on a not-yet-planned Part 2).
 pub const TO_STR_INTRINSIC: &str = "to_str";
 
-/// Name of the built-in process-exit intrinsic. Like [`PRINT_INTRINSIC`],
-/// it is not declared via `imports`. Takes exactly one argument of type
-/// [`Ty::I64`] (the process exit code) and returns [`Ty::Unit`]. Unlike
-/// `to_str`, it has no position restriction -- it's meaningful as an
-/// ordinary statement in any function, not just inside a `print` call's
-/// argument expression. A call to it terminates the process immediately;
-/// lowering treats it as a block terminator, the same way `Stmt::Return`
-/// already is (see `lower.rs`).
-pub const EXIT_INTRINSIC: &str = "exit";
-
-/// Name of the built-in heap-deallocation intrinsic. Like [`PRINT_INTRINSIC`],
-/// it is not declared via `imports`. Takes exactly one argument of type
+/// Name of the built-in heap-deallocation intrinsic. Takes exactly one
+/// argument of type
 /// [`Ty::Box`] and returns [`Ty::Unit`]. Legal as a bare statement via the
 /// same generalized `Stmt::Expr` rule every other `unit`-typed call already
 /// uses -- no separate statement-legality check needed. Freeing an already-
@@ -602,7 +587,7 @@ fn check_identifier(name: &str, context: &str) -> Result<(), HirError> {
             )));
         }
     }
-    if matches!(name, PRINT_INTRINSIC | TO_STR_INTRINSIC | EXIT_INTRINSIC | DEALLOC_INTRINSIC | "printf" | "abort" | "malloc" | "strtoll" | "strtod" | "dprintf" | "strcmp") {
+    if matches!(name, TO_STR_INTRINSIC | DEALLOC_INTRINSIC | "printf" | "abort" | "malloc" | "strtoll" | "strtod" | "dprintf" | "strcmp" | "snprintf" | "strlen" | "strcpy" | "strcat" | "_exit" | "_Exit") {
         return Err(HirError::Semantic(format!("{context} `{name}` conflicts with a built-in intrinsic or runtime symbol")));
     }
     // Reserved label name
@@ -933,18 +918,13 @@ fn check_owned_moves<'a>(
 }
 
 /// A statement that unconditionally ends control flow within the current
-/// block: `Return`/`Jump`/`CondJump`, or a bare `exit(...)` call. `exit`
-/// is a terminator in exactly the sense `lower.rs` already treats it as
-/// (see [`EXIT_INTRINSIC`]'s doc comment) -- it stops the whole process,
-/// not just the current function, so nothing after it in the same block
-/// can ever run. Termination discipline (see [`validate_function_body`])
-/// applies to it exactly like the other three.
+/// block: `Return`/`Jump`/`CondJump`. `exit` is no longer one of these --
+/// it's an ordinary `std`-provided function now (SPEC.md "Native
+/// Primitives, Part 4a"), not a compiler-recognized terminator; a function
+/// calling it still needs its own explicit `return`/`jump`/`cond_jump`
+/// afterward, same as calling any other function.
 fn is_terminator_stmt(stmt: &Stmt) -> bool {
-    match stmt {
-        Stmt::Return { .. } | Stmt::Jump { .. } | Stmt::CondJump { .. } => true,
-        Stmt::Expr { expr: Expr::Call { callee, .. } } => callee == EXIT_INTRINSIC,
-        _ => false,
-    }
+    matches!(stmt, Stmt::Return { .. } | Stmt::Jump { .. } | Stmt::CondJump { .. })
 }
 
 /// Validates a function's flat statement body. Two passes, since a
@@ -1002,7 +982,7 @@ fn validate_function_body<'a>(
                 }
             }
             Stmt::CondJump { cond, if_true, if_false } => {
-                validate_expr(cond, scope, local_sigs, import_sigs, adt_sigs, in_function, false)?;
+                validate_expr(cond, scope, local_sigs, import_sigs, adt_sigs, in_function)?;
                 check_owned_moves(cond, &mut moved, in_function, true)?;
                 if cond.ty() != Ty::Bool {
                     return Err(HirError::Semantic(format!(
@@ -1019,10 +999,10 @@ fn validate_function_body<'a>(
                 }
             }
             Stmt::Expr { expr } => {
-                validate_expr(expr, scope, local_sigs, import_sigs, adt_sigs, in_function, false)?;
+                validate_expr(expr, scope, local_sigs, import_sigs, adt_sigs, in_function)?;
                 check_owned_moves(expr, &mut moved, in_function, true)?;
                 match expr {
-                    Expr::Call { ty, .. } if *ty == Ty::Unit => {}
+                    Expr::Call { ty, .. } | Expr::Extern { ty, .. } if *ty == Ty::Unit => {}
                     _ => {
                         return Err(HirError::Semantic(format!(
                             "in function `{in_function}`: expression statement must be a call to a function that returns unit"
@@ -1031,15 +1011,10 @@ fn validate_function_body<'a>(
                 }
             }
             Stmt::Defer { expr } => {
-                validate_expr(expr, scope, local_sigs, import_sigs, adt_sigs, in_function, false)?;
+                validate_expr(expr, scope, local_sigs, import_sigs, adt_sigs, in_function)?;
                 check_owned_moves(expr, &mut moved, in_function, true)?;
                 match expr {
-                    Expr::Call { callee, ty, .. } if *ty == Ty::Unit && callee != EXIT_INTRINSIC => {}
-                    Expr::Call { callee, .. } if callee == EXIT_INTRINSIC => {
-                        return Err(HirError::Semantic(format!(
-                            "in function `{in_function}`: `{EXIT_INTRINSIC}` cannot be deferred -- it never returns, so it can never run \"before a return\""
-                        )));
-                    }
+                    Expr::Call { ty, .. } | Expr::Extern { ty, .. } if *ty == Ty::Unit => {}
                     _ => {
                         return Err(HirError::Semantic(format!(
                             "in function `{in_function}`: defer must be a call to a function that returns unit"
@@ -1053,7 +1028,7 @@ fn validate_function_body<'a>(
                         "in function `{in_function}`: returning a value in a unit function"
                     )));
                 }
-                validate_expr(expr, scope, local_sigs, import_sigs, adt_sigs, in_function, false)?;
+                validate_expr(expr, scope, local_sigs, import_sigs, adt_sigs, in_function)?;
                 check_owned_moves(expr, &mut moved, in_function, true)?;
                 if expr.ty() != *ret_ty_ctx {
                     return Err(HirError::Semantic(format!(
@@ -1079,7 +1054,7 @@ fn validate_function_body<'a>(
                 }
                 check_value_ty(ty, &format!("in function `{in_function}`: let `{name}`"))?;
                 check_ty_resolves(ty, adt_sigs, &format!("in function `{in_function}`: let `{name}`"))?;
-                validate_expr(value, scope, local_sigs, import_sigs, adt_sigs, in_function, false)?;
+                validate_expr(value, scope, local_sigs, import_sigs, adt_sigs, in_function)?;
                 check_owned_moves(value, &mut moved, in_function, true)?;
                 if *ty == Ty::Unit {
                     return Err(HirError::Semantic(format!(
@@ -1096,7 +1071,7 @@ fn validate_function_body<'a>(
                 scope.insert(name.as_str(), ty.clone());
             }
             Stmt::Assign { name, value } => {
-                validate_expr(value, scope, local_sigs, import_sigs, adt_sigs, in_function, false)?;
+                validate_expr(value, scope, local_sigs, import_sigs, adt_sigs, in_function)?;
                 check_owned_moves(value, &mut moved, in_function, true)?;
                 let declared_ty = scope.get(name.as_str()).cloned().ok_or_else(|| {
                     HirError::Semantic(format!(
@@ -1133,20 +1108,11 @@ fn validate_function_body<'a>(
     match body.last() {
         Some(stmt) if is_terminator_stmt(stmt) => Ok(()),
         _ => Err(HirError::Semantic(format!(
-            "in function `{in_function}`: function body must end in return, jump, cond_jump, or a call to `{EXIT_INTRINSIC}`"
+            "in function `{in_function}`: function body must end in return, jump, cond_jump"
         ))),
     }
 }
 
-/// `in_print_arg` is `true` only while validating the expression tree that
-/// is (or is a `Concat` piece of) a `print` call's own argument -- the one
-/// position [`BinOp::Concat`] and [`TO_STR_INTRINSIC`] are allowed to
-/// appear in. It starts `false` at every statement boundary (see
-/// `validate_stmt`), becomes `true` specifically when recursing into
-/// `print`'s argument, and propagates unchanged into `Concat`'s own lhs/rhs
-/// (so a nested concat chain built for one `print` call is all "the print
-/// argument"), but never into any other call's arguments or any other
-/// binary operator's operands.
 fn validate_expr(
     expr: &Expr,
     scope: &HashMap<&str, Ty>,
@@ -1154,7 +1120,6 @@ fn validate_expr(
     import_sigs: &HashMap<&str, (Vec<Ty>, Ty)>,
     adt_sigs: &HashMap<&str, &AdtDef>,
     in_function: &str,
-    in_print_arg: bool,
 ) -> Result<(), HirError> {
     match expr {
         Expr::IntLit { ty, .. } if *ty != Ty::I64 => Err(HirError::Semantic(format!(
@@ -1183,46 +1148,14 @@ fn validate_expr(
             Some(_) => Ok(()),
         },
         Expr::Call { callee, args, ty } => {
-            if callee == PRINT_INTRINSIC {
-                if *ty != Ty::Unit {
-                    return Err(HirError::Semantic(format!(
-                        "in function `{in_function}`: `print` call declared as returning {ty:?}, expected unit"
-                    )));
-                }
-                if args.len() != 1 {
-                    return Err(HirError::Semantic(format!(
-                        "in function `{in_function}`: `print` expects 1 argument(s), got {}",
-                        args.len()
-                    )));
-                }
-                // `true`: this is exactly the one position `Concat`/`to_str`
-                // are allowed to appear in.
-                validate_expr(&args[0], scope, local_sigs, import_sigs, adt_sigs, in_function, true)?;
-                if !matches!(args[0].ty(), Ty::Str | Ty::I64 | Ty::F64) {
-                    return Err(HirError::Semantic(format!(
-                        "in function `{in_function}`: print does not support arguments of type {:?}",
-                        args[0].ty()
-                    )));
-                }
-                return Ok(());
-            }
-
             if callee == TO_STR_INTRINSIC {
-                if !in_print_arg {
-                    return Err(HirError::Semantic(format!(
-                        "in function `{in_function}`: `{TO_STR_INTRINSIC}` may only appear inside a `print` call's argument expression"
-                    )));
-                }
                 if args.len() != 1 {
                     return Err(HirError::Semantic(format!(
                         "in function `{in_function}`: `{TO_STR_INTRINSIC}` expects 1 argument(s), got {}",
                         args.len()
                     )));
                 }
-                // `false`: to_str's own argument is a plain value (a
-                // variable, a literal, an arithmetic expression) -- not
-                // itself part of the concat tree being built for `print`.
-                validate_expr(&args[0], scope, local_sigs, import_sigs, adt_sigs, in_function, false)?;
+                validate_expr(&args[0], scope, local_sigs, import_sigs, adt_sigs, in_function)?;
                 if !matches!(args[0].ty(), Ty::I64 | Ty::F64 | Ty::Bool) {
                     return Err(HirError::Semantic(format!(
                         "in function `{in_function}`: `{TO_STR_INTRINSIC}` does not support arguments of type {:?}",
@@ -1237,28 +1170,6 @@ fn validate_expr(
                 return Ok(());
             }
 
-            if callee == EXIT_INTRINSIC {
-                if args.len() != 1 {
-                    return Err(HirError::Semantic(format!(
-                        "in function `{in_function}`: `{EXIT_INTRINSIC}` expects 1 argument(s), got {}",
-                        args.len()
-                    )));
-                }
-                validate_expr(&args[0], scope, local_sigs, import_sigs, adt_sigs, in_function, false)?;
-                if args[0].ty() != Ty::I64 {
-                    return Err(HirError::Semantic(format!(
-                        "in function `{in_function}`: `{EXIT_INTRINSIC}` does not support arguments of type {:?}",
-                        args[0].ty()
-                    )));
-                }
-                if *ty != Ty::Unit {
-                    return Err(HirError::Semantic(format!(
-                        "in function `{in_function}`: `{EXIT_INTRINSIC}` call declared as returning {ty:?}, expected unit"
-                    )));
-                }
-                return Ok(());
-            }
-
             if callee == DEALLOC_INTRINSIC {
                 if args.len() != 1 {
                     return Err(HirError::Semantic(format!(
@@ -1266,7 +1177,7 @@ fn validate_expr(
                         args.len()
                     )));
                 }
-                validate_expr(&args[0], scope, local_sigs, import_sigs, adt_sigs, in_function, false)?;
+                validate_expr(&args[0], scope, local_sigs, import_sigs, adt_sigs, in_function)?;
                 if !matches!(args[0].ty(), Ty::Box(_) | Ty::Owned(_)) {
                     return Err(HirError::Semantic(format!(
                         "in function `{in_function}`: `{DEALLOC_INTRINSIC}` does not support arguments of type {:?}",
@@ -1283,7 +1194,7 @@ fn validate_expr(
 
             for arg in args {
                 check_value_ty(&arg.ty(), &format!("in function `{in_function}`: call argument"))?;
-                validate_expr(arg, scope, local_sigs, import_sigs, adt_sigs, in_function, false)?;
+                validate_expr(arg, scope, local_sigs, import_sigs, adt_sigs, in_function)?;
             }
 
             let (param_tys, ret_ty) = local_sigs
@@ -1321,17 +1232,8 @@ fn validate_expr(
             Ok(())
         }
         Expr::Binary { op, lhs, rhs, ty } => {
-            if *op == BinOp::Concat && !in_print_arg {
-                return Err(HirError::Semantic(format!(
-                    "in function `{in_function}`: `concat` may only appear inside a `print` call's argument expression"
-                )));
-            }
-            // `Concat`'s own operands are still "the print argument" (a
-            // nested concat chain is all one expression being flattened for
-            // one `print` call); every other operator's operands are not.
-            let child_in_print_arg = *op == BinOp::Concat;
-            validate_expr(lhs, scope, local_sigs, import_sigs, adt_sigs, in_function, child_in_print_arg)?;
-            validate_expr(rhs, scope, local_sigs, import_sigs, adt_sigs, in_function, child_in_print_arg)?;
+            validate_expr(lhs, scope, local_sigs, import_sigs, adt_sigs, in_function)?;
+            validate_expr(rhs, scope, local_sigs, import_sigs, adt_sigs, in_function)?;
 
             let (lhs_ty, rhs_ty) = (lhs.ty(), rhs.ty());
             if lhs_ty != rhs_ty {
@@ -1383,7 +1285,7 @@ fn validate_expr(
             Ok(())
         }
         Expr::Unary { op, value, ty } => {
-            validate_expr(value, scope, local_sigs, import_sigs, adt_sigs, in_function, false)?;
+            validate_expr(value, scope, local_sigs, import_sigs, adt_sigs, in_function)?;
             let value_ty = value.ty();
             let expected_result_ty = match op {
                 UnaryOp::Neg => {
@@ -1423,7 +1325,7 @@ fn validate_expr(
                 )));
             }
             for (i, element) in elements.iter().enumerate() {
-                validate_expr(element, scope, local_sigs, import_sigs, adt_sigs, in_function, false)?;
+                validate_expr(element, scope, local_sigs, import_sigs, adt_sigs, in_function)?;
                 if element.ty() != **elem {
                     return Err(HirError::Semantic(format!(
                         "in function `{in_function}`: array element {} has type {:?}, expected {elem:?}",
@@ -1435,8 +1337,8 @@ fn validate_expr(
             Ok(())
         }
         Expr::Index { array, index, ty } => {
-            validate_expr(array, scope, local_sigs, import_sigs, adt_sigs, in_function, false)?;
-            validate_expr(index, scope, local_sigs, import_sigs, adt_sigs, in_function, false)?;
+            validate_expr(array, scope, local_sigs, import_sigs, adt_sigs, in_function)?;
+            validate_expr(index, scope, local_sigs, import_sigs, adt_sigs, in_function)?;
 
             let Ty::Array { elem, len } = array.ty() else {
                 return Err(HirError::Semantic(format!(
@@ -1484,15 +1386,7 @@ fn validate_expr(
 
             let mut seen: HashSet<&str> = HashSet::new();
             for field_init in fields {
-                validate_expr(
-                    &field_init.value,
-                    scope,
-                    local_sigs,
-                    import_sigs,
-                    adt_sigs,
-                    in_function,
-                    false,
-                )?;
+                validate_expr(&field_init.value, scope, local_sigs, import_sigs, adt_sigs, in_function)?;
                 let field_def =
                     variant_def.fields.iter().find(|f| f.name == field_init.name).ok_or_else(|| {
                         HirError::Semantic(format!(
@@ -1530,7 +1424,7 @@ fn validate_expr(
             Ok(())
         }
         Expr::AdtTag { value, ty } => {
-            validate_expr(value, scope, local_sigs, import_sigs, adt_sigs, in_function, false)?;
+            validate_expr(value, scope, local_sigs, import_sigs, adt_sigs, in_function)?;
             if !matches!(value.ty(), Ty::Adt(_)) {
                 return Err(HirError::Semantic(format!(
                     "in function `{in_function}`: cannot read the variant tag of non-ADT type {:?}",
@@ -1545,7 +1439,7 @@ fn validate_expr(
             Ok(())
         }
         Expr::AdtField { value, variant, field, ty } => {
-            validate_expr(value, scope, local_sigs, import_sigs, adt_sigs, in_function, false)?;
+            validate_expr(value, scope, local_sigs, import_sigs, adt_sigs, in_function)?;
 
             let Ty::Adt(adt_name) = value.ty() else {
                 return Err(HirError::Semantic(format!(
@@ -1577,7 +1471,7 @@ fn validate_expr(
             Ok(())
         }
         Expr::Box { value, ty } => {
-            validate_expr(value, scope, local_sigs, import_sigs, adt_sigs, in_function, false)?;
+            validate_expr(value, scope, local_sigs, import_sigs, adt_sigs, in_function)?;
             check_value_ty(&value.ty(), &format!("in function `{in_function}`: boxed value"))?;
             let raw = Ty::Box(Box::new(value.ty()));
             let owned = Ty::Owned(Box::new(value.ty()));
@@ -1589,7 +1483,7 @@ fn validate_expr(
             Ok(())
         }
         Expr::Unbox { value, ty } => {
-            validate_expr(value, scope, local_sigs, import_sigs, adt_sigs, in_function, false)?;
+            validate_expr(value, scope, local_sigs, import_sigs, adt_sigs, in_function)?;
             let inner = match value.ty() {
                 Ty::Box(inner) | Ty::Owned(inner) => inner,
                 other => {
@@ -1608,7 +1502,7 @@ fn validate_expr(
         }
         Expr::Extern { symbol: _, args, param_tys, ty } => {
             for arg in args {
-                validate_expr(arg, scope, local_sigs, import_sigs, adt_sigs, in_function, false)?;
+                validate_expr(arg, scope, local_sigs, import_sigs, adt_sigs, in_function)?;
             }
             if args.len() != param_tys.len() {
                 return Err(HirError::Semantic(format!(

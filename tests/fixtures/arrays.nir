@@ -1,7 +1,15 @@
 {
   "name": "main",
   "exports": [],
-  "imports": [],
+  "imports": [
+    {
+      "name": "print",
+      "params": [
+        "str"
+      ],
+      "ret_ty": "unit"
+    }
+  ],
   "functions": [
     {
       "name": "main",
@@ -93,23 +101,30 @@
             "callee": "print",
             "args": [
               {
-                "kind": "index",
-                "array": {
-                  "kind": "var",
-                  "name": "nums",
-                  "ty": {
+                "kind": "call",
+                "callee": "to_str",
+                "args": [
+                  {
+                    "kind": "index",
                     "array": {
-                      "elem": "i64",
-                      "len": 3
-                    }
+                      "kind": "var",
+                      "name": "nums",
+                      "ty": {
+                        "array": {
+                          "elem": "i64",
+                          "len": 3
+                        }
+                      }
+                    },
+                    "index": {
+                      "kind": "var",
+                      "name": "i",
+                      "ty": "i64"
+                    },
+                    "ty": "i64"
                   }
-                },
-                "index": {
-                  "kind": "var",
-                  "name": "i",
-                  "ty": "i64"
-                },
-                "ty": "i64"
+                ],
+                "ty": "str"
               }
             ],
             "ty": "unit"

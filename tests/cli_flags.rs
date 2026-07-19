@@ -42,6 +42,10 @@ fn fixture_path(name: &str) -> PathBuf {
     std::env::current_dir().unwrap().join("tests/fixtures").join(name)
 }
 
+fn lib_std_path(name: &str) -> PathBuf {
+    std::env::current_dir().unwrap().join("lib/std").join(name)
+}
+
 #[test]
 fn compile_only_produces_an_object_file_and_no_executable() {
     if !clang_available() {
@@ -50,18 +54,26 @@ fn compile_only_produces_an_object_file_and_no_executable() {
     }
     let scratch = ScratchDir::new("compile-only");
     let input = fixture_path("hello_world.nir");
+    // `print` is no longer a compiler intrinsic (SPEC.md "Native
+    // Primitives, Part 4a") -- `hello_world.nir` `imports` it now, so
+    // `lib/std/io.nir` must be compiled alongside it, same as any other
+    // multi-module compile.
+    let io_lib = lib_std_path("io.nir");
 
-    let run = naturalc(&[input.to_str().unwrap(), "-c"], &scratch.0);
+    let run = naturalc(&[input.to_str().unwrap(), io_lib.to_str().unwrap(), "-c"], &scratch.0);
     assert!(run.status.success(), "compile should succeed: {:?}", run.stderr);
 
     let object_path = scratch.0.join("hello_world.o");
+    let io_object_path = scratch.0.join("io.o");
     assert!(object_path.exists(), "-c should produce hello_world.o");
+    assert!(io_object_path.exists(), "-c should produce io.o");
     assert!(!scratch.0.join("a.out").exists(), "-c should not produce a linked executable");
 
-    // The object file links manually into a correct, runnable executable.
+    // The object files link manually into a correct, runnable executable.
     let exe_path = scratch.0.join("linked");
     let link = Command::new("clang")
         .arg(&object_path)
+        .arg(&io_object_path)
         .arg("-o")
         .arg(&exe_path)
         .output()
@@ -81,16 +93,22 @@ fn emit_llvm_output_is_accepted_by_clang_standalone() {
     }
     let scratch = ScratchDir::new("emit-llvm");
     let input = fixture_path("hello_world.nir");
+    // `hello_world.nir` `imports` `print` now (SPEC.md "Native Primitives,
+    // Part 4a") -- `lib/std/io.nir` must be compiled alongside it.
+    let io_lib = lib_std_path("io.nir");
 
-    let run = naturalc(&[input.to_str().unwrap(), "--emit=llvm"], &scratch.0);
+    let run = naturalc(&[input.to_str().unwrap(), io_lib.to_str().unwrap(), "--emit=llvm"], &scratch.0);
     assert!(run.status.success(), "compile should succeed: {:?}", run.stderr);
 
     let ll_path = scratch.0.join("hello_world.ll");
+    let io_ll_path = scratch.0.join("io.ll");
     assert!(ll_path.exists(), "--emit=llvm should produce hello_world.ll");
+    assert!(io_ll_path.exists(), "--emit=llvm should produce io.ll");
 
     let exe_path = scratch.0.join("from_ll");
     let compile = Command::new("clang")
         .arg(&ll_path)
+        .arg(&io_ll_path)
         .arg("-o")
         .arg(&exe_path)
         .output()
@@ -109,7 +127,9 @@ fn the_dev_path_never_creates_a_naturalc_cache_directory() {
         return;
     }
     let scratch = ScratchDir::new("no-cache-dir");
-    let input = fixture_path("hello_world.nir");
+    // Cache-dir/reporting behavior is unrelated to `print` -- a trivial,
+    // self-contained fixture avoids needing `lib/std/io.nir` alongside it.
+    let input = fixture_path("trivial_return.nir");
 
     let run = naturalc(&[input.to_str().unwrap(), "-o", "out", "-v"], &scratch.0);
     assert!(run.status.success(), "compile should succeed: {:?}", run.stderr);
@@ -129,7 +149,11 @@ fn the_dev_path_never_creates_a_naturalc_cache_directory() {
 #[test]
 fn emit_hir_prints_valid_pretty_printed_hir_json_to_stdout() {
     let scratch = ScratchDir::new("emit-hir");
-    let input = fixture_path("hello_world.nir");
+    // `--emit=hir` prints one JSON document per input file -- a single
+    // trivial, `print`-free fixture keeps stdout parseable as one document
+    // (`hello_world.nir` would need `lib/std/io.nir` alongside it now,
+    // producing a second, unrelated document).
+    let input = fixture_path("trivial_return.nir");
 
     let run = naturalc(&[input.to_str().unwrap(), "--emit=hir"], &scratch.0);
     assert!(run.status.success(), "compile should succeed: {:?}", run.stderr);
@@ -179,14 +203,25 @@ fn optimization_level_2_applies_and_binary_is_still_correct() {
     }
     let scratch = ScratchDir::new("opt-level");
     let input = fixture_path("arithmetic.nir");
+    // `arithmetic.nir` `imports` `print` now (SPEC.md "Native Primitives,
+    // Part 4a") -- `lib/std/io.nir` must be compiled alongside it. `-o`
+    // links everything into one binary regardless of input count, so no
+    // extra per-file bookkeeping is needed here (unlike `-c`/`--emit=llvm`).
+    let io_lib = lib_std_path("io.nir");
 
     let o0_path = scratch.0.join("o0");
     let o2_path = scratch.0.join("o2");
 
-    let run_o0 = naturalc(&[input.to_str().unwrap(), "-O0", "-o", o0_path.to_str().unwrap()], &scratch.0);
+    let run_o0 = naturalc(
+        &[input.to_str().unwrap(), io_lib.to_str().unwrap(), "-O0", "-o", o0_path.to_str().unwrap()],
+        &scratch.0,
+    );
     assert!(run_o0.status.success(), "-O0 compile should succeed: {:?}", run_o0.stderr);
 
-    let run_o2 = naturalc(&[input.to_str().unwrap(), "-O2", "-o", o2_path.to_str().unwrap()], &scratch.0);
+    let run_o2 = naturalc(
+        &[input.to_str().unwrap(), io_lib.to_str().unwrap(), "-O2", "-o", o2_path.to_str().unwrap()],
+        &scratch.0,
+    );
     assert!(run_o2.status.success(), "-O2 compile should succeed: {:?}", run_o2.stderr);
 
     let o0_bytes = std::fs::read(&o0_path).expect("O0 binary should exist");

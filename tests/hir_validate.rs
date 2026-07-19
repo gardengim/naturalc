@@ -105,13 +105,16 @@ fn defer_with_a_non_unit_call_is_a_semantic_error() {
     assert!(err.to_string().contains("defer must be a call to a function that returns unit"));
 }
 
+/// `exit` is no longer a compiler intrinsic (SPEC.md "Native Primitives,
+/// Part 4a") -- it's an ordinary `std`-provided function now, so deferring
+/// it is legal, same as deferring any other unit-typed call. This test
+/// used to assert the opposite (the fixture is the same one, just renamed
+/// -- the intrinsic-era "exit cannot be deferred" restriction no longer
+/// exists to test).
 #[test]
-fn deferring_exit_is_a_semantic_error() {
-    let json = fixture("malformed_defer_exit.nir");
-    let err = hir::parse_module(&json).expect_err("deferring exit() should fail validation");
-
-    assert!(matches!(err, HirError::Semantic(_)));
-    assert!(err.to_string().contains("cannot be deferred"));
+fn defer_of_std_provided_exit_is_legal() {
+    let json = fixture("defer_of_std_provided_exit_is_legal.nir");
+    hir::parse_module(&json).expect("deferring an ordinary imported exit() should validate");
 }
 
 #[test]
@@ -309,12 +312,26 @@ fn exit_inside_if_fixture_parses_and_validates() {
     assert_eq!(module.name, "main");
 }
 
+/// Mutates `exit_intrinsic.nir`'s `exit(...)` call args in place via
+/// `serde_json::Value`, not literal string substitution -- robust to the
+/// fixture's own formatting, unlike matching exact whitespace/layout.
+fn exit_intrinsic_with_args(new_args: serde_json::Value) -> String {
+    let mut value: serde_json::Value =
+        serde_json::from_str(&fixture("exit_intrinsic.nir")).expect("fixture should be valid JSON");
+    let body = value["functions"][0]["body"]
+        .as_array_mut()
+        .expect("main's body should be an array");
+    let exit_stmt = body
+        .iter_mut()
+        .find(|stmt| stmt["expr"]["callee"] == "exit")
+        .expect("fixture should contain an exit(...) call");
+    exit_stmt["expr"]["args"] = new_args;
+    value.to_string()
+}
+
 #[test]
 fn exit_with_wrong_arity_is_a_semantic_error() {
-    let json = fixture("exit_intrinsic.nir").replace(
-        r#""args": [ { "kind": "int_lit", "value": 2, "ty": "i64" } ]"#,
-        r#""args": []"#,
-    );
+    let json = exit_intrinsic_with_args(serde_json::json!([]));
     let err = hir::parse_module(&json).expect_err("exit() with 0 args should be a semantic error");
     let HirError::Semantic(message) = err else {
         panic!("expected a semantic error, got {err:?}");
@@ -363,9 +380,8 @@ fn calculator_fixture_parses_and_validates() {
 
 #[test]
 fn exit_with_non_i64_argument_is_a_semantic_error() {
-    let json = fixture("exit_intrinsic.nir").replace(
-        r#"{ "kind": "int_lit", "value": 2, "ty": "i64" }"#,
-        r#"{ "kind": "str_lit", "value": "2", "ty": "str" }"#,
+    let json = exit_intrinsic_with_args(
+        serde_json::json!([{ "kind": "str_lit", "value": "2", "ty": "str" }]),
     );
     let err = hir::parse_module(&json).expect_err("exit(str) should be a semantic error");
     let HirError::Semantic(message) = err else {
@@ -375,24 +391,21 @@ fn exit_with_non_i64_argument_is_a_semantic_error() {
     assert!(!message.contains("unresolved"), "should be a type error, not \"unresolved function\": {message}");
 }
 
+/// `concat`/`to_str` are no longer restricted to `print`'s direct argument
+/// (SPEC.md "Native Primitives, Part 4a" -- `str` is an ordinary storable/
+/// returnable value now). These two fixtures are the same ones that used
+/// to prove the opposite, just renamed -- the restriction no longer exists
+/// to test.
 #[test]
-fn concat_outside_a_print_argument_is_rejected_with_a_semantic_error() {
-    let json = fixture("malformed_concat_outside_print.nir");
-    let err = hir::parse_module(&json).expect_err("concat in a let value should fail validation");
-
-    assert!(matches!(err, HirError::Semantic(_)));
-    assert!(err.to_string().contains("concat"));
-    assert!(err.to_string().contains("print"));
+fn concat_stored_in_a_let_validates() {
+    let json = fixture("concat_stored_in_a_let.nir");
+    hir::parse_module(&json).expect("concat in a let value should now validate");
 }
 
 #[test]
-fn to_str_outside_a_print_argument_is_rejected_with_a_semantic_error() {
-    let json = fixture("malformed_to_str_outside_print.nir");
-    let err = hir::parse_module(&json).expect_err("to_str in a let value should fail validation");
-
-    assert!(matches!(err, HirError::Semantic(_)));
-    assert!(err.to_string().contains("to_str"));
-    assert!(err.to_string().contains("print"));
+fn to_str_stored_in_a_let_validates() {
+    let json = fixture("to_str_stored_in_a_let.nir");
+    hir::parse_module(&json).expect("to_str in a let value should now validate");
 }
 
 #[test]

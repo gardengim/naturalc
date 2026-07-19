@@ -1,13 +1,41 @@
 {
   "name": "main",
   "exports": [],
-  "imports": [],
+  "imports": [
+    {
+      "name": "print",
+      "params": [
+        "str"
+      ],
+      "ret_ty": "unit"
+    }
+  ],
   "adts": [
     {
       "name": "Shape",
       "variants": [
-        { "name": "Circle", "fields": [ { "name": "radius", "ty": "f64" } ] },
-        { "name": "Rectangle", "fields": [ { "name": "width", "ty": "f64" }, { "name": "height", "ty": "f64" } ] }
+        {
+          "name": "Circle",
+          "fields": [
+            {
+              "name": "radius",
+              "ty": "f64"
+            }
+          ]
+        },
+        {
+          "name": "Rectangle",
+          "fields": [
+            {
+              "name": "width",
+              "ty": "f64"
+            },
+            {
+              "name": "height",
+              "ty": "f64"
+            }
+          ]
+        }
       ]
     }
   ],
@@ -20,28 +48,59 @@
         {
           "kind": "let",
           "name": "circle",
-          "ty": { "adt": "Shape" },
+          "ty": {
+            "adt": "Shape"
+          },
           "value": {
             "kind": "adt_lit",
             "adt": "Shape",
             "variant": "Circle",
-            "fields": [ { "name": "radius", "value": { "kind": "float_lit", "value": 2.0, "ty": "f64" } } ],
-            "ty": { "adt": "Shape" }
+            "fields": [
+              {
+                "name": "radius",
+                "value": {
+                  "kind": "float_lit",
+                  "value": 2.0,
+                  "ty": "f64"
+                }
+              }
+            ],
+            "ty": {
+              "adt": "Shape"
+            }
           }
         },
         {
           "kind": "let",
           "name": "rect",
-          "ty": { "adt": "Shape" },
+          "ty": {
+            "adt": "Shape"
+          },
           "value": {
             "kind": "adt_lit",
             "adt": "Shape",
             "variant": "Rectangle",
             "fields": [
-              { "name": "width", "value": { "kind": "float_lit", "value": 4.0, "ty": "f64" } },
-              { "name": "height", "value": { "kind": "float_lit", "value": 5.0, "ty": "f64" } }
+              {
+                "name": "width",
+                "value": {
+                  "kind": "float_lit",
+                  "value": 4.0,
+                  "ty": "f64"
+                }
+              },
+              {
+                "name": "height",
+                "value": {
+                  "kind": "float_lit",
+                  "value": 5.0,
+                  "ty": "f64"
+                }
+              }
             ],
-            "ty": { "adt": "Shape" }
+            "ty": {
+              "adt": "Shape"
+            }
           }
         },
         {
@@ -49,14 +108,31 @@
           "cond": {
             "kind": "binary",
             "op": "eq",
-            "lhs": { "kind": "adt_tag", "value": { "kind": "var", "name": "circle", "ty": { "adt": "Shape" } }, "ty": "i64" },
-            "rhs": { "kind": "int_lit", "value": 0, "ty": "i64" },
+            "lhs": {
+              "kind": "adt_tag",
+              "value": {
+                "kind": "var",
+                "name": "circle",
+                "ty": {
+                  "adt": "Shape"
+                }
+              },
+              "ty": "i64"
+            },
+            "rhs": {
+              "kind": "int_lit",
+              "value": 0,
+              "ty": "i64"
+            },
             "ty": "bool"
           },
           "if_true": "circle_is_circle",
           "if_false": "circle_done"
         },
-        { "kind": "label", "name": "circle_is_circle" },
+        {
+          "kind": "label",
+          "name": "circle_is_circle"
+        },
         {
           "kind": "let",
           "name": "circle_area",
@@ -64,34 +140,120 @@
           "value": {
             "kind": "binary",
             "op": "mul",
-            "lhs": { "kind": "float_lit", "value": 3.14159, "ty": "f64" },
+            "lhs": {
+              "kind": "float_lit",
+              "value": 3.14159,
+              "ty": "f64"
+            },
             "rhs": {
               "kind": "binary",
               "op": "mul",
-              "lhs": { "kind": "adt_field", "value": { "kind": "var", "name": "circle", "ty": { "adt": "Shape" } }, "variant": "Circle", "field": "radius", "ty": "f64" },
-              "rhs": { "kind": "adt_field", "value": { "kind": "var", "name": "circle", "ty": { "adt": "Shape" } }, "variant": "Circle", "field": "radius", "ty": "f64" },
+              "lhs": {
+                "kind": "adt_field",
+                "value": {
+                  "kind": "var",
+                  "name": "circle",
+                  "ty": {
+                    "adt": "Shape"
+                  }
+                },
+                "variant": "Circle",
+                "field": "radius",
+                "ty": "f64"
+              },
+              "rhs": {
+                "kind": "adt_field",
+                "value": {
+                  "kind": "var",
+                  "name": "circle",
+                  "ty": {
+                    "adt": "Shape"
+                  }
+                },
+                "variant": "Circle",
+                "field": "radius",
+                "ty": "f64"
+              },
               "ty": "f64"
             },
             "ty": "f64"
           }
         },
-        { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "var", "name": "circle_area", "ty": "f64" } ], "ty": "unit" } },
-        { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "str_lit", "value": "\n", "ty": "str" } ], "ty": "unit" } },
-        { "kind": "jump", "target": "circle_done" },
-        { "kind": "label", "name": "circle_done" },
+        {
+          "kind": "expr",
+          "expr": {
+            "kind": "call",
+            "callee": "print",
+            "args": [
+              {
+                "kind": "call",
+                "callee": "to_str",
+                "args": [
+                  {
+                    "kind": "var",
+                    "name": "circle_area",
+                    "ty": "f64"
+                  }
+                ],
+                "ty": "str"
+              }
+            ],
+            "ty": "unit"
+          }
+        },
+        {
+          "kind": "expr",
+          "expr": {
+            "kind": "call",
+            "callee": "print",
+            "args": [
+              {
+                "kind": "str_lit",
+                "value": "\n",
+                "ty": "str"
+              }
+            ],
+            "ty": "unit"
+          }
+        },
+        {
+          "kind": "jump",
+          "target": "circle_done"
+        },
+        {
+          "kind": "label",
+          "name": "circle_done"
+        },
         {
           "kind": "cond_jump",
           "cond": {
             "kind": "binary",
             "op": "eq",
-            "lhs": { "kind": "adt_tag", "value": { "kind": "var", "name": "rect", "ty": { "adt": "Shape" } }, "ty": "i64" },
-            "rhs": { "kind": "int_lit", "value": 1, "ty": "i64" },
+            "lhs": {
+              "kind": "adt_tag",
+              "value": {
+                "kind": "var",
+                "name": "rect",
+                "ty": {
+                  "adt": "Shape"
+                }
+              },
+              "ty": "i64"
+            },
+            "rhs": {
+              "kind": "int_lit",
+              "value": 1,
+              "ty": "i64"
+            },
             "ty": "bool"
           },
           "if_true": "rect_is_rect",
           "if_false": "rect_done"
         },
-        { "kind": "label", "name": "rect_is_rect" },
+        {
+          "kind": "label",
+          "name": "rect_is_rect"
+        },
         {
           "kind": "let",
           "name": "rect_area",
@@ -99,16 +261,88 @@
           "value": {
             "kind": "binary",
             "op": "mul",
-            "lhs": { "kind": "adt_field", "value": { "kind": "var", "name": "rect", "ty": { "adt": "Shape" } }, "variant": "Rectangle", "field": "width", "ty": "f64" },
-            "rhs": { "kind": "adt_field", "value": { "kind": "var", "name": "rect", "ty": { "adt": "Shape" } }, "variant": "Rectangle", "field": "height", "ty": "f64" },
+            "lhs": {
+              "kind": "adt_field",
+              "value": {
+                "kind": "var",
+                "name": "rect",
+                "ty": {
+                  "adt": "Shape"
+                }
+              },
+              "variant": "Rectangle",
+              "field": "width",
+              "ty": "f64"
+            },
+            "rhs": {
+              "kind": "adt_field",
+              "value": {
+                "kind": "var",
+                "name": "rect",
+                "ty": {
+                  "adt": "Shape"
+                }
+              },
+              "variant": "Rectangle",
+              "field": "height",
+              "ty": "f64"
+            },
             "ty": "f64"
           }
         },
-        { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "var", "name": "rect_area", "ty": "f64" } ], "ty": "unit" } },
-        { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "str_lit", "value": "\n", "ty": "str" } ], "ty": "unit" } },
-        { "kind": "jump", "target": "rect_done" },
-        { "kind": "label", "name": "rect_done" },
-        { "kind": "return", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } }
+        {
+          "kind": "expr",
+          "expr": {
+            "kind": "call",
+            "callee": "print",
+            "args": [
+              {
+                "kind": "call",
+                "callee": "to_str",
+                "args": [
+                  {
+                    "kind": "var",
+                    "name": "rect_area",
+                    "ty": "f64"
+                  }
+                ],
+                "ty": "str"
+              }
+            ],
+            "ty": "unit"
+          }
+        },
+        {
+          "kind": "expr",
+          "expr": {
+            "kind": "call",
+            "callee": "print",
+            "args": [
+              {
+                "kind": "str_lit",
+                "value": "\n",
+                "ty": "str"
+              }
+            ],
+            "ty": "unit"
+          }
+        },
+        {
+          "kind": "jump",
+          "target": "rect_done"
+        },
+        {
+          "kind": "label",
+          "name": "rect_done"
+        },
+        {
+          "kind": "return",
+          "value": {
+            "kind": "int_lit",
+            "value": 0,
+            "ty": "i64"
+          }
+        }
       ]
     }
   ]

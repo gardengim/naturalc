@@ -1,0 +1,25 @@
+{
+  "name": "process",
+  "exports": ["exit"],
+  "imports": [],
+  "functions": [
+    {
+      "name": "exit",
+      "params": [{ "name": "code", "ty": "i64" }],
+      "ret_ty": "unit",
+      "body": [
+        {
+          "kind": "expr",
+          "expr": {
+            "kind": "extern",
+            "symbol": "_Exit",
+            "args": [{ "kind": "var", "name": "code", "ty": "i64" }],
+            "param_tys": ["i64"],
+            "ty": "unit"
+          }
+        },
+        { "kind": "return" }
+      ]
+    }
+  ]
+}

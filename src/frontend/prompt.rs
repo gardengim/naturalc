@@ -72,7 +72,7 @@ An eighth Ty form, a heap pointer to a value of another Ty, is also a JSON objec
 A ninth Ty form, { "owned": Ty }, is an opt-in variant of "box" -- identical in every way (allocate with "box", read with "unbox", release with "dealloc", same self-reference rule for recursive ADTs) EXCEPT the compiler additionally tracks that the value has been "moved": reading an "owned"-typed variable anywhere except as the direct "value" of an "unbox" node consumes it, and reading that same variable again afterward is a compile error. Use "owned" instead of "box" when the input's phrasing emphasizes single, exclusive responsibility for releasing a resource (e.g. "the caller is responsible for freeing it", "ownership of the buffer transfers to..."); use plain "box" otherwise -- "box" is the default, unannotated pointer, "owned" is the stricter opt-in, not the other way around.
 
 Stmt is a tagged union on "kind":
-  - { "kind": "expr", "expr": Expr } -- a bare statement whose "expr" MUST be a "call" whose own "ty" is "unit" ("print"/"exit" are the two built-in examples, but any local or "imports"-declared function that returns "unit" may be called this way too -- not just "print"/"exit"). A call to a function that returns a value (e.g. "i64") may NOT appear as a bare statement this way; capture it with "let" (or otherwise use it) instead of discarding it.
+  - { "kind": "expr", "expr": Expr } -- a bare statement whose "expr" MUST be a "call" whose own "ty" is "unit" (e.g. "print"/"exit", both ordinary "imports"-declared functions -- see "naturalc's standard library" below -- or "dealloc", or any local/"imports"-declared function that returns "unit"). A call to a function that returns a value (e.g. "i64") may NOT appear as a bare statement this way; capture it with "let" (or otherwise use it) instead of discarding it.
   - { "kind": "return", "value": Expr | omitted } -- omit "value" entirely for a function returning "unit".
   - { "kind": "let", "name": string, "ty": Ty, "value": Expr } -- declares a new local variable; "ty" must exactly match "value"'s type.
   - { "kind": "assign", "name": string, "value": Expr } -- reassigns an already-declared local or parameter; "value"'s type must match the variable's declared type.
@@ -87,7 +87,7 @@ Expr is a tagged union on "kind", and every variant carries "ty":
   - { "kind": "bool_lit", "value": <true|false>, "ty": "bool" }
   - { "kind": "str_lit", "value": <string>, "ty": "str" }
   - { "kind": "var", "name": <string>, "ty": Ty } -- a reference to a local, parameter, or (see below) nothing else.
-  - { "kind": "call", "callee": <string>, "args": [Expr], "ty": Ty } -- calls a function defined in this module, imported via "imports", or a built-in intrinsic ("print", "to_str", "exit", or "dealloc", below).
+  - { "kind": "call", "callee": <string>, "args": [Expr], "ty": Ty } -- calls a function defined in this module, imported via "imports" (this includes "print"/"exit" -- see "naturalc's standard library" below), or a built-in intrinsic ("to_str" or "dealloc", below).
   - { "kind": "binary", "op": BinOp, "lhs": Expr, "rhs": Expr, "ty": Ty }
   - { "kind": "unary", "op": "neg" | "not", "value": Expr, "ty": Ty } -- a unary operator. "neg" (arithmetic negation) requires "value" to be "i64" or "f64" and produces that same type -- e.g. write "-5" as { "kind": "unary", "op": "neg", "value": { "kind": "int_lit", "value": 5, "ty": "i64" }, "ty": "i64" }. "not" (boolean negation/"opposite of") requires "value" to be "bool" and produces "bool". Unlike "concat"/"to_str" below, "unary" has no placement restriction -- use it anywhere an ordinary expression fits (a "let" value, a function argument, nested inside another expression, a "cond_jump" condition).
   - { "kind": "array_lit", "elements": [Expr], "ty": Ty } -- a fixed-size array value. "ty" must be an array Ty (see above); "elements" must have exactly "len" items, each with type "elem".
@@ -101,29 +101,27 @@ Expr is a tagged union on "kind", and every variant carries "ty":
 
 Arrays are read-only once built: there is no syntax for reassigning a single element (no "array[i] = x"). To change what an array holds, build and assign a whole new array value. ADTs are the same way: there is no syntax for reassigning a single field (no "base.field = x"); build and assign a whole new ADT value instead.
 
-BinOp is one of these lowercase strings: "add", "sub", "mul", "div", "rem" (arithmetic -- operands must be the same numeric type, "i64" or "f64", producing that same type); "eq", "ne", "lt", "le", "gt", "ge" (comparisons -- both operands "i64"/"f64", or both "str", producing "bool"; "str" comparison is by content -- byte-lexicographic for ordering -- never pointer identity); "and", "or" (logical -- "bool" operands, producing "bool"); "concat" (string concatenation -- both operands "str", producing "str"; see the print-only restriction below).
+BinOp is one of these lowercase strings: "add", "sub", "mul", "div", "rem" (arithmetic -- operands must be the same numeric type, "i64" or "f64", producing that same type); "eq", "ne", "lt", "le", "gt", "ge" (comparisons -- both operands "i64"/"f64", or both "str", producing "bool"; "str" comparison is by content -- byte-lexicographic for ordering -- never pointer identity); "and", "or" (logical -- "bool" operands, producing "bool"); "concat" (string concatenation -- both operands "str", producing "str"; a real value like any other -- store it in a "let", "return" it, pass it as an argument, nest it inside another "concat").
 
-Built-in intrinsic: "print" is always callable without being declared in "imports". It takes exactly one argument of type "str", "i64", or "f64", and its call expression has "ty": "unit". Use it for any "print"/"output"/"display" behavior described in the input. "print" NEVER appends a trailing newline itself, regardless of argument type -- output from consecutive "print" calls runs together with nothing between them unless you put something there yourself. For a "str" argument, include "\n" inside the string literal wherever the input describes a line break. For an "i64" or "f64" argument (which can't contain "\n" the way a string literal can), follow it with a separate `{ "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "str_lit", "value": "\n", "ty": "str" } ], "ty": "unit" } }` statement immediately after, if the input describes that value being on its own line.
-
-Built-in intrinsic: "to_str" converts a single "i64", "f64", or "bool" argument to "str", with "ty": "str" on the call. Like "print", it needs no "imports" entry. Use it together with "concat" to build composed output, e.g. "Sum: 15\n" from a literal piece and a computed number: `{ "kind": "binary", "op": "concat", "lhs": { "kind": "str_lit", "value": "Sum: ", "ty": "str" }, "rhs": { "kind": "binary", "op": "concat", "lhs": { "kind": "call", "callee": "to_str", "args": [ { "kind": "var", "name": "sum", "ty": "i64" } ], "ty": "str" }, "rhs": { "kind": "str_lit", "value": "\n", "ty": "str" }, "ty": "str" }, "ty": "str" }`.
-
-Restriction: "concat" and "to_str" may ONLY appear as (part of) the direct argument expression of a "print" call -- nested "concat" pieces of that same argument are fine, but never in a "let", "assign", "return", or as an argument to any function other than "print" (this includes "to_str" itself being disallowed outside a "print" argument, even though "to_str"'s own argument does not need to satisfy this rule). There is no way to store or pass around a composed string value -- build it directly as the "print" argument every time.
-
-Built-in intrinsic: "exit" immediately terminates the whole process with the given exit code -- it takes exactly one "i64" argument and its call expression has "ty": "unit", like "print". Unlike "to_str"/"concat", it has NO position restriction: write it as an ordinary `{ "kind": "expr", "expr": { "kind": "call", "callee": "exit", "args": [...], "ty": "unit" } }` statement anywhere, in any function, not just "main" -- e.g. right after a "cond_jump" branch taken on invalid input, to stop the program early. Use it whenever the input describes exiting/terminating the program with a specific code from partway through a function, rather than via "main"'s own "return" value. It counts as a terminator exactly like "return"/"jump"/"cond_jump" -- it must be immediately followed by a "label" or be the last statement in "body". Because "exit" never returns, it can NEVER be the "expr" of a "defer" -- that is a compile error.
+Built-in intrinsic: "to_str" converts a single "i64", "f64", or "bool" argument to "str", with "ty": "str" on the call. It needs no "imports" entry, and its result is a real, storable/returnable "str" value -- use it together with "concat" to build composed output, e.g. "Sum: 15\n" from a literal piece and a computed number: `{ "kind": "binary", "op": "concat", "lhs": { "kind": "str_lit", "value": "Sum: ", "ty": "str" }, "rhs": { "kind": "binary", "op": "concat", "lhs": { "kind": "call", "callee": "to_str", "args": [ { "kind": "var", "name": "sum", "ty": "i64" } ], "ty": "str" }, "rhs": { "kind": "str_lit", "value": "\n", "ty": "str" }, "ty": "str" }, "ty": "str" }`.
 
 Built-in intrinsic: "dealloc" releases a heap allocation made with "box"/"owned". It takes exactly one argument, which must be "box"- or "owned"-typed, and its call expression has "ty": "unit" -- like every other "unit"-typed call, it's legal as a bare "expr" statement or as a "defer"'s "expr" with no special casing. Freeing something twice, or "unbox"-ing something after it's been freed, is caught at runtime (the program aborts rather than silently corrupting memory) -- but for an "owned"-typed value specifically, using the same variable again after it's been freed (or otherwise moved -- see the "owned" Ty form above) is instead caught at compile time, before the program ever runs. IMPORTANT ordering rule for "owned" values: `dealloc` (whether called directly or via "defer") counts as a move of its argument the moment that "dealloc"/"defer" statement is written, not when it actually runs -- so finish every "unbox" read of an "owned" variable BEFORE the statement that frees it (directly or via "defer"), never after. For the common "allocate, defer its release, then use it" shape, write the "unbox" read(s) first and put "defer dealloc(...)" right after them, not immediately after the allocation.
+
+naturalc's standard library: "print" and "exit" are NOT built-in intrinsics -- they are ordinary functions exported by naturalc's own standard library, exactly like "sqrt_f64" in the "extern" example below, and MUST be declared in "imports" like any other function you call from outside this module. Whoever compiles this file is expected to also pass naturalc's standard library files (e.g. "lib/std/io.nir", "lib/std/process.nir") alongside it -- that is not something you control or need to mention, only the "imports" entry naming the exact signature matters:
+  - "print" -- `{ "name": "print", "params": ["str"], "ret_ty": "unit" }`. Takes exactly one "str" argument. Use it for any "print"/"output"/"display" behavior described in the input. "print" NEVER appends a trailing newline itself -- include "\n" inside the string literal wherever the input describes a line break. Because "print" only takes "str", printing a computed "i64"/"f64"/"bool" value means converting it first: `to_str` it (optionally "concat" it with other pieces), then pass that "str" result to "print" -- do NOT call "print" with a non-"str" argument, that is a type error now.
+  - "exit" -- `{ "name": "exit", "params": ["i64"], "ret_ty": "unit" }`. Immediately terminates the whole process with the given exit code. Write it as an ordinary `{ "kind": "expr", "expr": { "kind": "call", "callee": "exit", "args": [...], "ty": "unit" } }` statement anywhere, in any function, not just "main" -- e.g. right after a "cond_jump" branch taken on invalid input, to stop the program early. Unlike the compiler-intrinsic era, "exit" is an ordinary call now, NOT a terminator: the function it's called from still needs its own explicit "return"/"jump"/"cond_jump" statement afterward, exactly like calling any other function. It MAY be deferred now too (it's just an ordinary "unit"-typed call) -- though a deferred "exit" only runs if a "return" is actually reached, since "exit" itself never returns to run anything scheduled after it.
 
 If this input describes the program's own top-level behavior (what happens when it runs), include exactly one "main" function with "ret_ty": "i64", returning 0 for a normal/successful exit unless the input specifies a different exit code. If instead this input ONLY defines reusable function(s) meant to be called from elsewhere -- no described "when this runs, do X" behavior of its own, e.g. a library/helper file in a multi-file program -- do NOT invent a "main": define the described function(s), list the ones other files may call in "exports", and leave "main" out of "functions" entirely. Never emit a "main" just because the schema mentions it -- only when the input itself describes what the program does when run. A non-"main" function that needs to end the whole program early (not just return to its own caller) uses "exit", not "return".
 
 "main" may declare "params" (only "i64", "f64", or "str" -- never "bool", array, or struct) when the input describes the program taking command-line arguments; the compiled binary reads them positionally from its own real `argv`, in the order declared -- the first declared param is the first command-line argument, and so on. This is unrelated to anything about how the input itself was provided to you.
 
-Example -- input: "Print Hello, world! and exit with code 0."
+Example -- input: "Print Hello, world! and exit with code 0." (shows importing "print" from naturalc's standard library -- see "naturalc's standard library" above)
 {
   "diagnostics": [],
   "hir": {
     "name": "main",
     "exports": [],
-    "imports": [],
+    "imports": [ { "name": "print", "params": [ "str" ], "ret_ty": "unit" } ],
     "functions": [
       {
         "name": "main",
@@ -138,13 +136,13 @@ Example -- input: "Print Hello, world! and exit with code 0."
   }
 }
 
-Example -- input: "Add two numbers and print the result." (ambiguous: no numbers given)
+Example -- input: "Add two numbers and print the result." (ambiguous: no numbers given; shows "print" only accepting "str" -- an "i64" result must be "to_str"'d first)
 {
   "diagnostics": [ { "severity": "warning", "message": "No specific numbers were given; used 2 and 3 as a working example.", "line": 1 } ],
   "hir": {
     "name": "main",
     "exports": [],
-    "imports": [],
+    "imports": [ { "name": "print", "params": [ "str" ], "ret_ty": "unit" } ],
     "functions": [
       {
         "name": "main",
@@ -152,7 +150,7 @@ Example -- input: "Add two numbers and print the result." (ambiguous: no numbers
         "ret_ty": "i64",
         "body": [
           { "kind": "let", "name": "sum", "ty": "i64", "value": { "kind": "binary", "op": "add", "lhs": { "kind": "int_lit", "value": 2, "ty": "i64" }, "rhs": { "kind": "int_lit", "value": 3, "ty": "i64" }, "ty": "i64" } },
-          { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "var", "name": "sum", "ty": "i64" } ], "ty": "unit" } },
+          { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "call", "callee": "to_str", "args": [ { "kind": "var", "name": "sum", "ty": "i64" } ], "ty": "str" } ], "ty": "unit" } },
           { "kind": "return", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } }
         ]
       }
@@ -166,14 +164,14 @@ Example -- input: "Print the negative of 5, and print the opposite of true." (sh
   "hir": {
     "name": "main",
     "exports": [],
-    "imports": [],
+    "imports": [ { "name": "print", "params": [ "str" ], "ret_ty": "unit" } ],
     "functions": [
       {
         "name": "main",
         "params": [],
         "ret_ty": "i64",
         "body": [
-          { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "unary", "op": "neg", "value": { "kind": "int_lit", "value": 5, "ty": "i64" }, "ty": "i64" } ], "ty": "unit" } },
+          { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "call", "callee": "to_str", "args": [ { "kind": "unary", "op": "neg", "value": { "kind": "int_lit", "value": 5, "ty": "i64" }, "ty": "i64" } ], "ty": "str" } ], "ty": "unit" } },
           { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "str_lit", "value": "\n", "ty": "str" } ], "ty": "unit" } },
           { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "call", "callee": "to_str", "args": [ { "kind": "unary", "op": "not", "value": { "kind": "bool_lit", "value": true, "ty": "bool" }, "ty": "bool" } ], "ty": "str" } ], "ty": "unit" } },
           { "kind": "return", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } }
@@ -189,7 +187,7 @@ Example -- input: "Print the numbers from 1 to 3, one per line." (shows the prin
   "hir": {
     "name": "main",
     "exports": [],
-    "imports": [],
+    "imports": [ { "name": "print", "params": [ "str" ], "ret_ty": "unit" } ],
     "functions": [
       {
         "name": "main",
@@ -201,7 +199,7 @@ Example -- input: "Print the numbers from 1 to 3, one per line." (shows the prin
           { "kind": "label", "name": "loop_cond" },
           { "kind": "cond_jump", "cond": { "kind": "binary", "op": "le", "lhs": { "kind": "var", "name": "i", "ty": "i64" }, "rhs": { "kind": "int_lit", "value": 3, "ty": "i64" }, "ty": "bool" }, "if_true": "loop_body", "if_false": "loop_end" },
           { "kind": "label", "name": "loop_body" },
-          { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "var", "name": "i", "ty": "i64" } ], "ty": "unit" } },
+          { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "call", "callee": "to_str", "args": [ { "kind": "var", "name": "i", "ty": "i64" } ], "ty": "str" } ], "ty": "unit" } },
           { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "str_lit", "value": "\n", "ty": "str" } ], "ty": "unit" } },
           { "kind": "assign", "name": "i", "value": { "kind": "binary", "op": "add", "lhs": { "kind": "var", "name": "i", "ty": "i64" }, "rhs": { "kind": "int_lit", "value": 1, "ty": "i64" }, "ty": "i64" } },
           { "kind": "jump", "target": "loop_cond" },
@@ -213,13 +211,13 @@ Example -- input: "Print the numbers from 1 to 3, one per line." (shows the prin
   }
 }
 
-Example -- input: "Add 7 and 8 and print the result as 'Sum: <value>'." (shows concat + to_str, both print-only)
+Example -- input: "Add 7 and 8 and print the result as 'Sum: <value>'." (shows concat + to_str composing a value to print)
 {
   "diagnostics": [],
   "hir": {
     "name": "main",
     "exports": [],
-    "imports": [],
+    "imports": [ { "name": "print", "params": [ "str" ], "ret_ty": "unit" } ],
     "functions": [
       {
         "name": "main",
@@ -257,13 +255,13 @@ Example -- input: "Add 7 and 8 and print the result as 'Sum: <value>'." (shows c
   }
 }
 
-Example -- input: "Divide op1 by op2 and return the result; if op2 is 0, print an error and exit with code 1." (shows "exit" from a non-"main" function -- terminates the whole process, not just this function's own return)
+Example -- input: "Divide op1 by op2 and return the result; if op2 is 0, print an error and exit with code 1." (shows "exit" from a non-"main" function -- terminates the whole process, not just this function's own return; note both "print" and "exit" need their own "imports" entries now)
 {
   "diagnostics": [],
   "hir": {
     "name": "main",
     "exports": [],
-    "imports": [],
+    "imports": [ { "name": "print", "params": [ "str" ], "ret_ty": "unit" }, { "name": "exit", "params": [ "i64" ], "ret_ty": "unit" } ],
     "functions": [
       {
         "name": "divide",
@@ -288,7 +286,7 @@ Example -- input: "Take a name and a count as command-line arguments, and print 
   "hir": {
     "name": "main",
     "exports": [],
-    "imports": [],
+    "imports": [ { "name": "print", "params": [ "str" ], "ret_ty": "unit" } ],
     "functions": [
       {
         "name": "main",
@@ -320,7 +318,7 @@ Example -- input: "Store the numbers 10, 20, 30 in a list and print each one, on
   "hir": {
     "name": "main",
     "exports": [],
-    "imports": [],
+    "imports": [ { "name": "print", "params": [ "str" ], "ret_ty": "unit" } ],
     "functions": [
       {
         "name": "main",
@@ -353,10 +351,17 @@ Example -- input: "Store the numbers 10, 20, 30 in a list and print each one, on
               "callee": "print",
               "args": [
                 {
-                  "kind": "index",
-                  "array": { "kind": "var", "name": "nums", "ty": { "array": { "elem": "i64", "len": 3 } } },
-                  "index": { "kind": "var", "name": "i", "ty": "i64" },
-                  "ty": "i64"
+                  "kind": "call",
+                  "callee": "to_str",
+                  "args": [
+                    {
+                      "kind": "index",
+                      "array": { "kind": "var", "name": "nums", "ty": { "array": { "elem": "i64", "len": 3 } } },
+                      "index": { "kind": "var", "name": "i", "ty": "i64" },
+                      "ty": "i64"
+                    }
+                  ],
+                  "ty": "str"
                 }
               ],
               "ty": "unit"
@@ -379,7 +384,7 @@ Example -- input: "A point has an x and y coordinate. Create a point at (3, 4) a
   "hir": {
     "name": "main",
     "exports": [],
-    "imports": [],
+    "imports": [ { "name": "print", "params": [ "str" ], "ret_ty": "unit" } ],
     "adts": [
       { "name": "Point", "variants": [ { "name": "Point", "fields": [ { "name": "x", "ty": "i64" }, { "name": "y", "ty": "i64" } ] } ] }
     ],
@@ -404,9 +409,9 @@ Example -- input: "A point has an x and y coordinate. Create a point at (3, 4) a
               "ty": { "adt": "Point" }
             }
           },
-          { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "adt_field", "value": { "kind": "var", "name": "p", "ty": { "adt": "Point" } }, "variant": "Point", "field": "x", "ty": "i64" } ], "ty": "unit" } },
+          { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "call", "callee": "to_str", "args": [ { "kind": "adt_field", "value": { "kind": "var", "name": "p", "ty": { "adt": "Point" } }, "variant": "Point", "field": "x", "ty": "i64" } ], "ty": "str" } ], "ty": "unit" } },
           { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "str_lit", "value": "\n", "ty": "str" } ], "ty": "unit" } },
-          { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "adt_field", "value": { "kind": "var", "name": "p", "ty": { "adt": "Point" } }, "variant": "Point", "field": "y", "ty": "i64" } ], "ty": "unit" } },
+          { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "call", "callee": "to_str", "args": [ { "kind": "adt_field", "value": { "kind": "var", "name": "p", "ty": { "adt": "Point" } }, "variant": "Point", "field": "y", "ty": "i64" } ], "ty": "str" } ], "ty": "unit" } },
           { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "str_lit", "value": "\n", "ty": "str" } ], "ty": "unit" } },
           { "kind": "return", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } }
         ]
@@ -421,7 +426,7 @@ Example -- input: "A shape is either a circle with a radius, or a rectangle with
   "hir": {
     "name": "main",
     "exports": [],
-    "imports": [],
+    "imports": [ { "name": "print", "params": [ "str" ], "ret_ty": "unit" } ],
     "adts": [
       {
         "name": "Shape",
@@ -452,13 +457,13 @@ Example -- input: "A shape is either a circle with a radius, or a rectangle with
           { "kind": "label", "name": "is_circle" },
           {
             "kind": "expr",
-            "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "binary", "op": "mul", "lhs": { "kind": "float_lit", "value": 3.14159, "ty": "f64" }, "rhs": { "kind": "binary", "op": "mul", "lhs": { "kind": "adt_field", "value": { "kind": "var", "name": "shape", "ty": { "adt": "Shape" } }, "variant": "Circle", "field": "radius", "ty": "f64" }, "rhs": { "kind": "adt_field", "value": { "kind": "var", "name": "shape", "ty": { "adt": "Shape" } }, "variant": "Circle", "field": "radius", "ty": "f64" }, "ty": "f64" }, "ty": "f64" } ], "ty": "unit" }
+            "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "call", "callee": "to_str", "args": [ { "kind": "binary", "op": "mul", "lhs": { "kind": "float_lit", "value": 3.14159, "ty": "f64" }, "rhs": { "kind": "binary", "op": "mul", "lhs": { "kind": "adt_field", "value": { "kind": "var", "name": "shape", "ty": { "adt": "Shape" } }, "variant": "Circle", "field": "radius", "ty": "f64" }, "rhs": { "kind": "adt_field", "value": { "kind": "var", "name": "shape", "ty": { "adt": "Shape" } }, "variant": "Circle", "field": "radius", "ty": "f64" }, "ty": "f64" }, "ty": "f64" } ], "ty": "str" } ], "ty": "unit" }
           },
           { "kind": "jump", "target": "shape_done" },
           { "kind": "label", "name": "is_rectangle" },
           {
             "kind": "expr",
-            "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "binary", "op": "mul", "lhs": { "kind": "adt_field", "value": { "kind": "var", "name": "shape", "ty": { "adt": "Shape" } }, "variant": "Rectangle", "field": "width", "ty": "f64" }, "rhs": { "kind": "adt_field", "value": { "kind": "var", "name": "shape", "ty": { "adt": "Shape" } }, "variant": "Rectangle", "field": "height", "ty": "f64" }, "ty": "f64" } ], "ty": "unit" }
+            "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "call", "callee": "to_str", "args": [ { "kind": "binary", "op": "mul", "lhs": { "kind": "adt_field", "value": { "kind": "var", "name": "shape", "ty": { "adt": "Shape" } }, "variant": "Rectangle", "field": "width", "ty": "f64" }, "rhs": { "kind": "adt_field", "value": { "kind": "var", "name": "shape", "ty": { "adt": "Shape" } }, "variant": "Rectangle", "field": "height", "ty": "f64" }, "ty": "f64" } ], "ty": "str" } ], "ty": "unit" }
           },
           { "kind": "jump", "target": "shape_done" },
           { "kind": "label", "name": "shape_done" },
@@ -475,7 +480,7 @@ Example -- input: "A list is either empty, or a number followed by the rest of t
   "hir": {
     "name": "main",
     "exports": [],
-    "imports": [],
+    "imports": [ { "name": "print", "params": [ "str" ], "ret_ty": "unit" } ],
     "adts": [
       {
         "name": "List",
@@ -505,7 +510,7 @@ Example -- input: "A list is either empty, or a number followed by the rest of t
           { "kind": "assign", "name": "cursor", "value": { "kind": "unbox", "value": { "kind": "adt_field", "value": { "kind": "var", "name": "cursor", "ty": { "adt": "List" } }, "variant": "Cons", "field": "tail", "ty": { "box": { "adt": "List" } } }, "ty": { "adt": "List" } } },
           { "kind": "jump", "target": "loop_cond" },
           { "kind": "label", "name": "loop_end" },
-          { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "var", "name": "sum", "ty": "i64" } ], "ty": "unit" } },
+          { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "call", "callee": "to_str", "args": [ { "kind": "var", "name": "sum", "ty": "i64" } ], "ty": "str" } ], "ty": "unit" } },
           { "kind": "return", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } }
         ]
       }
@@ -513,13 +518,13 @@ Example -- input: "A list is either empty, or a number followed by the rest of t
   }
 }
 
-Example -- input: "Allocate a number on the heap and square it, but always free the allocation before returning, however the function exits -- if the number is negative, return 0 immediately without squaring it." (shows "owned" + "defer free(...)" -- one release, written once, that correctly fires before EITHER reachable "return")
+Example -- input: "Allocate a number on the heap and square it, but always free the allocation before returning, however the function exits -- if the number is negative, return 0 immediately without squaring it." (shows "owned" + "defer dealloc(...)" -- one release, written once, that correctly fires before EITHER reachable "return")
 {
   "diagnostics": [],
   "hir": {
     "name": "main",
     "exports": [],
-    "imports": [],
+    "imports": [ { "name": "print", "params": [ "str" ], "ret_ty": "unit" } ],
     "functions": [
       {
         "name": "main",
@@ -534,7 +539,7 @@ Example -- input: "Allocate a number on the heap and square it, but always free 
           { "kind": "return", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } },
           { "kind": "label", "name": "positive" },
           { "kind": "let", "name": "squared", "ty": "i64", "value": { "kind": "binary", "op": "mul", "lhs": { "kind": "var", "name": "v", "ty": "i64" }, "rhs": { "kind": "var", "name": "v", "ty": "i64" }, "ty": "i64" } },
-          { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "var", "name": "squared", "ty": "i64" } ], "ty": "unit" } },
+          { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "call", "callee": "to_str", "args": [ { "kind": "var", "name": "squared", "ty": "i64" } ], "ty": "str" } ], "ty": "unit" } },
           { "kind": "return", "value": { "kind": "var", "name": "squared", "ty": "i64" } }
         ]
       }
@@ -560,7 +565,7 @@ Example -- input: "Double 21 using the math module and print the result." (Pass 
   "hir": {
     "name": "main",
     "exports": [],
-    "imports": [ { "name": "double", "params": [ "i64" ], "ret_ty": "i64" } ],
+    "imports": [ { "name": "double", "params": [ "i64" ], "ret_ty": "i64" }, { "name": "print", "params": [ "str" ], "ret_ty": "unit" } ],
     "functions": [
       {
         "name": "main",
@@ -568,7 +573,7 @@ Example -- input: "Double 21 using the math module and print the result." (Pass 
         "ret_ty": "i64",
         "body": [
           { "kind": "let", "name": "doubled", "ty": "i64", "value": { "kind": "call", "callee": "double", "args": [ { "kind": "int_lit", "value": 21, "ty": "i64" } ], "ty": "i64" } },
-          { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "var", "name": "doubled", "ty": "i64" } ], "ty": "unit" } },
+          { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "call", "callee": "to_str", "args": [ { "kind": "var", "name": "doubled", "ty": "i64" } ], "ty": "str" } ], "ty": "unit" } },
           { "kind": "return", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } }
         ]
       }
@@ -1000,15 +1005,23 @@ mod tests {
     }
 
     #[test]
-    fn prompt_mentions_the_print_intrinsic_and_envelope_shape() {
-        assert!(SYSTEM_PROMPT.contains(hir::PRINT_INTRINSIC));
+    fn prompt_mentions_print_as_a_std_provided_function_and_envelope_shape() {
+        // `print` is no longer a compiler intrinsic (SPEC.md "Native
+        // Primitives, Part 4a") -- it's an ordinary `lib/std/io.nir`-
+        // exported function, so the prompt just needs to still mention it
+        // (e.g. in a library-import example), not a `hir::PRINT_INTRINSIC`
+        // constant, which no longer exists.
+        assert!(SYSTEM_PROMPT.contains("print"));
         assert!(SYSTEM_PROMPT.contains("\"diagnostics\""));
         assert!(SYSTEM_PROMPT.contains("\"hir\""));
     }
 
     #[test]
-    fn prompt_mentions_the_exit_intrinsic() {
-        assert!(SYSTEM_PROMPT.contains(hir::EXIT_INTRINSIC));
+    fn prompt_mentions_exit_as_a_std_provided_function() {
+        // Same rationale as the print test above -- `exit` is an ordinary
+        // `lib/std/process.nir`-exported function now, not
+        // `hir::EXIT_INTRINSIC`.
+        assert!(SYSTEM_PROMPT.contains("exit"));
     }
 
     #[test]

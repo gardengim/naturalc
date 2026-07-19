@@ -6,9 +6,26 @@ fn clang_available() -> bool {
     Command::new("clang").arg("--version").output().is_ok()
 }
 
+/// Lowers `lib/std/{name}.nir` -- shared by [`compile_fixture`] for every
+/// fixture that `imports` a standard-library function (`print`/`exit`,
+/// SPEC.md "Native Primitives, Part 4a" -- no longer compiler intrinsics,
+/// so any fixture using them needs the real library module linked
+/// alongside it now, same as `lib/std/math.nir` already required for
+/// extern-wrapped math functions).
+fn lower_std_lib(name: &str) -> String {
+    let json = std::fs::read_to_string(format!("lib/std/{name}.nir"))
+        .unwrap_or_else(|e| panic!("lib/std/{name}.nir should exist: {e}"));
+    let module = hir::parse_module(&json)
+        .unwrap_or_else(|e| panic!("lib/std/{name}.nir should validate: {e}"));
+    lower::lower_module(&module).unwrap_or_else(|e| panic!("lib/std/{name}.nir should lower: {e}"))
+}
+
 /// Compile a fixture through the full HIR -> LLVM IR -> native binary
 /// pipeline and return the path to the linked executable. Returns `None` if
 /// clang isn't available on this machine, so callers can skip gracefully.
+/// Automatically links `lib/std/io.nir`/`lib/std/process.nir` alongside the
+/// fixture whenever its own `imports` names `print`/`exit` -- every caller
+/// gets this for free rather than needing to know or care.
 fn compile_fixture(fixture_name: &str) -> Option<std::path::PathBuf> {
     if !clang_available() {
         eprintln!("skipping: clang not found on PATH");
@@ -18,14 +35,23 @@ fn compile_fixture(fixture_name: &str) -> Option<std::path::PathBuf> {
     let json = std::fs::read_to_string(format!("tests/fixtures/{fixture_name}"))
         .expect("fixture should exist");
     let module = hir::parse_module(&json).expect("fixture should validate");
-    let ir = lower::lower_module(&module).expect("fixture should lower");
+
+    let mut irs = vec![lower::lower_module(&module).expect("fixture should lower")];
+    let imports_std = |name: &str| module.imports.iter().any(|i| i.name == name);
+    if imports_std("print") {
+        irs.push(lower_std_lib("io"));
+    }
+    if imports_std("exit") {
+        irs.push(lower_std_lib("process"));
+    }
 
     let output_path = std::env::temp_dir().join(format!(
         "naturalc-e2e-{}-{}",
         fixture_name.replace('.', "_"),
         std::process::id()
     ));
-    link::link_ir(&ir, &output_path).expect("fixture should link");
+    let ir_refs: Vec<&str> = irs.iter().map(String::as_str).collect();
+    link::link_modules(&ir_refs, &output_path).expect("fixture should link");
     Some(output_path)
 }
 
@@ -570,7 +596,7 @@ fn two_module_program_compiles_links_and_runs_correctly() {
     let _ = std::fs::remove_file(&output_path);
 
     // main() calls add_one(41) from the other module -> 42
-    assert_eq!(String::from_utf8_lossy(&run.stdout), "42");
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "42\n");
     assert_eq!(run.status.code(), Some(0));
 }
 
@@ -594,7 +620,8 @@ fn void_call_statement_fixture_compiles_links_and_runs() {
 
     let output_path =
         std::env::temp_dir().join(format!("naturalc-e2e-void-call-{}", std::process::id()));
-    link::link_modules(&[&app_ir, &helper_ir], &output_path).expect("modules should link together");
+    link::link_modules(&[&app_ir, &helper_ir], &output_path)
+        .expect("modules should link together");
 
     let run = Command::new(&output_path)
         .output()
@@ -603,8 +630,14 @@ fn void_call_statement_fixture_compiles_links_and_runs() {
 
     // main() calls the imported void `log("starting\n")` as a bare statement
     // (proving it actually ran, and that execution fell through past it
-    // rather than treating it as a terminator), then prints 41 + 1.
-    assert_eq!(String::from_utf8_lossy(&run.stdout), "starting\n42");
+    // rather than treating it as a terminator), then prints 41 + 1 via its
+    // own local `print` (not `lib/std/io.nir` -- keeping this a 2-module
+    // link, same as this fixture always was, rather than dragging a third
+    // module in just to satisfy `print`; see `void_call_app.nir`'s own
+    // `print` function, which wraps `puts` and so appends a newline of its
+    // own on top of "starting\n"'s own embedded one -- unlike the real
+    // `lib/std/io.nir` print, this test-only stub isn't newline-transparent).
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "starting\n\n42\n");
     assert_eq!(run.status.code(), Some(0));
 }
 
@@ -623,6 +656,7 @@ fn lib_std_math_json_library_links_against_a_caller_module_and_runs_correctly() 
 
     let run = Command::new(env!("CARGO_BIN_EXE_naturalc"))
         .arg("lib/std/math.nir")
+        .arg("lib/std/io.nir")
         .arg("tests/fixtures/math_lib_caller.nir")
         .arg("-o")
         .arg(&output_path)
@@ -669,7 +703,7 @@ fn cli_accepts_two_json_input_files_and_links_them_together() {
         .expect("binary should run");
     let _ = std::fs::remove_file(&output_path);
 
-    assert_eq!(String::from_utf8_lossy(&program_run.stdout), "42");
+    assert_eq!(String::from_utf8_lossy(&program_run.stdout), "42\n");
     assert_eq!(program_run.status.code(), Some(0));
 }
 
