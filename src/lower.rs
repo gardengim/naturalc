@@ -1232,6 +1232,30 @@ fn lower_expr(
             instructions.push(format!("  {dest} = load {llvm_ty}, ptr {gep}, align 1"));
             Ok(dest)
         }
+        Expr::Cast { value, to, .. } => {
+            let operand = lower_expr(value, ctx, instructions, reg, locals)?;
+            let from_ty = value.ty();
+            let from_llvm = map_ty(&from_ty)?;
+            let to_llvm = map_ty(to)?;
+            let opcode = match (&from_ty, to) {
+                (Ty::I64, Ty::F64) => "sitofp",
+                (Ty::F64, Ty::I64) => "fptosi",
+                (Ty::I64, Ty::Byte) => "trunc",
+                (Ty::F64, Ty::Byte) => "fptosi",
+                (Ty::Byte, Ty::I64) => "sext",
+                (Ty::Byte, Ty::F64) => "sitofp",
+                (f, t) => {
+                    return Err(LowerError::Unsupported(format!(
+                        "unsupported cast from {f:?} to {t:?}"
+                    )));
+                }
+            };
+            let dest = next_reg(reg);
+            instructions.push(format!(
+                "  {dest} = {opcode} {from_llvm} {operand} to {to_llvm}"
+            ));
+            Ok(dest)
+        }
     }
 }
 
@@ -1501,6 +1525,7 @@ fn expr_uses_alloc(expr: &Expr) -> bool {
             expr_uses_alloc(value)
         }
         Expr::Load { ptr, offset, .. } => expr_uses_alloc(ptr) || expr_uses_alloc(offset),
+        Expr::Cast { value, .. } => expr_uses_alloc(value),
     }
 }
 
@@ -1562,6 +1587,7 @@ fn expr_uses_dealloc(expr: &Expr) -> bool {
         | Expr::Box { value, .. } => expr_uses_dealloc(value),
         Expr::Alloc { size, .. } => expr_uses_dealloc(size),
         Expr::Load { ptr, offset, .. } => expr_uses_dealloc(ptr) || expr_uses_dealloc(offset),
+        Expr::Cast { value, .. } => expr_uses_dealloc(value),
     }
 }
 
@@ -1616,6 +1642,7 @@ fn expr_uses_to_str(expr: &Expr) -> bool {
         | Expr::Box { value, .. } => expr_uses_to_str(value),
         Expr::Alloc { size, .. } => expr_uses_to_str(size),
         Expr::Load { ptr, offset, .. } => expr_uses_to_str(ptr) || expr_uses_to_str(offset),
+        Expr::Cast { value, .. } => expr_uses_to_str(value),
     }
 }
 
@@ -1667,6 +1694,7 @@ fn expr_uses_concat(expr: &Expr) -> bool {
         | Expr::Box { value, .. } => expr_uses_concat(value),
         Expr::Alloc { size, .. } => expr_uses_concat(size),
         Expr::Load { ptr, offset, .. } => expr_uses_concat(ptr) || expr_uses_concat(offset),
+        Expr::Cast { value, .. } => expr_uses_concat(value),
     }
 }
 
@@ -1705,6 +1733,7 @@ fn expr_uses_box(expr: &Expr) -> bool {
         }
         Expr::Alloc { size, .. } => expr_uses_box(size),
         Expr::Load { ptr, offset, .. } => expr_uses_box(ptr) || expr_uses_box(offset),
+        Expr::Cast { value, .. } => expr_uses_box(value),
     }
 }
 
@@ -1952,6 +1981,19 @@ mod tests {
         // requires the `align 1` it carries, already asserted above via
         // the other cases; here just confirm it's present at all.
         assert!(ir.matches("ptr @malloc(i64 8)").count() >= 2);
+    }
+
+    #[test]
+    fn cast_lowers_correctly_for_all_six_supported_pairs() {
+        let module = fixture_module("cast_all_pairs.nir");
+        let ir = lower_module(&module).expect("should lower");
+
+        assert!(ir.contains("sitofp i64 7 to double"));
+        assert!(ir.contains("fptosi double 7.9 to i64"));
+        assert!(ir.contains("trunc i64 65 to i8"));
+        assert!(ir.contains("sext i8") && ir.contains("to i64"));
+        assert!(ir.contains("fptosi double 9.0 to i8"));
+        assert!(ir.contains("sitofp i8") && ir.contains("to double"));
     }
 
     #[test]

@@ -101,6 +101,7 @@ Expr is a tagged union on "kind", and every variant carries "ty":
   - { "kind": "extern", "symbol": string, "args": [Expr], "param_tys": [Ty], "ty": Ty } -- calls a native (C ABI) function named "symbol" directly, with the given argument/return types. "param_tys"/"ty" may ONLY be "i64", "f64", "bool", "str", or "unit" (return only, never inside "param_tys") -- never an array/ADT/box/owned type, since those have no meaning outside this compiler. You will essentially never write this yourself: it exists so a pre-compiled library file (declared in "imports" like any other function) can wrap a native function -- when the input describes calling a function that a library/"imports" entry already provides, call it the ordinary way ({ "kind": "call", "callee": <the imported name>, ... }), NOT with "extern" directly.
   - { "kind": "alloc", "size": Expr, "ty": "ptr" } -- raw-allocates "size" ("i64", in bytes) bytes on the heap and produces a "ptr" pointer, with NONE of "box"/"owned"'s safety net (no header word, no double-free/use-after-free trap, no move-check -- see the "ptr" Ty form above). Prefer "box"/"owned" for a recursive data structure; reach for "alloc" only when the input specifically describes raw/manual memory manipulation (writing bytes at a computed offset into a buffer you manage yourself).
   - { "kind": "load", "ptr": Expr, "offset": Expr, "ty": Ty } -- reads a "ty"-typed value from "ptr" ("ptr"-typed) plus "offset" ("i64") bytes. "ty" may be any representable type EXCEPT "unit", "box", or "owned" (those two specifically excluded -- use "unbox" for a checked pointer, never "load"). Pairs with "alloc"/"store" for raw, manual buffer manipulation only.
+  - { "kind": "cast", "value": Expr, "to": Ty, "ty": Ty } -- converts "value" to type "to"; "ty" must equal "to". Only 6 directed conversions are supported: "i64"<->"f64", "i64"<->"byte", "f64"<->"byte" (never the same type on both sides, and never any other type -- "cast" is a numeric conversion only, not a bitcast/reinterpret). Casting "i64"/"f64" to "byte" truncates (wraps around, like C's own narrowing conversion) if the value doesn't fit in -128..127 -- only cast to "byte" when the input's own logic already keeps the value in range (e.g. a single decimal digit 0-9, or a remainder mod a small number).
 
 Arrays are read-only once built: there is no syntax for reassigning a single element (no "array[i] = x"). To change what an array holds, build and assign a whole new array value. ADTs are the same way: there is no syntax for reassigning a single field (no "base.field = x"); build and assign a whole new ADT value instead.
 
@@ -864,6 +865,7 @@ fn expr_kind_name(expr: &Expr) -> &'static str {
         Expr::Extern { .. } => "extern",
         Expr::Alloc { .. } => "alloc",
         Expr::Load { .. } => "load",
+        Expr::Cast { .. } => "cast",
     }
 }
 
@@ -988,6 +990,11 @@ mod tests {
                 }),
                 offset: Box::new(Expr::IntLit { value: 0, ty: Ty::I64 }),
                 ty: Ty::I64,
+            },
+            Expr::Cast {
+                value: Box::new(Expr::IntLit { value: 65, ty: Ty::I64 }),
+                to: Ty::Byte,
+                ty: Ty::Byte,
             },
         ]
     }

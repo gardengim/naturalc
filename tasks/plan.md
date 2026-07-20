@@ -4250,17 +4250,17 @@ Lowering, per SPEC.md's table:
 - `Byte->I64`/`Byte->F64`: `sext`/`sitofp` (sign-extending).
 
 **Acceptance criteria:**
-- [ ] `Expr::Cast` validates all 6 supported directed pairs
-- [ ] Same-type cast is a semantic error, with its own malformed-fixture
+- [x] `Expr::Cast` validates all 6 supported directed pairs
+- [x] Same-type cast is a semantic error, with its own malformed-fixture
       test
-- [ ] Each rejected type (`Bool`, `Str`, `Ptr`, `Array`, `Adt`, `Unit`,
+- [x] Each rejected type (`Bool`, `Str`, `Ptr`, `Array`, `Adt`, `Unit`,
       `Box`, `Owned`) as either `value`'s type or `to` produces its own
       distinct semantic error -- at least one concrete test per excluded
       type is required
-- [ ] `lower.rs` emits correct IR for all 6 supported casts -- at least
+- [x] `lower.rs` emits correct IR for all 6 supported casts -- at least
       one lowering test per pair (asserting on `.ll` text for the
       correct LLVM instruction: `sitofp`/`fptosi`/`trunc`/`sext`)
-- [ ] `cargo test` offline-green; clippy clean
+- [x] `cargo test` offline-green; clippy clean
 
 **Dependencies:** Task 78 (needs `Ty::Byte` to exist for 4 of the 6
 pairs; `I64<->F64` doesn't strictly need it, but splitting the node

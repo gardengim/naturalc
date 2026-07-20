@@ -253,6 +253,12 @@ pub enum Expr {
     /// bypass `Unbox`'s header-word check -- see
     /// `is_load_store_representable`).
     Load { ptr: Box<Expr>, offset: Box<Expr>, ty: Ty },
+    /// Converts `value` to type `to` (SPEC.md "Native Primitives, Part
+    /// 2b"). `ty` must equal `to`. Restricted to the 6 directed pairs
+    /// among `{I64, F64, Byte}` -- see `validate_expr`'s `Expr::Cast` arm
+    /// for the exact table. Same-type casts and any pair touching
+    /// `Bool`/`Str`/`Ptr`/`Array`/`Adt`/`Unit`/`Box`/`Owned` are rejected.
+    Cast { value: Box<Expr>, to: Ty, ty: Ty },
 }
 
 impl Expr {
@@ -276,7 +282,8 @@ impl Expr {
             | Expr::Unbox { ty, .. }
             | Expr::Extern { ty, .. }
             | Expr::Alloc { ty, .. }
-            | Expr::Load { ty, .. } => ty.clone(),
+            | Expr::Load { ty, .. }
+            | Expr::Cast { ty, .. } => ty.clone(),
         }
     }
 }
@@ -985,6 +992,7 @@ fn check_owned_moves<'a>(
             check_owned_moves(ptr, moved, in_function, true)?;
             check_owned_moves(offset, moved, in_function, true)
         }
+        Expr::Cast { value, .. } => check_owned_moves(value, moved, in_function, true),
     }
 }
 
@@ -1677,7 +1685,40 @@ fn validate_expr(
             }
             Ok(())
         }
+        Expr::Cast { value, to, ty } => {
+            validate_expr(value, scope, local_sigs, import_sigs, adt_sigs, in_function)?;
+            let from = value.ty();
+            if !is_supported_cast(&from, to) {
+                return Err(HirError::Semantic(format!(
+                    "in function `{in_function}`: cannot cast {from:?} to {to:?} (only i64/f64/byte conversions are supported)"
+                )));
+            }
+            if *ty != *to {
+                return Err(HirError::Semantic(format!(
+                    "in function `{in_function}`: cast declared as {ty:?}, expected {to:?}"
+                )));
+            }
+            Ok(())
+        }
     }
+}
+
+/// The 6 directed conversions `Expr::Cast` supports (SPEC.md "Native
+/// Primitives, Part 2b"): every ordered pair among `{I64, F64, Byte}`
+/// except the 3 same-type pairs (pointless -- write the value directly).
+/// Any pair involving `Bool`/`Str`/`Ptr`/`Array`/`Adt`/`Unit`/`Box`/
+/// `Owned` is rejected -- `Cast` is a numeric conversion, never a
+/// reinterpret/bitcast escape hatch.
+fn is_supported_cast(from: &Ty, to: &Ty) -> bool {
+    matches!(
+        (from, to),
+        (Ty::I64, Ty::F64)
+            | (Ty::F64, Ty::I64)
+            | (Ty::I64, Ty::Byte)
+            | (Ty::Byte, Ty::I64)
+            | (Ty::F64, Ty::Byte)
+            | (Ty::Byte, Ty::F64)
+    )
 }
 
 /// Whether `ty` may be `Expr::Load`'s `ty` / `Stmt::Store`'s `value` type

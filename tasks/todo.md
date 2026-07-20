@@ -353,7 +353,7 @@ verification per task: `tasks/plan.md`.
 - [x] Task 78: `hir.rs` -- `Ty::Byte` (S)
 - [x] Task 79: `hir.rs` -- `Expr::IntLit` + `BinOp` widen to accept
       `Ty::Byte` (S) -- depends on Task 78
-- [ ] Task 80: `hir.rs`/`lower.rs` -- `Expr::Cast` (M) -- depends on
+- [x] Task 80: `hir.rs`/`lower.rs` -- `Expr::Cast` (M) -- depends on
       Task 78
 - [ ] Task 81: e2e fixtures -- cast round-trip + narrowing wraparound +
       digit-building proof (S) -- depends on Tasks 79-80

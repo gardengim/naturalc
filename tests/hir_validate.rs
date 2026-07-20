@@ -855,6 +855,42 @@ fn byte_and_i64_operands_are_a_mismatched_type_semantic_error() {
 }
 
 #[test]
+fn cast_all_six_supported_pairs_fixture_parses_and_validates() {
+    let json = fixture("cast_all_pairs.nir");
+    hir::parse_module(&json).expect("cast_all_pairs fixture should parse and validate");
+}
+
+#[test]
+fn cast_to_the_same_type_is_a_semantic_error() {
+    let json = fixture("malformed_cast_same_type.nir");
+    let err = hir::parse_module(&json).expect_err("i64 -> i64 cast should be rejected");
+
+    assert!(matches!(err, HirError::Semantic(_)));
+    assert!(err.to_string().contains("cannot cast"));
+}
+
+#[test]
+fn cast_to_each_excluded_type_is_a_semantic_error() {
+    let names = [
+        "malformed_cast_to_bool.nir",
+        "malformed_cast_to_str.nir",
+        "malformed_cast_to_ptr.nir",
+        "malformed_cast_to_unit.nir",
+        "malformed_cast_to_array.nir",
+        "malformed_cast_to_box.nir",
+        "malformed_cast_to_owned.nir",
+        "malformed_cast_to_adt.nir",
+    ];
+    for name in names {
+        let json = fixture(name);
+        let err = hir::parse_module(&json)
+            .expect_err(&format!("{name} should be rejected: cast to an excluded type"));
+        assert!(matches!(err, HirError::Semantic(_)), "{name}");
+        assert!(err.to_string().contains("cannot cast"), "{name}");
+    }
+}
+
+#[test]
 fn kitchen_sink_fixture_using_every_v1_node_kind_parses_and_validates() {
     let json = fixture("kitchen_sink.nir");
     hir::parse_module(&json).expect("kitchen_sink fixture should parse and validate");
