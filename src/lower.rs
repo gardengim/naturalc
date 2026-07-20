@@ -1380,24 +1380,24 @@ fn lower_concat(l: &str, r: &str, instructions: &mut Vec<String>, reg: &mut usiz
 fn binary_instruction(op: BinOp, ty: &Ty, l: &str, r: &str) -> Result<String, LowerError> {
     let llvm_ty = map_ty(ty)?;
     let instr = match (op, ty) {
-        (BinOp::Add, Ty::I64) => format!("add {llvm_ty} {l}, {r}"),
+        (BinOp::Add, Ty::I64 | Ty::Byte) => format!("add {llvm_ty} {l}, {r}"),
         (BinOp::Add, Ty::F64) => format!("fadd {llvm_ty} {l}, {r}"),
-        (BinOp::Sub, Ty::I64) => format!("sub {llvm_ty} {l}, {r}"),
+        (BinOp::Sub, Ty::I64 | Ty::Byte) => format!("sub {llvm_ty} {l}, {r}"),
         (BinOp::Sub, Ty::F64) => format!("fsub {llvm_ty} {l}, {r}"),
-        (BinOp::Mul, Ty::I64) => format!("mul {llvm_ty} {l}, {r}"),
+        (BinOp::Mul, Ty::I64 | Ty::Byte) => format!("mul {llvm_ty} {l}, {r}"),
         (BinOp::Mul, Ty::F64) => format!("fmul {llvm_ty} {l}, {r}"),
-        (BinOp::Div, Ty::I64) => format!("sdiv {llvm_ty} {l}, {r}"),
+        (BinOp::Div, Ty::I64 | Ty::Byte) => format!("sdiv {llvm_ty} {l}, {r}"),
         (BinOp::Div, Ty::F64) => format!("fdiv {llvm_ty} {l}, {r}"),
-        (BinOp::Rem, Ty::I64) => format!("srem {llvm_ty} {l}, {r}"),
+        (BinOp::Rem, Ty::I64 | Ty::Byte) => format!("srem {llvm_ty} {l}, {r}"),
         (BinOp::Rem, Ty::F64) => format!("frem {llvm_ty} {l}, {r}"),
         (BinOp::And, Ty::Bool) => format!("and {llvm_ty} {l}, {r}"),
         (BinOp::Or, Ty::Bool) => format!("or {llvm_ty} {l}, {r}"),
-        (BinOp::Eq, Ty::I64) => format!("icmp eq {llvm_ty} {l}, {r}"),
-        (BinOp::Ne, Ty::I64) => format!("icmp ne {llvm_ty} {l}, {r}"),
-        (BinOp::Lt, Ty::I64) => format!("icmp slt {llvm_ty} {l}, {r}"),
-        (BinOp::Le, Ty::I64) => format!("icmp sle {llvm_ty} {l}, {r}"),
-        (BinOp::Gt, Ty::I64) => format!("icmp sgt {llvm_ty} {l}, {r}"),
-        (BinOp::Ge, Ty::I64) => format!("icmp sge {llvm_ty} {l}, {r}"),
+        (BinOp::Eq, Ty::I64 | Ty::Byte) => format!("icmp eq {llvm_ty} {l}, {r}"),
+        (BinOp::Ne, Ty::I64 | Ty::Byte) => format!("icmp ne {llvm_ty} {l}, {r}"),
+        (BinOp::Lt, Ty::I64 | Ty::Byte) => format!("icmp slt {llvm_ty} {l}, {r}"),
+        (BinOp::Le, Ty::I64 | Ty::Byte) => format!("icmp sle {llvm_ty} {l}, {r}"),
+        (BinOp::Gt, Ty::I64 | Ty::Byte) => format!("icmp sgt {llvm_ty} {l}, {r}"),
+        (BinOp::Ge, Ty::I64 | Ty::Byte) => format!("icmp sge {llvm_ty} {l}, {r}"),
         (BinOp::Eq, Ty::F64) => format!("fcmp oeq {llvm_ty} {l}, {r}"),
         (BinOp::Ne, Ty::F64) => format!("fcmp one {llvm_ty} {l}, {r}"),
         (BinOp::Lt, Ty::F64) => format!("fcmp olt {llvm_ty} {l}, {r}"),
@@ -2607,6 +2607,22 @@ mod tests {
         assert_eq!(
             binary_instruction(BinOp::Lt, &Ty::I64, "%t0", "%t1").unwrap(),
             "icmp slt i64 %t0, %t1"
+        );
+    }
+
+    #[test]
+    fn binary_instruction_selects_expected_opcodes_for_byte() {
+        assert_eq!(
+            binary_instruction(BinOp::Add, &Ty::Byte, "%t0", "%t1").unwrap(),
+            "add i8 %t0, %t1"
+        );
+        assert_eq!(
+            binary_instruction(BinOp::Div, &Ty::Byte, "%t0", "%t1").unwrap(),
+            "sdiv i8 %t0, %t1"
+        );
+        assert_eq!(
+            binary_instruction(BinOp::Lt, &Ty::Byte, "%t0", "%t1").unwrap(),
+            "icmp slt i8 %t0, %t1"
         );
     }
 

@@ -831,6 +831,30 @@ fn ty_byte_is_representable_as_a_param_return_array_element_and_adt_field() {
 }
 
 #[test]
+fn byte_arithmetic_and_comparison_fixture_parses_and_validates() {
+    let json = fixture("byte_arithmetic.nir");
+    hir::parse_module(&json).expect("byte_arithmetic fixture should parse and validate");
+}
+
+#[test]
+fn byte_literal_out_of_range_is_a_semantic_error() {
+    let json = fixture("malformed_byte_literal_out_of_range.nir");
+    let err = hir::parse_module(&json).expect_err("byte literal 200 should be out of i8 range");
+
+    assert!(matches!(err, HirError::Semantic(_)));
+    assert!(err.to_string().contains("out of range"));
+}
+
+#[test]
+fn byte_and_i64_operands_are_a_mismatched_type_semantic_error() {
+    let json = fixture("malformed_byte_i64_mismatch.nir");
+    let err = hir::parse_module(&json).expect_err("byte + i64 operands should be mismatched types");
+
+    assert!(matches!(err, HirError::Semantic(_)));
+    assert!(err.to_string().contains("mismatched types"));
+}
+
+#[test]
 fn kitchen_sink_fixture_using_every_v1_node_kind_parses_and_validates() {
     let json = fixture("kitchen_sink.nir");
     hir::parse_module(&json).expect("kitchen_sink fixture should parse and validate");

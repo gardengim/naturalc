@@ -1,0 +1,42 @@
+{
+  "name": "byte_arithmetic",
+  "exports": [],
+  "imports": [],
+  "functions": [
+    {
+      "name": "main",
+      "params": [],
+      "ret_ty": "i64",
+      "body": [
+        {
+          "kind": "let",
+          "name": "sum",
+          "ty": "byte",
+          "value": {
+            "kind": "binary",
+            "op": "add",
+            "lhs": { "kind": "int_lit", "value": 100, "ty": "byte" },
+            "rhs": { "kind": "int_lit", "value": 27, "ty": "byte" },
+            "ty": "byte"
+          }
+        },
+        {
+          "kind": "let",
+          "name": "is_less",
+          "ty": "bool",
+          "value": {
+            "kind": "binary",
+            "op": "lt",
+            "lhs": { "kind": "var", "name": "sum", "ty": "byte" },
+            "rhs": { "kind": "int_lit", "value": -1, "ty": "byte" },
+            "ty": "bool"
+          }
+        },
+        {
+          "kind": "return",
+          "value": { "kind": "int_lit", "value": 0, "ty": "i64" }
+        }
+      ]
+    }
+  ]
+}

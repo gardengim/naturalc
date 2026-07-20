@@ -4212,17 +4212,17 @@ pairing rationale Task 74 used for `Load`+`Store`:
   cast one side explicitly first (Task 80).
 
 **Acceptance criteria:**
-- [ ] `Expr::IntLit { ty: Ty::Byte, value }` validates when `value` fits
+- [x] `Expr::IntLit { ty: Ty::Byte, value }` validates when `value` fits
       `-128..=127`; an out-of-range value is a distinct semantic error
       with its own malformed-fixture test
-- [ ] Each arithmetic `BinOp` and each comparison `BinOp` validates for
+- [x] Each arithmetic `BinOp` and each comparison `BinOp` validates for
       two `Byte`-typed operands, producing `Byte` (arithmetic) or `Bool`
       (comparison) -- a lowering test per operator group for `Byte`
       (mirrors the existing `I64`/`F64` operator tests, not one test per
       individual operator)
-- [ ] Mismatched-type `Byte`/`I64` operands still rejected (existing
+- [x] Mismatched-type `Byte`/`I64` operands still rejected (existing
       check, prove it still fires for this new type combination)
-- [ ] `cargo test` offline-green; clippy clean
+- [x] `cargo test` offline-green; clippy clean
 
 **Dependencies:** Task 78.
 **Files likely touched:** `src/hir.rs`, `src/lower.rs`,

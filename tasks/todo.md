@@ -351,7 +351,7 @@ all `I64`/`F64`/`Byte` pairs. Details, acceptance criteria, and
 verification per task: `tasks/plan.md`.
 
 - [x] Task 78: `hir.rs` -- `Ty::Byte` (S)
-- [ ] Task 79: `hir.rs` -- `Expr::IntLit` + `BinOp` widen to accept
+- [x] Task 79: `hir.rs` -- `Expr::IntLit` + `BinOp` widen to accept
       `Ty::Byte` (S) -- depends on Task 78
 - [ ] Task 80: `hir.rs`/`lower.rs` -- `Expr::Cast` (M) -- depends on
       Task 78

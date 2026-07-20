@@ -1219,8 +1219,16 @@ fn validate_expr(
     in_function: &str,
 ) -> Result<(), HirError> {
     match expr {
+        Expr::IntLit { ty, value } if *ty == Ty::Byte => {
+            if !(-128..=127).contains(value) {
+                return Err(HirError::Semantic(format!(
+                    "in function `{in_function}`: byte literal value {value} out of range for i8 (-128..=127)"
+                )));
+            }
+            Ok(())
+        }
         Expr::IntLit { ty, .. } if *ty != Ty::I64 => Err(HirError::Semantic(format!(
-            "in function `{in_function}`: integer literal declared as {ty:?}, expected i64"
+            "in function `{in_function}`: integer literal declared as {ty:?}, expected i64 or byte"
         ))),
         Expr::IntLit { .. } => Ok(()),
         Expr::FloatLit { ty, .. } if *ty != Ty::F64 => Err(HirError::Semantic(format!(
@@ -1341,7 +1349,7 @@ fn validate_expr(
 
             let expected_result_ty = match op {
                 BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem => {
-                    if !matches!(lhs_ty, Ty::I64 | Ty::F64) {
+                    if !matches!(lhs_ty, Ty::I64 | Ty::F64 | Ty::Byte) {
                         return Err(HirError::Semantic(format!(
                             "in function `{in_function}`: `{op:?}` requires numeric operands, got {lhs_ty:?}"
                         )));
@@ -1349,7 +1357,7 @@ fn validate_expr(
                     lhs_ty
                 }
                 BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
-                    if !matches!(lhs_ty, Ty::I64 | Ty::F64 | Ty::Str) {
+                    if !matches!(lhs_ty, Ty::I64 | Ty::F64 | Ty::Str | Ty::Byte) {
                         return Err(HirError::Semantic(format!(
                             "in function `{in_function}`: `{op:?}` requires numeric or str operands, got {lhs_ty:?}"
                         )));
