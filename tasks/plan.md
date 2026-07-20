@@ -4358,6 +4358,248 @@ Task 81's e2e fixture, small enough to read as a few-shot example.
 
 ---
 
+## Phase 23: Native Primitives, Part 1b + Part 4b -- variadic extern + relocate `to_str` (post-MVP; SPEC "Native Primitives, Part 1b"/"Part 4b", proposed 2026-07-20)
+
+Two SPEC sections landing together: Part 1b (`Ty::Ptr` extern-
+representability, `Expr::Extern`'s new `variadic_args` field,
+`Expr::Cast`'s `Ptr<->Str` widening) and Part 4b (relocating `to_str`
+out of the compiler into `lib/std/string.nir`, removing
+`TO_STR_INTRINSIC` entirely). Part 1b's `variadic_args` need was
+confirmed empirically before design: a non-variadic `declare`/`call` to
+`snprintf` with a `double` argument silently corrupts it (prints
+`0.000000` instead of `3.14159`); a fully-variadic zero-fixed-param
+declare/call segfaults; only a fixed-prototype-prefix + trailing `...`
+is correct. Details, acceptance criteria, and boundaries per task:
+`SPEC.md`'s "Native Primitives, Part 1b" and "Part 4b" sections.
+
+## Task 83: `hir.rs` -- widen `is_extern_representable` to include `Ty::Ptr`
+
+**Description:** `is_extern_representable` (`src/hir.rs`) currently
+matches `I64 | F64 | Bool | Str | Unit`. Add `Ty::Ptr` -- same C ABI
+clarity as `Str` (both are LLVM `ptr`), just never added because
+`Ty::Ptr` (Part 2) postdates `Expr::Extern` (Part 1).
+
+**Acceptance criteria:**
+- [ ] `Ty::Ptr` is accepted as an `Expr::Extern` param type and return
+      type -- a test extending the existing extern-type-restriction
+      coverage with a `Ptr` case
+- [ ] `cargo test` offline-green; clippy clean
+
+**Dependencies:** None.
+**Files likely touched:** `src/hir.rs`, `tests/hir_validate.rs`.
+**Estimated scope:** S
+
+---
+
+## Task 84: `hir.rs`/`lower.rs` -- widen `Expr::Cast` to accept `Ptr<->Str`
+
+**Description:** Add `(Ty::Ptr, Ty::Str)` and `(Ty::Str, Ty::Ptr)` to
+`is_supported_cast`'s allowed pairs (`src/hir.rs`, from Part 2b).
+Lowering: both map to the identical LLVM type (`ptr`) -- no instruction
+emitted at all, `Expr::Cast`'s lowering arm returns the inner operand
+directly for this pair (contrast with every numeric pair, which always
+emits `sitofp`/`fptosi`/`trunc`/`sext`).
+
+**Acceptance criteria:**
+- [ ] `Ptr -> Str` and `Str -> Ptr` casts validate
+- [ ] `lower.rs` emits no conversion instruction for this pair -- a
+      lowering test asserting the destination register is the source
+      operand itself, not a fresh instruction
+- [ ] `cargo test` offline-green; clippy clean
+
+**Dependencies:** None (independent of Task 83).
+**Files likely touched:** `src/hir.rs`, `src/lower.rs`,
+`tests/hir_validate.rs`.
+**Estimated scope:** S
+
+---
+
+## Task 85: `hir.rs`/`lower.rs` -- `Expr::Extern` gains `variadic_args`
+
+**Description:** New field `variadic_args: Vec<Expr>` on
+`Expr::Extern`, `#[serde(default)]` so every existing `extern` call
+(fixtures, `lib/std/math.nir`, `lib/std/io.nir`) needs zero changes --
+empty by default, byte-identical codegen to today. Each `variadic_args`
+entry validates like any other expression and must satisfy
+`is_extern_representable` (reusing Task 83's widened function -- a
+`Ptr` variadic arg is legal too). `declare_extern` (`src/lower.rs`)
+tracks a per-symbol "has a variadic tail" bool alongside `param_tys`/
+`ty`, enforcing the same "one declared signature per symbol"
+consistency it already does. Emits `declare {ret} @symbol(fixed_types,
+...)` when non-empty, plain `declare {ret} @symbol(fixed_types)` when
+empty (today's behavior); call site emits LLVM's explicit function-type
+call syntax (`call {ret} (fixed_types, ...) @symbol(fixed_args,
+variadic_args)`) only when `variadic_args` is non-empty.
+
+**Acceptance criteria:**
+- [ ] `variadic_args` defaults to empty; every pre-existing `extern`
+      fixture/lib file parses, validates, and lowers identically (no
+      `.ll` diff for a zero-variadic-arg call)
+- [ ] A non-empty `variadic_args` call validates each entry against
+      `is_extern_representable`
+- [ ] `lower.rs` emits the correct `declare`/`call` syntax for a
+      variadic call -- a lowering test asserting the exact `declare i32
+      @snprintf(ptr, i64, ptr, ...)` / `call i32 (ptr, i64, ptr, ...)
+      @snprintf(...)` shape
+- [ ] Calling the same symbol once with and once without
+      `variadic_args` (or with differing fixed `param_tys`/`ty`) is a
+      distinct `LowerError`, extending the existing "two different
+      signatures" test
+- [ ] An e2e fixture calls `snprintf` with a real `f64` variadic
+      argument and asserts correct (not corrupted, not crashed) output
+- [ ] `cargo test` offline-green; clippy clean
+
+**Dependencies:** None (independent of Tasks 83/84; Task 87 combines
+all three for real use, but this task's own tests don't need them).
+**Files likely touched:** `src/hir.rs`, `src/lower.rs`,
+`tests/hir_validate.rs`, `tests/fixtures/*`, `tests/e2e_backend.rs`.
+**Estimated scope:** M
+
+---
+
+## Task 86: `lib/std/string.nir` -- `int_to_str` + `bool_to_str`
+
+**Description:** New library module, mirroring `lib/std/math.nir`'s/
+`lib/std/io.nir`'s shape.
+- `bool_to_str(b: bool) -> str`: `cond_jump` on `b` to two labels, each
+  `return`ing a `str_lit` (`"true"`/`"false"`). No new primitives
+  needed.
+- `int_to_str(n: i64) -> str`: real digit-building, two passes.
+  1. Special-case `n == 0` -> `return "0"` directly.
+  2. Count digits via a `goto`-style loop (`Stmt::Label`/`Jump`/
+     `CondJump`, same primitives `lib/std/math.nir`'s `min_i64`/
+     `max_i64` use): repeatedly `n / 10` (truncates toward zero,
+     terminates correctly even for `i64::MIN` -- no `abs(n)` needed,
+     which would overflow) until `0`, counting iterations.
+  3. `alloc(digit_count + (is_negative ? 1 : 0) + 1)` (+1 null
+     terminator).
+  4. If negative, `store` `'-'` (byte `45`) at offset `0`.
+  5. Second loop: extract digits from the least-significant end (`n %
+     10`, negating only the single digit, never `n` itself), `Cast`
+     each `+ 48` (ASCII) down to `Byte`, `store` at a decreasing
+     offset.
+  6. `store` a `0` byte (null terminator) at the final offset.
+  7. `return` the buffer, `Cast` from `Ty::Ptr` to `Ty::Str` (Task 84).
+
+**Acceptance criteria:**
+- [ ] `bool_to_str(true)`/`bool_to_str(false)` fixture-tested (validate
+      + e2e, asserting `"true"`/`"false"` stdout)
+- [ ] `int_to_str` fixture-tested for `0`, a positive multi-digit
+      value, a negative multi-digit value, and `i64::MIN` specifically
+      -- e2e asserting exact stdout for each
+- [ ] `cargo test` offline-green; clippy clean
+
+**Dependencies:** Task 84 (`Ptr -> Str` cast for both functions'
+returns).
+**Files likely touched:** `lib/std/string.nir` (new), `tests/fixtures/*`,
+`tests/hir_validate.rs`, `tests/e2e_backend.rs`.
+**Estimated scope:** L
+
+---
+
+## Task 87: `lib/std/string.nir` -- `float_to_str` via variadic `extern snprintf`
+
+**Description:** `float_to_str(x: f64) -> str`: `alloc` a fixed 64-byte
+buffer (matching today's `TO_STR_BUFFER_SIZE` constant in `lower.rs`,
+retired by Task 88), call `extern snprintf` with `args: [buf, 64,
+fmt_str]`, `param_tys: [ptr, i64, str]`, `variadic_args: [x]` (the
+`f64` value -- Task 85's field, exercised for real here), `ty: i64`
+(snprintf's return, ignored). `fmt_str` is an ordinary `str_lit`
+`"%f"`. Returns the buffer, `Cast` `Ptr -> Str`.
+
+**Acceptance criteria:**
+- [ ] `float_to_str` fixture-tested (validate + e2e) for a positive and
+      a negative value, asserting exact `%f`-formatted stdout (6
+      fractional digits, matching `snprintf`'s own default -- same
+      output today's intrinsic already produces)
+- [ ] `cargo test` offline-green; clippy clean
+
+**Dependencies:** Tasks 83 (`Ptr` extern-representable), 84 (`Ptr ->
+Str` cast), 85 (`variadic_args`).
+**Files likely touched:** `lib/std/string.nir`, `tests/fixtures/*`,
+`tests/e2e_backend.rs`.
+**Estimated scope:** S
+
+---
+
+## Task 88: remove `TO_STR_INTRINSIC`; migrate every fixture/test
+
+**Description:** Delete `TO_STR_INTRINSIC`'s special-cased validation
+(`src/hir.rs`) and codegen (`lower_to_str_materialized` in
+`src/lower.rs`) entirely -- same "lift the restriction, remove the
+compiler-hardcoded path" shape as Part 4a's Task 64/65. Every fixture
+currently calling `to_str` needs its `imports`/`call` updated:
+`{"kind": "call", "callee": "to_str", "args": [x], "ty": "str"}`
+becomes an `imports` entry for whichever of `int_to_str`/`float_to_str`/
+`bool_to_str` matches `x`'s static type, plus the call site renamed
+accordingly -- same mechanical migration pattern Task 68 used for Part
+4a's `print`/`exit`.
+
+**Acceptance criteria:**
+- [ ] `TO_STR_INTRINSIC` and its dedicated validation/codegen paths are
+      gone from `hir.rs`/`lower.rs`
+- [ ] Every fixture/test previously calling `to_str` now imports and
+      calls the correct `lib/std/string.nir` function; full test suite
+      still passes with no behavior change in any test's asserted
+      output
+- [ ] `cargo test` offline-green; clippy clean
+
+**Dependencies:** Tasks 86, 87.
+**Files likely touched:** `src/hir.rs`, `src/lower.rs`, every fixture
+using `to_str`, `tests/hir_validate.rs`, `tests/e2e_backend.rs`.
+**Estimated scope:** L
+
+---
+
+## Checkpoint AG: Native Primitives Part 1b/4b backend complete
+
+- [ ] All of Tasks 83-88's acceptance criteria checked off
+- [ ] `cargo test` offline-green; clippy clean
+- [ ] Every new/changed lowering path (`Ptr`-representable extern,
+      `Ptr<->Str` cast, variadic extern calls, `int_to_str`/
+      `float_to_str`/`bool_to_str`) has a dedicated test
+- [ ] Human review before touching `SYSTEM_PROMPT`
+
+---
+
+## Task 89: `SYSTEM_PROMPT` update for the `to_str` relocation + `Expr::Extern`'s widening
+
+**Description:** Remove `to_str`'s intrinsic documentation entirely;
+document `int_to_str`/`float_to_str`/`bool_to_str` as ordinary
+`lib/std/string.nir`-provided functions (same doc shape as `print`/
+`exit`'s Part 4a relocation), plus `Expr::Extern`'s widened `Ptr`
+representability and new `variadic_args` field, plus `Expr::Cast`'s
+`Ptr<->Str` pair. Update every few-shot example currently using
+`to_str` to use the new functions instead.
+
+**Acceptance criteria:**
+- [ ] `SYSTEM_PROMPT` has no remaining reference to `to_str` as a
+      built-in intrinsic
+- [ ] `int_to_str`/`float_to_str`/`bool_to_str` documented with
+      `imports` usage, matching `print`/`exit`'s existing doc shape
+- [ ] `Expr::Extern`'s doc text covers `variadic_args` and the widened
+      `Ptr` param/return acceptance
+- [ ] `prompt.rs`'s no-wildcard-match / envelope-validity tests pass
+- [ ] `cargo test` offline-green; clippy clean
+
+**Dependencies:** Checkpoint AG.
+**Files likely touched:** `src/frontend/prompt.rs`.
+**Estimated scope:** M
+
+---
+
+## Checkpoint AH: Native Primitives Part 1b/4b complete
+
+- [ ] All SPEC.md "Native Primitives, Part 1b"/"Part 4b" acceptance
+      criteria met
+- [ ] `cargo test` offline-green; clippy clean
+- [ ] Live check recommended (user-run) -- this phase changes what the
+      model must emit for every existing `to_str` use case, so a real
+      end-to-end run against a live model is higher-value here than for
+      a pure-backend-only phase
+
+---
+
 ## Risks and Mitigations
 
 **Biggest open risk: prompt engineering and LLM usage optimization.** Every

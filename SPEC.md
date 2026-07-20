@@ -2134,6 +2134,85 @@ resolution machinery ahead of need. This stopped being sufficient the
 day a library needs to link a library clang doesn't pull in for free --
 see "Native Primitives, Part 5" below, which resolves it via `-l`/`-L`.
 
+## Native Primitives, Part 1b: `Ty::Ptr` extern-representability + variadic `extern` calls (Proposed 2026-07-20, unblocks Part 4b)
+
+**Objective:** two small widenings to `Expr::Extern`, both surfaced
+while designing Part 4b's `to_str` relocation (below) -- `float_to_str`
+needs to call `snprintf`, which takes a raw buffer pointer and is a
+genuinely variadic C function, and neither is possible with
+`Expr::Extern` as Part 1 shipped it.
+
+1. **`is_extern_representable` widens to include `Ty::Ptr`.** `Ty::Ptr`
+   (Part 2) postdates `Expr::Extern` (Part 1) and was simply never
+   added to the representable-type list -- it has exactly the same C
+   ABI clarity as `Ty::Str` (both are LLVM `ptr`), so this is not a new
+   design question, just closing a gap left by phase ordering.
+2. **New field `variadic_args: Vec<Expr>` on `Expr::Extern`**,
+   `#[serde(default)]` (empty by default -- every existing `extern` call
+   site needs zero changes, byte-identical codegen). Calling a truly
+   variadic C function (like `snprintf`) through `Expr::Extern`'s
+   existing fixed-arity, non-variadic `declare`/`call` lowering is not
+   merely unsupported -- it is **silently wrong**. Confirmed empirically
+   with three hand-written `.ll` files calling `snprintf(buf, size, fmt,
+   3.14159)`:
+   - Non-variadic `declare i32 @snprintf(ptr, i64, ptr, double)` +
+     matching `call`: **corrupts the float argument** -- printed
+     `0.000000` instead of `3.14159`.
+   - Fully-variadic `declare i32 @snprintf(...)` + `call i32 (...)
+     @snprintf(...)` (zero fixed prototype params): **segfaults**.
+   - Fixed-prototype-prefix + trailing `...`
+     (`declare i32 @snprintf(ptr, i64, ptr, ...)` + `call i32 (ptr, i64,
+     ptr, ...) @snprintf(...)`): **correct** -- printed `3.141590`.
+
+   This matches the well-known x86-64/AArch64 C ABI rule that a
+   variadic call site's calling convention (which registers floating
+   args land in, how the callee knows how many) depends on the call
+   being typed as variadic with the correct fixed-prototype prefix --
+   there is no way to infer this from a flat argument list, the split
+   must be explicit in the HIR.
+
+   `declare_extern` (`src/lower.rs`) tracks a per-symbol "has a variadic
+   tail" bool alongside today's `(param_tys, ty)`, enforced by the same
+   "one declared signature per symbol, else a `LowerError`" consistency
+   check it already does. Each `variadic_args` entry validates like any
+   other expression and must satisfy `is_extern_representable` (so a
+   `Ty::Ptr` variadic argument is legal too, per widening 1 above).
+   Lowering emits `declare {ret} @symbol(fixed_types, ...)` /
+   `call {ret} (fixed_types, ...) @symbol(fixed_args, variadic_args)`
+   only when `variadic_args` is non-empty; empty `variadic_args`
+   produces exactly today's plain `declare`/`call`.
+
+**Acceptance criteria:**
+- [ ] `Ty::Ptr` accepted as an `Expr::Extern` param/return type
+- [ ] `variadic_args` defaults to empty; every pre-existing `extern`
+      fixture/lib file lowers identically (no `.ll` diff)
+- [ ] A non-empty `variadic_args` entry validates against
+      `is_extern_representable`
+- [ ] `lower.rs` emits the correct fixed-prefix + `...` `declare`/`call`
+      shape for a variadic call -- a lowering test asserting the exact
+      instruction text
+- [ ] Calling the same symbol once with and once without
+      `variadic_args` is a distinct `LowerError`
+- [ ] An e2e fixture calls `snprintf` with a real `f64` variadic
+      argument through naturalc's own pipeline and asserts correct
+      (non-corrupted) output -- proves the empirical `.ll` finding above
+      generalizes through real codegen, not just hand-written IR
+- [ ] `cargo test` offline-green; clippy clean
+
+**Boundaries:** does not add a general variadic-function-*definition*
+capability to naturalc itself (a naturalc function still has a fixed
+arity) -- only `Expr::Extern` (calling an *external*, C-ABI variadic
+function) gains this. Does not widen the representable-type set beyond
+adding `Ty::Ptr` -- `Array`/`Adt`/`Owned`/`Box` remain excluded, same
+rationale as Part 1.
+
+**Dependencies:** Part 1 (`Expr::Extern`), Part 2 (`Ty::Ptr`). Unblocks
+Part 4b. **Files likely touched:** `src/hir.rs`
+(`is_extern_representable`, `Expr::Extern`'s new field + validation),
+`src/lower.rs` (`declare_extern`, call-site lowering), `src/frontend/
+prompt.rs`, `tests/hir_validate.rs`, `tests/fixtures/*`,
+`tests/e2e_backend.rs`.
+
 **HIR file extension: `.nir`.** naturalc HIR files (hand-authored or
 frozen-from-a-live-compile) use the `.nir` extension ("natural IR"),
 not bare `.json` -- content format is unchanged (still JSON-serialized
@@ -2504,17 +2583,43 @@ for what stays out anyway).
   lowering, same "never let a type mismatch reach LLVM IR generation"
   posture as every other node kind.
 - **Ask first:** widening `Expr::Cast` to any pair involving `Bool`
-  (e.g. `Bool<->I64`, a common convenience in other languages) or `Ptr`
-  (pointer-integer casts) — real, separate design questions, not
-  silently bundled here since they touch different safety
-  considerations (`Bool`'s two-state invariant; `Ptr`'s already-
-  unchecked-but-opaque status). `Byte` arithmetic overflow behavior
-  (wrap vs. trap) if it ever needs to diverge from `I64`/`F64`'s
-  current (unspecified-at-HIR-level, LLVM-default) behavior.
+  (e.g. `Bool<->I64`, a common convenience in other languages) or a
+  numeric `Ptr` conversion (pointer-integer casts, e.g. `Ptr<->I64`
+  arithmetic) — real, separate design questions, not silently bundled
+  here since they touch different safety considerations (`Bool`'s
+  two-state invariant; `Ptr`'s already-unchecked-but-opaque status).
+  `Byte` arithmetic overflow behavior (wrap vs. trap) if it ever needs
+  to diverge from `I64`/`F64`'s current (unspecified-at-HIR-level,
+  LLVM-default) behavior.
+  - **Resolved 2026-07-20 (Part 1b/Part 4b):** `Ptr<->Str` specifically
+    is now a supported `Cast` pair — see the addendum immediately
+    below. This is *not* the general "Ptr numeric cast" question above,
+    which stays open; `Ptr<->Str` is narrower (both are the identical
+    LLVM `ptr` representation, no numeric reinterpretation involved) and
+    was needed to let `lib/std/string.nir` return a written raw buffer
+    as a real `str` value.
 - **Never:** let `Cast` become a silent reinterpret/bitcast escape hatch
-  between unrelated types (e.g. `Str<->Ptr`) — every supported pair is
-  a genuine numeric conversion with defined semantics, not a type-
-  system bypass.
+  between *unrelated* types — every supported pair is either a genuine
+  numeric conversion with defined semantics, or (as of the `Ptr<->Str`
+  addendum below) two types that are already representation-identical
+  at the LLVM level. `Cast` never bridges two types with genuinely
+  different runtime representations (e.g. `Bool<->Str`, `Array<->Ptr`).
+
+**Addendum, 2026-07-20 (Part 4b): `Expr::Cast` widens to accept
+`Ptr<->Str`.** `Ty::Ptr` and `Ty::Str` both map to the identical LLVM
+type (`ptr`) -- lowering emits no instruction at all for this pair,
+just passes the operand through unchanged (contrast with every numeric
+pair above, which always emits a real conversion instruction). This
+exists so `lib/std/string.nir` (Part 4b, below) can `alloc`/`store` a
+string buffer by hand and return it as a real `Ty::Str` value -- there
+was previously no HIR-level way to do this at all (today's `to_str`
+intrinsic gets away with it only because it's compiler-special-cased
+codegen that bypasses HIR's type system entirely).
+- [ ] `Ptr -> Str` and `Str -> Ptr` casts validate
+- [ ] `lower.rs` emits no conversion instruction for this pair --
+      a lowering test asserting the destination register is the source
+      operand itself, not a fresh instruction
+- [ ] `cargo test` offline-green; clippy clean
 
 **Dependencies:** Part 2 (`Ty::Ptr`/`alloc`/`load`/`store`, for the
 e2e fixture's `Load`/`Store` use and for the byte-size-of-`Ty` table
@@ -2524,34 +2629,79 @@ widening), `src/lower.rs` (byte-size table entry, cast codegen),
 `src/frontend/prompt.rs`, `tests/fixtures/*`, `tests/hir_validate.rs`,
 `tests/e2e_backend.rs`.
 
-## Native Primitives, Part 4b: relocate `to_str`/string ops into `std` (Proposed, blocked on Part 2b)
+## Native Primitives, Part 4b: relocate `to_str`/string ops into `std` (Proposed, unblocked -- Part 2b shipped 2026-07-20)
 
 **Objective:** move `to_str`'s *implementation* (real as of Part 4a, but
 still hand-lowered Rust codegen inside `lower.rs`, same tier as `Box`'s
 `malloc`) out of the compiler entirely and into naturalc source,
 `lib/std/string.nir` -- naturalc's own string handling written in
-naturalc, not compiler-hardcoded, per the project's direction that string
-handling is a native language capability rather than a libc pass-through.
-This is a *relocation* of already-working logic, not inventing string
-ops from scratch (Part 4a did that part). Blocked on **Part 2b**
-(`Ty::Byte` + `Expr::Cast`, above) -- a naturalc-source implementation
-needs byte-level (sub-`i64`) writes to build a decimal string one ASCII
-digit at a time, which Part 2 alone doesn't provide (see Part 2's "Scope
-note" -- it ships raw `alloc`/`load`/`store` for `I64`/`F64`/`Bool`/
-`Ptr`/`Str`/`Array`/`Adt`, not a byte-sized type). Once Part 2b lands,
-`std`'s `to_str` calls `alloc`/`Cast`/`store`/`dealloc` internally
-exactly like any user file could, without redefining any of them;
-`TO_STR_INTRINSIC` is removed from `hir.rs`/`lower.rs` once the `std`
-replacement is proven equivalent.
+naturalc, not compiler-hardcoded, per the project's direction that
+string handling is a native language capability rather than a libc
+pass-through. `TO_STR_INTRINSIC` is removed from `hir.rs`/`lower.rs`
+entirely once the `std` replacement is proven equivalent -- this phase
+relocates all three of `to_str`'s cases (`i64`, `f64`, `bool`), not a
+subset.
+
+Depended on **Part 2b** (`Ty::Byte`/`Expr::Cast`) for the byte-level
+writes `int_to_str` needs, and on **Part 1b** (above -- `Ty::Ptr`
+extern-representability, variadic `extern` calls, and `Expr::Cast`'s
+`Ptr<->Str` widening) for `float_to_str` and for returning any of these
+functions' written buffer as a real `str` value. Both landed 2026-07-20;
+this phase is now unblocked.
+
+- **`int_to_str(n: i64) -> str`** -- genuine digit-building in naturalc
+  source, no `snprintf`/libc formatting involved. Two passes: count
+  digits via repeated truncating division (`n / 10` until `0` --
+  terminates correctly even for `i64::MIN`, since only individual
+  extracted digits are ever negated, never `n` itself, avoiding the
+  negation overflow `i64::MIN` would otherwise hit), `alloc` exactly the
+  right size, then a second pass writing each ASCII digit byte
+  (computed via `I64` arithmetic, `Cast` down to `Byte` right before
+  `store`) at a decreasing offset. `n == 0` is a direct special case.
+- **`float_to_str(x: f64) -> str`** -- relocates the existing `%f`-via-
+  `snprintf` logic verbatim (same output as today's intrinsic, proven
+  equivalent, not a behavior change), now called via `Expr::Extern`
+  with a real `variadic_args: [x]` (Part 1b) into a `lib/std/string.nir`
+  `alloc`'d buffer, returned via the new `Ptr -> Str` cast.
+- **`bool_to_str(b: bool) -> str`** -- trivial, a two-label
+  `cond_jump` each returning a `str_lit`; no byte-level primitives
+  needed at all, this case never depended on Part 2b/1b.
+
+Every existing call site (`{"kind": "call", "callee": "to_str", ...}`)
+migrates to an `imports` entry + ordinary call for whichever of the
+three functions matches the argument's static type -- the same
+mechanical per-fixture migration Part 4a's relocation of `print`/`exit`
+already did.
 
 **Boundaries:** `free`/`dealloc` itself never migrates, regardless of
 what `std` builds on top of it (see "`core` vs `std`" above). This phase
-does not reopen Part 2/3's own design.
+does not reopen Part 2/3's own design, and does not add string
+operations beyond what `to_str` already covers (no new formatting
+verbs, no string-building helpers beyond what these three functions
+need internally).
 
-**Dependencies:** Part 2 (raw `alloc`/load/store). **Files likely
+**Acceptance criteria:**
+- [ ] `lib/std/string.nir` exports `int_to_str`/`float_to_str`/
+      `bool_to_str`, each fixture-tested (validate + e2e) including
+      `int_to_str`'s `0`, a positive value, a negative value, and
+      `i64::MIN` specifically
+- [ ] `TO_STR_INTRINSIC` and its dedicated validation/codegen are
+      removed from `hir.rs`/`lower.rs` entirely
+- [ ] Every fixture/test previously calling the `to_str` intrinsic now
+      imports and calls the matching `lib/std/string.nir` function, with
+      no change in any test's asserted output
+- [ ] `SYSTEM_PROMPT` has no remaining reference to `to_str` as a
+      built-in intrinsic; documents the three `std` functions instead,
+      matching `print`/`exit`'s existing relocated-function doc shape
+- [ ] `cargo test` offline-green; clippy clean
+- [ ] Live check (user-run, recommended): this phase changes what the
+      model must emit for every string-conversion use case, unlike a
+      pure-backend-only phase
+
+**Dependencies:** Part 2b, Part 1b (both shipped). **Files likely
 touched:** `src/hir.rs` (remove `TO_STR_INTRINSIC`), `src/lower.rs`
 (remove its hardcoded codegen), `src/frontend/prompt.rs`, `lib/std/
-string.nir` (new), fixtures using `to_str`.
+string.nir` (new), every fixture using `to_str`.
 
 ## Native Primitives, Part 5: `-l`/`-L`/`-I` and precompiled `.nir`/`.ll` inputs (Proposed)
 

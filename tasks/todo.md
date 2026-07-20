@@ -360,3 +360,36 @@ verification per task: `tasks/plan.md`.
 - [x] **Checkpoint AF:** Part 2b backend complete; every new/changed
       lowering path tested; human review before touching `SYSTEM_PROMPT`
 - [x] Task 82: `SYSTEM_PROMPT` update (M) -- depends on Checkpoint AF
+
+## Phase 23: Native Primitives, Part 1b + Part 4b -- variadic extern + relocate `to_str` (post-MVP; SPEC "Native Primitives, Part 1b"/"Part 4b", proposed 2026-07-20)
+
+Part 1b: widens `is_extern_representable` to include `Ty::Ptr`, adds
+`Expr::Extern`'s `variadic_args` field (needed for a real, ABI-correct
+call to a variadic C function -- confirmed empirically that a non-
+variadic or zero-fixed-param `declare`/`call` both silently corrupt/
+crash), and widens `Expr::Cast` to accept `Ptr<->Str` (a zero-cost
+bitcast, both are LLVM `ptr`). Part 4b: relocates `to_str` out of the
+compiler into `lib/std/string.nir` (`int_to_str`/`float_to_str`/
+`bool_to_str`), removing `TO_STR_INTRINSIC` entirely. Details,
+acceptance criteria, and verification per task: `tasks/plan.md`.
+
+- [ ] Task 83: `hir.rs` -- widen `is_extern_representable` to include
+      `Ty::Ptr` (S)
+- [ ] Task 84: `hir.rs`/`lower.rs` -- widen `Expr::Cast` to accept
+      `Ptr<->Str` (S)
+- [ ] Task 85: `hir.rs`/`lower.rs` -- `Expr::Extern` gains
+      `variadic_args` (M)
+- [ ] Task 86: `lib/std/string.nir` -- `int_to_str` + `bool_to_str` (L)
+      -- depends on Task 84
+- [ ] Task 87: `lib/std/string.nir` -- `float_to_str` via variadic
+      `extern snprintf` (S) -- depends on Tasks 83-85
+- [ ] Task 88: remove `TO_STR_INTRINSIC`; migrate every fixture/test
+      (L) -- depends on Tasks 86-87
+- [ ] **Checkpoint AG:** Part 1b/4b backend complete; every new/changed
+      lowering path tested; human review before touching `SYSTEM_PROMPT`
+- [ ] Task 89: `SYSTEM_PROMPT` update (M) -- depends on Checkpoint AG
+- [ ] **Checkpoint AH:** all SPEC.md "Native Primitives, Part 1b"/
+      "Part 4b" acceptance criteria met; `cargo test` offline-green;
+      clippy clean; live check recommended (user-run) -- this phase
+      changes what the model must emit for every string-conversion
+      use case
