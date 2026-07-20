@@ -32,7 +32,7 @@ cargo clippy -- -D warnings
 cargo run -- examples/fizzbuzz.txt -o fizzbuzz && ./fizzbuzz
 
 # Compile from hand-written HIR JSON directly -- no LLM call, no key needed
-cargo run -- tests/fixtures/hello_world.json -o hello && ./hello
+cargo run -- tests/fixtures/hello_world.nir lib/std/io.nir -o hello && ./hello
 ```
 
 ## Configuring a provider
@@ -63,11 +63,15 @@ naturalc <INPUT>... [-o <OUTPUT>]     compile and link to an executable
   -O <0-3>                optimization level (default: 0)
   --provider <NAME>       claude | openai | gemini (default: auto-detected from env vars)
   --api-key <KEY>         override the provider's env var (prefer the env var when possible)
-  --model <NAME>          override the provider's default model
+  --model <NAME>          override the provider's default model; also
+                          accepts "<provider>/<name>" (e.g.
+                          "gemini/gemini-3-flash-preview") to set both
   --list-models           print known model(s) per provider and exit -- no key or <INPUT> needed
   --effort <LEVEL>        low | medium | high reasoning effort, if the provider supports it
   --no-cache              bypass HIR caching for this invocation
-  -v, --verbose           print pipeline stage timings and token usage
+  -v, --verbose           print pipeline stage timings, each raw model
+                          reply (and thinking trace, where the provider
+                          returns one), per-call and total token usage
 ```
 
 Multiple input files compile as multiple modules, linked together (symbol

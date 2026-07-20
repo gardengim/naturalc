@@ -2,3 +2,8 @@
 /.naturalc
 .env
 /a.out
+
+# Local agent/tooling state -- not part of the project
+/.agents
+/.claude
+/skills-lock.json
