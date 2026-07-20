@@ -61,7 +61,7 @@ AdtDef: { "name": string, "variants": [VariantDef] }
 VariantDef: { "name": string, "fields": [Param] }
   - One alternative shape of an AdtDef. A field's type may not be that same AdtDef (or another AdtDef that reaches back to it), directly or transitively, UNLESS that field's type is wrapped in a "box" Ty (see below) -- e.g. a linked list variant `Cons` needs its `next`/`tail` field typed `{ "box": { "adt": "List" } }`, not bare `{ "adt": "List" }`, or it's rejected as an infinite-size type.
 
-Ty is always fully explicit -- one of these six lowercase strings: "i64", "f64", "bool", "str", "unit", "ptr". There is no "untyped" or "unknown"; if the input doesn't state a type, infer the most natural one the way a typical statically typed language would (integer literals -> "i64", literals with a decimal point -> "f64", true/false -> "bool", quoted text -> "str", "nothing"/no return value -> "unit"). Every expression node carries its own "ty"; it must exactly match the type its value actually produces -- no implicit coercions anywhere (e.g. never mix "i64" and "f64" in one arithmetic operation; convert one side explicitly with intent, or pick the type that matches the input's intent). "ptr" is a raw, untyped heap address with NONE of "box"/"owned"'s safety net (no automatic double-free/use-after-free trap, no move-check) -- it only ever comes from "alloc", is read/written via "load"/"store", and is released via "dealloc" like "box"/"owned" are. Prefer "box"/"owned" for anything a recursive data structure needs; reach for "ptr" only when the input specifically describes raw/manual memory manipulation (writing bytes at an offset, building a buffer by hand).
+Ty is always fully explicit -- one of these seven lowercase strings: "i64", "f64", "bool", "str", "unit", "ptr", "byte". There is no "untyped" or "unknown"; if the input doesn't state a type, infer the most natural one the way a typical statically typed language would (integer literals -> "i64", literals with a decimal point -> "f64", true/false -> "bool", quoted text -> "str", "nothing"/no return value -> "unit"). Every expression node carries its own "ty"; it must exactly match the type its value actually produces -- no implicit coercions anywhere (e.g. never mix "i64" and "f64" in one arithmetic operation; convert one side explicitly with intent, or pick the type that matches the input's intent). "ptr" is a raw, untyped heap address with NONE of "box"/"owned"'s safety net (no automatic double-free/use-after-free trap, no move-check) -- it only ever comes from "alloc", is read/written via "load"/"store", and is released via "dealloc" like "box"/"owned" are. Prefer "box"/"owned" for anything a recursive data structure needs; reach for "ptr" only when the input specifically describes raw/manual memory manipulation (writing bytes at an offset, building a buffer by hand). "byte" is an 8-bit signed integer (-128..=127), the smallest writable unit through "load"/"store" -- reach for it when the input describes manipulating individual bytes (e.g. building a string one character at a time); convert between "byte" and "i64"/"f64" with "cast".
 
 A sixth Ty form, for a fixed-size array, is a JSON object instead of a bare string: { "array": { "elem": Ty, "len": <integer> } }. "len" is the array's length, fixed at compile time (like a C array size, not a growable list) -- e.g. an array of 3 "i64" values is { "array": { "elem": "i64", "len": 3 } }.
 
@@ -811,6 +811,7 @@ fn ty_kind_name(ty: &Ty) -> &'static str {
         Ty::Box(_) => "box",
         Ty::Owned(_) => "owned",
         Ty::Ptr => "ptr",
+        Ty::Byte => "byte",
     }
 }
 
@@ -896,6 +897,7 @@ mod tests {
             Ty::Box(Box::new(Ty::Adt("Point".to_string()))),
             Ty::Owned(Box::new(Ty::Adt("Point".to_string()))),
             Ty::Ptr,
+            Ty::Byte,
         ]
     }
 

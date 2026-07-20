@@ -4180,13 +4180,13 @@ table (1 byte) and `prompt.rs`'s `ty_kind_name`/doc-string list also add
 matching how Task 72 actually landed.
 
 **Acceptance criteria:**
-- [ ] `Ty::Byte` parses/round-trips as the bare string `"byte"`
-- [ ] A function param/return, `let` binding, array element, and ADT
+- [x] `Ty::Byte` parses/round-trips as the bare string `"byte"`
+- [x] A function param/return, `let` binding, array element, and ADT
       field typed `Ty::Byte` all parse and validate successfully
-- [ ] `lower.rs` maps `Ty::Byte` to LLVM `i8` with byte-size 1 (used by
+- [x] `lower.rs` maps `Ty::Byte` to LLVM `i8` with byte-size 1 (used by
       the existing ADT-packing/`Load`/`Store` size logic -- no new
       codegen shape, just a new entry in existing tables)
-- [ ] `cargo test` offline-green; clippy clean
+- [x] `cargo test` offline-green; clippy clean
 
 **Dependencies:** None.
 **Files likely touched:** `src/hir.rs`, `src/lower.rs`,

@@ -93,6 +93,13 @@ pub enum Ty {
     /// `dealloc` (which calls libc `free` directly for this type, with no
     /// header-word check -- there is no header to check).
     Ptr,
+    /// An `i8`-width signed integer (SPEC.md "Native Primitives, Part
+    /// 2b"). Same tier as `I64`/`F64`/`Bool` -- a plain scalar, not a
+    /// pointer -- added to give `Expr::Load`/`Stmt::Store` a byte-sized
+    /// value type, which naturalc-source string building (`to_str`,
+    /// eventually relocated to `std` in Part 4b) needs to write one ASCII
+    /// digit at a time.
+    Byte,
 }
 
 /// A binary operator. Arithmetic operators (`Add`..`Rem`) require operands

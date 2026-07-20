@@ -1720,7 +1720,7 @@ fn expr_uses_box(expr: &Expr) -> bool {
 fn ty_byte_size(ty: &Ty, adt_defs: &HashMap<String, AdtDef>) -> Result<u32, LowerError> {
     match ty {
         Ty::I64 | Ty::F64 | Ty::Str | Ty::Box(_) | Ty::Owned(_) | Ty::Ptr => Ok(8),
-        Ty::Bool => Ok(1),
+        Ty::Bool | Ty::Byte => Ok(1),
         Ty::Unit => Ok(0),
         Ty::Array { elem, len } => checked_layout_mul(
             *len,
@@ -1813,6 +1813,7 @@ fn map_ty(ty: &Ty) -> Result<String, LowerError> {
         Ty::I64 => Ok("i64".to_string()),
         Ty::F64 => Ok("double".to_string()),
         Ty::Bool => Ok("i1".to_string()),
+        Ty::Byte => Ok("i8".to_string()),
         Ty::Str => Ok("ptr".to_string()),
         Ty::Unit => Ok("void".to_string()),
         Ty::Array { elem, len } => Ok(format!("[{len} x {}]", map_ty(elem)?)),

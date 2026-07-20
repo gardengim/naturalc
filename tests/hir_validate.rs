@@ -820,6 +820,17 @@ fn ty_ptr_is_representable_as_a_param_return_array_element_and_adt_field() {
 }
 
 #[test]
+fn ty_byte_is_representable_as_a_param_return_array_element_and_adt_field() {
+    // SPEC.md "Native Primitives, Part 2b": `Ty::Byte` is an i8-width
+    // scalar, same tier as `I64`/`F64`/`Bool` -- this only proves it's
+    // representable everywhere any other scalar `Ty` already is; no
+    // `Expr` produces a computed one yet (that's `Expr::IntLit`/
+    // `Expr::Cast`, later tasks).
+    let json = fixture("byte_ty.nir");
+    hir::parse_module(&json).expect("a byte param/return/array-elem/adt-field should validate");
+}
+
+#[test]
 fn kitchen_sink_fixture_using_every_v1_node_kind_parses_and_validates() {
     let json = fixture("kitchen_sink.nir");
     hir::parse_module(&json).expect("kitchen_sink fixture should parse and validate");

@@ -1,0 +1,66 @@
+{
+  "name": "byte_ty",
+  "adts": [
+    {
+      "name": "Holder",
+      "variants": [
+        { "name": "Holder", "fields": [ { "name": "b", "ty": "byte" } ] }
+      ]
+    }
+  ],
+  "functions": [
+    {
+      "name": "identity",
+      "params": [ { "name": "b", "ty": "byte" } ],
+      "ret_ty": "byte",
+      "body": [
+        { "kind": "return", "value": { "kind": "var", "name": "b", "ty": "byte" } }
+      ]
+    },
+    {
+      "name": "pair",
+      "params": [ { "name": "b", "ty": "byte" } ],
+      "ret_ty": { "array": { "elem": "byte", "len": 2 } },
+      "body": [
+        {
+          "kind": "return",
+          "value": {
+            "kind": "array_lit",
+            "elements": [
+              { "kind": "var", "name": "b", "ty": "byte" },
+              { "kind": "var", "name": "b", "ty": "byte" }
+            ],
+            "ty": { "array": { "elem": "byte", "len": 2 } }
+          }
+        }
+      ]
+    },
+    {
+      "name": "wrap",
+      "params": [ { "name": "b", "ty": "byte" } ],
+      "ret_ty": { "adt": "Holder" },
+      "body": [
+        {
+          "kind": "return",
+          "value": {
+            "kind": "adt_lit",
+            "adt": "Holder",
+            "variant": "Holder",
+            "fields": [
+              { "name": "b", "value": { "kind": "var", "name": "b", "ty": "byte" } }
+            ],
+            "ty": { "adt": "Holder" }
+          }
+        }
+      ]
+    },
+    {
+      "name": "main",
+      "params": [],
+      "ret_ty": "i64",
+      "body": [
+        { "kind": "return", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } }
+      ]
+    }
+  ]
+}
