@@ -8,6 +8,13 @@
         "str"
       ],
       "ret_ty": "unit"
+    },
+    {
+      "name": "int_to_str",
+      "params": [
+        "i64"
+      ],
+      "ret_ty": "str"
     }
   ],
   "functions": [
@@ -220,7 +227,7 @@
             "args": [
               {
                 "kind": "call",
-                "callee": "to_str",
+                "callee": "int_to_str",
                 "args": [
                   {
                     "kind": "index",
@@ -271,7 +278,7 @@
             "args": [
               {
                 "kind": "call",
-                "callee": "to_str",
+                "callee": "int_to_str",
                 "args": [
                   {
                     "kind": "index",
@@ -322,7 +329,7 @@
             "args": [
               {
                 "kind": "call",
-                "callee": "to_str",
+                "callee": "int_to_str",
                 "args": [
                   {
                     "kind": "index",

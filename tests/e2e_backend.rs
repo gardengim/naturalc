@@ -44,6 +44,9 @@ fn compile_fixture(fixture_name: &str) -> Option<std::path::PathBuf> {
     if imports_std("exit") {
         irs.push(lower_std_lib("process"));
     }
+    if imports_std("int_to_str") || imports_std("float_to_str") || imports_std("bool_to_str") {
+        irs.push(lower_std_lib("string"));
+    }
 
     let output_path = std::env::temp_dir().join(format!(
         "naturalc-e2e-{}-{}",
@@ -711,6 +714,7 @@ fn lib_std_math_json_library_links_against_a_caller_module_and_runs_correctly() 
     let run = Command::new(env!("CARGO_BIN_EXE_naturalc"))
         .arg("lib/std/math.nir")
         .arg("lib/std/io.nir")
+        .arg("lib/std/string.nir")
         .arg("tests/fixtures/math_lib_caller.nir")
         .arg("-o")
         .arg(&output_path)

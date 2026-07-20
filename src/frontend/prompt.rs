@@ -146,7 +146,7 @@ Example -- input: "Add two numbers and print the result." (ambiguous: no numbers
   "hir": {
     "name": "main",
     "exports": [],
-    "imports": [ { "name": "print", "params": [ "str" ], "ret_ty": "unit" } ],
+    "imports": [ { "name": "print", "params": [ "str" ], "ret_ty": "unit" }, { "name": "int_to_str", "params": [ "i64" ], "ret_ty": "str" } ],
     "functions": [
       {
         "name": "main",
@@ -154,7 +154,7 @@ Example -- input: "Add two numbers and print the result." (ambiguous: no numbers
         "ret_ty": "i64",
         "body": [
           { "kind": "let", "name": "sum", "ty": "i64", "value": { "kind": "binary", "op": "add", "lhs": { "kind": "int_lit", "value": 2, "ty": "i64" }, "rhs": { "kind": "int_lit", "value": 3, "ty": "i64" }, "ty": "i64" } },
-          { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "call", "callee": "to_str", "args": [ { "kind": "var", "name": "sum", "ty": "i64" } ], "ty": "str" } ], "ty": "unit" } },
+          { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "call", "callee": "int_to_str", "args": [ { "kind": "var", "name": "sum", "ty": "i64" } ], "ty": "str" } ], "ty": "unit" } },
           { "kind": "return", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } }
         ]
       }
@@ -168,16 +168,16 @@ Example -- input: "Print the negative of 5, and print the opposite of true." (sh
   "hir": {
     "name": "main",
     "exports": [],
-    "imports": [ { "name": "print", "params": [ "str" ], "ret_ty": "unit" } ],
+    "imports": [ { "name": "print", "params": [ "str" ], "ret_ty": "unit" }, { "name": "int_to_str", "params": [ "i64" ], "ret_ty": "str" }, { "name": "bool_to_str", "params": [ "bool" ], "ret_ty": "str" } ],
     "functions": [
       {
         "name": "main",
         "params": [],
         "ret_ty": "i64",
         "body": [
-          { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "call", "callee": "to_str", "args": [ { "kind": "unary", "op": "neg", "value": { "kind": "int_lit", "value": 5, "ty": "i64" }, "ty": "i64" } ], "ty": "str" } ], "ty": "unit" } },
+          { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "call", "callee": "int_to_str", "args": [ { "kind": "unary", "op": "neg", "value": { "kind": "int_lit", "value": 5, "ty": "i64" }, "ty": "i64" } ], "ty": "str" } ], "ty": "unit" } },
           { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "str_lit", "value": "\n", "ty": "str" } ], "ty": "unit" } },
-          { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "call", "callee": "to_str", "args": [ { "kind": "unary", "op": "not", "value": { "kind": "bool_lit", "value": true, "ty": "bool" }, "ty": "bool" } ], "ty": "str" } ], "ty": "unit" } },
+          { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "call", "callee": "bool_to_str", "args": [ { "kind": "unary", "op": "not", "value": { "kind": "bool_lit", "value": true, "ty": "bool" }, "ty": "bool" } ], "ty": "str" } ], "ty": "unit" } },
           { "kind": "return", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } }
         ]
       }
@@ -191,7 +191,7 @@ Example -- input: "Print the numbers from 1 to 3, one per line." (shows the prin
   "hir": {
     "name": "main",
     "exports": [],
-    "imports": [ { "name": "print", "params": [ "str" ], "ret_ty": "unit" } ],
+    "imports": [ { "name": "print", "params": [ "str" ], "ret_ty": "unit" }, { "name": "int_to_str", "params": [ "i64" ], "ret_ty": "str" } ],
     "functions": [
       {
         "name": "main",
@@ -203,7 +203,7 @@ Example -- input: "Print the numbers from 1 to 3, one per line." (shows the prin
           { "kind": "label", "name": "loop_cond" },
           { "kind": "cond_jump", "cond": { "kind": "binary", "op": "le", "lhs": { "kind": "var", "name": "i", "ty": "i64" }, "rhs": { "kind": "int_lit", "value": 3, "ty": "i64" }, "ty": "bool" }, "if_true": "loop_body", "if_false": "loop_end" },
           { "kind": "label", "name": "loop_body" },
-          { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "call", "callee": "to_str", "args": [ { "kind": "var", "name": "i", "ty": "i64" } ], "ty": "str" } ], "ty": "unit" } },
+          { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "call", "callee": "int_to_str", "args": [ { "kind": "var", "name": "i", "ty": "i64" } ], "ty": "str" } ], "ty": "unit" } },
           { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "str_lit", "value": "\n", "ty": "str" } ], "ty": "unit" } },
           { "kind": "assign", "name": "i", "value": { "kind": "binary", "op": "add", "lhs": { "kind": "var", "name": "i", "ty": "i64" }, "rhs": { "kind": "int_lit", "value": 1, "ty": "i64" }, "ty": "i64" } },
           { "kind": "jump", "target": "loop_cond" },
@@ -221,7 +221,7 @@ Example -- input: "Add 7 and 8 and print the result as 'Sum: <value>'." (shows c
   "hir": {
     "name": "main",
     "exports": [],
-    "imports": [ { "name": "print", "params": [ "str" ], "ret_ty": "unit" } ],
+    "imports": [ { "name": "print", "params": [ "str" ], "ret_ty": "unit" }, { "name": "int_to_str", "params": [ "i64" ], "ret_ty": "str" } ],
     "functions": [
       {
         "name": "main",
@@ -242,7 +242,7 @@ Example -- input: "Add 7 and 8 and print the result as 'Sum: <value>'." (shows c
                   "rhs": {
                     "kind": "binary",
                     "op": "concat",
-                    "lhs": { "kind": "call", "callee": "to_str", "args": [ { "kind": "var", "name": "sum", "ty": "i64" } ], "ty": "str" },
+                    "lhs": { "kind": "call", "callee": "int_to_str", "args": [ { "kind": "var", "name": "sum", "ty": "i64" } ], "ty": "str" },
                     "rhs": { "kind": "str_lit", "value": "\n", "ty": "str" },
                     "ty": "str"
                   },
@@ -322,7 +322,7 @@ Example -- input: "Store the numbers 10, 20, 30 in a list and print each one, on
   "hir": {
     "name": "main",
     "exports": [],
-    "imports": [ { "name": "print", "params": [ "str" ], "ret_ty": "unit" } ],
+    "imports": [ { "name": "print", "params": [ "str" ], "ret_ty": "unit" }, { "name": "int_to_str", "params": [ "i64" ], "ret_ty": "str" } ],
     "functions": [
       {
         "name": "main",
@@ -356,7 +356,7 @@ Example -- input: "Store the numbers 10, 20, 30 in a list and print each one, on
               "args": [
                 {
                   "kind": "call",
-                  "callee": "to_str",
+                  "callee": "int_to_str",
                   "args": [
                     {
                       "kind": "index",
@@ -388,7 +388,7 @@ Example -- input: "A point has an x and y coordinate. Create a point at (3, 4) a
   "hir": {
     "name": "main",
     "exports": [],
-    "imports": [ { "name": "print", "params": [ "str" ], "ret_ty": "unit" } ],
+    "imports": [ { "name": "print", "params": [ "str" ], "ret_ty": "unit" }, { "name": "int_to_str", "params": [ "i64" ], "ret_ty": "str" } ],
     "adts": [
       { "name": "Point", "variants": [ { "name": "Point", "fields": [ { "name": "x", "ty": "i64" }, { "name": "y", "ty": "i64" } ] } ] }
     ],
@@ -413,9 +413,9 @@ Example -- input: "A point has an x and y coordinate. Create a point at (3, 4) a
               "ty": { "adt": "Point" }
             }
           },
-          { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "call", "callee": "to_str", "args": [ { "kind": "adt_field", "value": { "kind": "var", "name": "p", "ty": { "adt": "Point" } }, "variant": "Point", "field": "x", "ty": "i64" } ], "ty": "str" } ], "ty": "unit" } },
+          { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "call", "callee": "int_to_str", "args": [ { "kind": "adt_field", "value": { "kind": "var", "name": "p", "ty": { "adt": "Point" } }, "variant": "Point", "field": "x", "ty": "i64" } ], "ty": "str" } ], "ty": "unit" } },
           { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "str_lit", "value": "\n", "ty": "str" } ], "ty": "unit" } },
-          { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "call", "callee": "to_str", "args": [ { "kind": "adt_field", "value": { "kind": "var", "name": "p", "ty": { "adt": "Point" } }, "variant": "Point", "field": "y", "ty": "i64" } ], "ty": "str" } ], "ty": "unit" } },
+          { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "call", "callee": "int_to_str", "args": [ { "kind": "adt_field", "value": { "kind": "var", "name": "p", "ty": { "adt": "Point" } }, "variant": "Point", "field": "y", "ty": "i64" } ], "ty": "str" } ], "ty": "unit" } },
           { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "str_lit", "value": "\n", "ty": "str" } ], "ty": "unit" } },
           { "kind": "return", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } }
         ]
@@ -430,7 +430,7 @@ Example -- input: "A shape is either a circle with a radius, or a rectangle with
   "hir": {
     "name": "main",
     "exports": [],
-    "imports": [ { "name": "print", "params": [ "str" ], "ret_ty": "unit" } ],
+    "imports": [ { "name": "print", "params": [ "str" ], "ret_ty": "unit" }, { "name": "float_to_str", "params": [ "f64" ], "ret_ty": "str" } ],
     "adts": [
       {
         "name": "Shape",
@@ -461,13 +461,13 @@ Example -- input: "A shape is either a circle with a radius, or a rectangle with
           { "kind": "label", "name": "is_circle" },
           {
             "kind": "expr",
-            "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "call", "callee": "to_str", "args": [ { "kind": "binary", "op": "mul", "lhs": { "kind": "float_lit", "value": 3.14159, "ty": "f64" }, "rhs": { "kind": "binary", "op": "mul", "lhs": { "kind": "adt_field", "value": { "kind": "var", "name": "shape", "ty": { "adt": "Shape" } }, "variant": "Circle", "field": "radius", "ty": "f64" }, "rhs": { "kind": "adt_field", "value": { "kind": "var", "name": "shape", "ty": { "adt": "Shape" } }, "variant": "Circle", "field": "radius", "ty": "f64" }, "ty": "f64" }, "ty": "f64" } ], "ty": "str" } ], "ty": "unit" }
+            "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "call", "callee": "float_to_str", "args": [ { "kind": "binary", "op": "mul", "lhs": { "kind": "float_lit", "value": 3.14159, "ty": "f64" }, "rhs": { "kind": "binary", "op": "mul", "lhs": { "kind": "adt_field", "value": { "kind": "var", "name": "shape", "ty": { "adt": "Shape" } }, "variant": "Circle", "field": "radius", "ty": "f64" }, "rhs": { "kind": "adt_field", "value": { "kind": "var", "name": "shape", "ty": { "adt": "Shape" } }, "variant": "Circle", "field": "radius", "ty": "f64" }, "ty": "f64" }, "ty": "f64" } ], "ty": "str" } ], "ty": "unit" }
           },
           { "kind": "jump", "target": "shape_done" },
           { "kind": "label", "name": "is_rectangle" },
           {
             "kind": "expr",
-            "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "call", "callee": "to_str", "args": [ { "kind": "binary", "op": "mul", "lhs": { "kind": "adt_field", "value": { "kind": "var", "name": "shape", "ty": { "adt": "Shape" } }, "variant": "Rectangle", "field": "width", "ty": "f64" }, "rhs": { "kind": "adt_field", "value": { "kind": "var", "name": "shape", "ty": { "adt": "Shape" } }, "variant": "Rectangle", "field": "height", "ty": "f64" }, "ty": "f64" } ], "ty": "str" } ], "ty": "unit" }
+            "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "call", "callee": "float_to_str", "args": [ { "kind": "binary", "op": "mul", "lhs": { "kind": "adt_field", "value": { "kind": "var", "name": "shape", "ty": { "adt": "Shape" } }, "variant": "Rectangle", "field": "width", "ty": "f64" }, "rhs": { "kind": "adt_field", "value": { "kind": "var", "name": "shape", "ty": { "adt": "Shape" } }, "variant": "Rectangle", "field": "height", "ty": "f64" }, "ty": "f64" } ], "ty": "str" } ], "ty": "unit" }
           },
           { "kind": "jump", "target": "shape_done" },
           { "kind": "label", "name": "shape_done" },
@@ -484,7 +484,7 @@ Example -- input: "A list is either empty, or a number followed by the rest of t
   "hir": {
     "name": "main",
     "exports": [],
-    "imports": [ { "name": "print", "params": [ "str" ], "ret_ty": "unit" } ],
+    "imports": [ { "name": "print", "params": [ "str" ], "ret_ty": "unit" }, { "name": "int_to_str", "params": [ "i64" ], "ret_ty": "str" } ],
     "adts": [
       {
         "name": "List",
@@ -514,7 +514,7 @@ Example -- input: "A list is either empty, or a number followed by the rest of t
           { "kind": "assign", "name": "cursor", "value": { "kind": "unbox", "value": { "kind": "adt_field", "value": { "kind": "var", "name": "cursor", "ty": { "adt": "List" } }, "variant": "Cons", "field": "tail", "ty": { "box": { "adt": "List" } } }, "ty": { "adt": "List" } } },
           { "kind": "jump", "target": "loop_cond" },
           { "kind": "label", "name": "loop_end" },
-          { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "call", "callee": "to_str", "args": [ { "kind": "var", "name": "sum", "ty": "i64" } ], "ty": "str" } ], "ty": "unit" } },
+          { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "call", "callee": "int_to_str", "args": [ { "kind": "var", "name": "sum", "ty": "i64" } ], "ty": "str" } ], "ty": "unit" } },
           { "kind": "return", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } }
         ]
       }
@@ -528,7 +528,7 @@ Example -- input: "Allocate a number on the heap and square it, but always free 
   "hir": {
     "name": "main",
     "exports": [],
-    "imports": [ { "name": "print", "params": [ "str" ], "ret_ty": "unit" } ],
+    "imports": [ { "name": "print", "params": [ "str" ], "ret_ty": "unit" }, { "name": "int_to_str", "params": [ "i64" ], "ret_ty": "str" } ],
     "functions": [
       {
         "name": "main",
@@ -543,7 +543,7 @@ Example -- input: "Allocate a number on the heap and square it, but always free 
           { "kind": "return", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } },
           { "kind": "label", "name": "positive" },
           { "kind": "let", "name": "squared", "ty": "i64", "value": { "kind": "binary", "op": "mul", "lhs": { "kind": "var", "name": "v", "ty": "i64" }, "rhs": { "kind": "var", "name": "v", "ty": "i64" }, "ty": "i64" } },
-          { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "call", "callee": "to_str", "args": [ { "kind": "var", "name": "squared", "ty": "i64" } ], "ty": "str" } ], "ty": "unit" } },
+          { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "call", "callee": "int_to_str", "args": [ { "kind": "var", "name": "squared", "ty": "i64" } ], "ty": "str" } ], "ty": "unit" } },
           { "kind": "return", "value": { "kind": "var", "name": "squared", "ty": "i64" } }
         ]
       }
@@ -557,7 +557,7 @@ Example -- input: "Manually allocate 8 raw bytes, write the number 99 into them,
   "hir": {
     "name": "main",
     "exports": [],
-    "imports": [ { "name": "print", "params": [ "str" ], "ret_ty": "unit" } ],
+    "imports": [ { "name": "print", "params": [ "str" ], "ret_ty": "unit" }, { "name": "int_to_str", "params": [ "i64" ], "ret_ty": "str" } ],
     "functions": [
       {
         "name": "main",
@@ -567,7 +567,7 @@ Example -- input: "Manually allocate 8 raw bytes, write the number 99 into them,
           { "kind": "let", "name": "p", "ty": "ptr", "value": { "kind": "alloc", "size": { "kind": "int_lit", "value": 8, "ty": "i64" }, "ty": "ptr" } },
           { "kind": "store", "ptr": { "kind": "var", "name": "p", "ty": "ptr" }, "offset": { "kind": "int_lit", "value": 0, "ty": "i64" }, "value": { "kind": "int_lit", "value": 99, "ty": "i64" } },
           { "kind": "let", "name": "v", "ty": "i64", "value": { "kind": "load", "ptr": { "kind": "var", "name": "p", "ty": "ptr" }, "offset": { "kind": "int_lit", "value": 0, "ty": "i64" }, "ty": "i64" } },
-          { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "call", "callee": "to_str", "args": [ { "kind": "var", "name": "v", "ty": "i64" } ], "ty": "str" } ], "ty": "unit" } },
+          { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "call", "callee": "int_to_str", "args": [ { "kind": "var", "name": "v", "ty": "i64" } ], "ty": "str" } ], "ty": "unit" } },
           { "kind": "expr", "expr": { "kind": "call", "callee": "dealloc", "args": [ { "kind": "var", "name": "p", "ty": "ptr" } ], "ty": "unit" } },
           { "kind": "return", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } }
         ]
@@ -582,7 +582,7 @@ Example -- input: "Write the single digit 7 into one raw allocated byte as its A
   "hir": {
     "name": "main",
     "exports": [],
-    "imports": [ { "name": "print", "params": [ "str" ], "ret_ty": "unit" } ],
+    "imports": [ { "name": "print", "params": [ "str" ], "ret_ty": "unit" }, { "name": "int_to_str", "params": [ "i64" ], "ret_ty": "str" } ],
     "functions": [
       {
         "name": "main",
@@ -596,7 +596,7 @@ Example -- input: "Write the single digit 7 into one raw allocated byte as its A
           { "kind": "let", "name": "loaded", "ty": "byte", "value": { "kind": "load", "ptr": { "kind": "var", "name": "buf", "ty": "ptr" }, "offset": { "kind": "int_lit", "value": 0, "ty": "i64" }, "ty": "byte" } },
           { "kind": "let", "name": "back", "ty": "i64", "value": { "kind": "cast", "value": { "kind": "var", "name": "loaded", "ty": "byte" }, "to": "i64", "ty": "i64" } },
           { "kind": "let", "name": "recovered", "ty": "i64", "value": { "kind": "binary", "op": "sub", "lhs": { "kind": "var", "name": "back", "ty": "i64" }, "rhs": { "kind": "int_lit", "value": 48, "ty": "i64" }, "ty": "i64" } },
-          { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "call", "callee": "to_str", "args": [ { "kind": "var", "name": "recovered", "ty": "i64" } ], "ty": "str" } ], "ty": "unit" } },
+          { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "call", "callee": "int_to_str", "args": [ { "kind": "var", "name": "recovered", "ty": "i64" } ], "ty": "str" } ], "ty": "unit" } },
           { "kind": "expr", "expr": { "kind": "call", "callee": "dealloc", "args": [ { "kind": "var", "name": "buf", "ty": "ptr" } ], "ty": "unit" } },
           { "kind": "return", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } }
         ]
@@ -623,7 +623,7 @@ Example -- input: "Double 21 using the math module and print the result." (Pass 
   "hir": {
     "name": "main",
     "exports": [],
-    "imports": [ { "name": "double", "params": [ "i64" ], "ret_ty": "i64" }, { "name": "print", "params": [ "str" ], "ret_ty": "unit" } ],
+    "imports": [ { "name": "double", "params": [ "i64" ], "ret_ty": "i64" }, { "name": "print", "params": [ "str" ], "ret_ty": "unit" }, { "name": "int_to_str", "params": [ "i64" ], "ret_ty": "str" } ],
     "functions": [
       {
         "name": "main",
@@ -631,7 +631,7 @@ Example -- input: "Double 21 using the math module and print the result." (Pass 
         "ret_ty": "i64",
         "body": [
           { "kind": "let", "name": "doubled", "ty": "i64", "value": { "kind": "call", "callee": "double", "args": [ { "kind": "int_lit", "value": 21, "ty": "i64" } ], "ty": "i64" } },
-          { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "call", "callee": "to_str", "args": [ { "kind": "var", "name": "doubled", "ty": "i64" } ], "ty": "str" } ], "ty": "unit" } },
+          { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "call", "callee": "int_to_str", "args": [ { "kind": "var", "name": "doubled", "ty": "i64" } ], "ty": "str" } ], "ty": "unit" } },
           { "kind": "return", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } }
         ]
       }

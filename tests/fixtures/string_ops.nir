@@ -8,6 +8,20 @@
         "str"
       ],
       "ret_ty": "unit"
+    },
+    {
+      "name": "bool_to_str",
+      "params": [
+        "bool"
+      ],
+      "ret_ty": "str"
+    },
+    {
+      "name": "int_to_str",
+      "params": [
+        "i64"
+      ],
+      "ret_ty": "str"
     }
   ],
   "functions": [
@@ -55,7 +69,7 @@
                   "op": "concat",
                   "lhs": {
                     "kind": "call",
-                    "callee": "to_str",
+                    "callee": "int_to_str",
                     "args": [
                       {
                         "kind": "var",
@@ -89,7 +103,7 @@
                 "op": "concat",
                 "lhs": {
                   "kind": "call",
-                  "callee": "to_str",
+                  "callee": "bool_to_str",
                   "args": [
                     {
                       "kind": "bool_lit",
@@ -121,7 +135,7 @@
                 "op": "concat",
                 "lhs": {
                   "kind": "call",
-                  "callee": "to_str",
+                  "callee": "bool_to_str",
                   "args": [
                     {
                       "kind": "bool_lit",

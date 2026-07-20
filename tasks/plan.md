@@ -4536,13 +4536,37 @@ accordingly -- same mechanical migration pattern Task 68 used for Part
 4a's `print`/`exit`.
 
 **Acceptance criteria:**
-- [ ] `TO_STR_INTRINSIC` and its dedicated validation/codegen paths are
+- [x] `TO_STR_INTRINSIC` and its dedicated validation/codegen paths are
       gone from `hir.rs`/`lower.rs`
-- [ ] Every fixture/test previously calling `to_str` now imports and
+- [x] Every fixture/test previously calling `to_str` now imports and
       calls the correct `lib/std/string.nir` function; full test suite
       still passes with no behavior change in any test's asserted
       output
-- [ ] `cargo test` offline-green; clippy clean
+- [x] `cargo test` offline-green; clippy clean
+
+**Implementation note:** the mechanical `to_str` -> `int_to_str`/
+`float_to_str`/`bool_to_str` rename (plus adding the matching `imports`
+entry) was applied to all 37 fixtures that called it, migrated via a
+one-off Python script driven off each call's own `args[0].ty()` (the
+HIR is already fully typed, so no separate type inference was needed).
+One deliberately untouched: `malformed_missing_ty.nir`'s `to_str` call
+wraps a `str_lit` with a missing `ty` field on purpose (a parse-error
+test) -- renaming its callee wouldn't matter either way since parsing
+fails before validation runs. Two fixtures used in strict two-module-
+only linkage tests (`multi_module_app.nir`, `void_call_app.nir`, both
+previously self-contained via a local `puts`-wrapping `print`) got
+their own **local** `int_to_str` (via `alloc`/`extern snprintf` with
+Task 85's `variadic_args`/`Cast`) instead of an external import, so they
+stay fully self-contained rather than needing `lib/std/string.nir`
+linked in. `tests/e2e_backend.rs`'s `compile_fixture` helper gained the
+same `int_to_str`/`float_to_str`/`bool_to_str` -> auto-link-`string.nir`
+rule already in place for `print`/`exit`; a few other CLI-level e2e/
+`cli_flags.rs` tests needed `lib/std/string.nir` added to their explicit
+argument list by hand. `SYSTEM_PROMPT`'s own few-shot examples got the
+same mechanical rename + import addition (required for `cargo test`
+offline-green, since `prompt.rs`'s own envelope-validity test parses and
+validates every example) -- the fuller prose rewrite removing `to_str`'s
+intrinsic documentation is Task 89's job, not duplicated here.
 
 **Dependencies:** Tasks 86, 87.
 **Files likely touched:** `src/hir.rs`, `src/lower.rs`, every fixture

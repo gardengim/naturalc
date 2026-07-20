@@ -8,6 +8,20 @@
         "str"
       ],
       "ret_ty": "unit"
+    },
+    {
+      "name": "float_to_str",
+      "params": [
+        "f64"
+      ],
+      "ret_ty": "str"
+    },
+    {
+      "name": "int_to_str",
+      "params": [
+        "i64"
+      ],
+      "ret_ty": "str"
     }
   ],
   "functions": [
@@ -44,7 +58,7 @@
             "args": [
               {
                 "kind": "call",
-                "callee": "to_str",
+                "callee": "float_to_str",
                 "args": [
                   {
                     "kind": "var",
@@ -86,7 +100,7 @@
             "args": [
               {
                 "kind": "call",
-                "callee": "to_str",
+                "callee": "int_to_str",
                 "args": [
                   {
                     "kind": "var",

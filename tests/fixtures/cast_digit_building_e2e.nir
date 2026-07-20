@@ -1,7 +1,20 @@
 {
   "name": "cast_digit_building_e2e",
   "imports": [
-    { "name": "print", "params": ["str"], "ret_ty": "unit" }
+    {
+      "name": "print",
+      "params": [
+        "str"
+      ],
+      "ret_ty": "unit"
+    },
+    {
+      "name": "int_to_str",
+      "params": [
+        "i64"
+      ],
+      "ret_ty": "str"
+    }
   ],
   "functions": [
     {
@@ -13,16 +26,29 @@
           "kind": "let",
           "name": "n",
           "ty": "i64",
-          "value": { "kind": "int_lit", "value": 429, "ty": "i64" }
+          "value": {
+            "kind": "int_lit",
+            "value": 429,
+            "ty": "i64"
+          }
         },
         {
           "kind": "let",
           "name": "hundreds",
           "ty": "i64",
           "value": {
-            "kind": "binary", "op": "div",
-            "lhs": { "kind": "var", "name": "n", "ty": "i64" },
-            "rhs": { "kind": "int_lit", "value": 100, "ty": "i64" },
+            "kind": "binary",
+            "op": "div",
+            "lhs": {
+              "kind": "var",
+              "name": "n",
+              "ty": "i64"
+            },
+            "rhs": {
+              "kind": "int_lit",
+              "value": 100,
+              "ty": "i64"
+            },
             "ty": "i64"
           }
         },
@@ -31,14 +57,28 @@
           "name": "tens",
           "ty": "i64",
           "value": {
-            "kind": "binary", "op": "rem",
+            "kind": "binary",
+            "op": "rem",
             "lhs": {
-              "kind": "binary", "op": "div",
-              "lhs": { "kind": "var", "name": "n", "ty": "i64" },
-              "rhs": { "kind": "int_lit", "value": 10, "ty": "i64" },
+              "kind": "binary",
+              "op": "div",
+              "lhs": {
+                "kind": "var",
+                "name": "n",
+                "ty": "i64"
+              },
+              "rhs": {
+                "kind": "int_lit",
+                "value": 10,
+                "ty": "i64"
+              },
               "ty": "i64"
             },
-            "rhs": { "kind": "int_lit", "value": 10, "ty": "i64" },
+            "rhs": {
+              "kind": "int_lit",
+              "value": 10,
+              "ty": "i64"
+            },
             "ty": "i64"
           }
         },
@@ -47,9 +87,18 @@
           "name": "ones",
           "ty": "i64",
           "value": {
-            "kind": "binary", "op": "rem",
-            "lhs": { "kind": "var", "name": "n", "ty": "i64" },
-            "rhs": { "kind": "int_lit", "value": 10, "ty": "i64" },
+            "kind": "binary",
+            "op": "rem",
+            "lhs": {
+              "kind": "var",
+              "name": "n",
+              "ty": "i64"
+            },
+            "rhs": {
+              "kind": "int_lit",
+              "value": 10,
+              "ty": "i64"
+            },
             "ty": "i64"
           }
         },
@@ -57,18 +106,43 @@
           "kind": "let",
           "name": "buf",
           "ty": "ptr",
-          "value": { "kind": "alloc", "size": { "kind": "int_lit", "value": 3, "ty": "i64" }, "ty": "ptr" }
+          "value": {
+            "kind": "alloc",
+            "size": {
+              "kind": "int_lit",
+              "value": 3,
+              "ty": "i64"
+            },
+            "ty": "ptr"
+          }
         },
         {
           "kind": "store",
-          "ptr": { "kind": "var", "name": "buf", "ty": "ptr" },
-          "offset": { "kind": "int_lit", "value": 0, "ty": "i64" },
+          "ptr": {
+            "kind": "var",
+            "name": "buf",
+            "ty": "ptr"
+          },
+          "offset": {
+            "kind": "int_lit",
+            "value": 0,
+            "ty": "i64"
+          },
           "value": {
             "kind": "cast",
             "value": {
-              "kind": "binary", "op": "add",
-              "lhs": { "kind": "var", "name": "hundreds", "ty": "i64" },
-              "rhs": { "kind": "int_lit", "value": 48, "ty": "i64" },
+              "kind": "binary",
+              "op": "add",
+              "lhs": {
+                "kind": "var",
+                "name": "hundreds",
+                "ty": "i64"
+              },
+              "rhs": {
+                "kind": "int_lit",
+                "value": 48,
+                "ty": "i64"
+              },
               "ty": "i64"
             },
             "to": "byte",
@@ -77,14 +151,31 @@
         },
         {
           "kind": "store",
-          "ptr": { "kind": "var", "name": "buf", "ty": "ptr" },
-          "offset": { "kind": "int_lit", "value": 1, "ty": "i64" },
+          "ptr": {
+            "kind": "var",
+            "name": "buf",
+            "ty": "ptr"
+          },
+          "offset": {
+            "kind": "int_lit",
+            "value": 1,
+            "ty": "i64"
+          },
           "value": {
             "kind": "cast",
             "value": {
-              "kind": "binary", "op": "add",
-              "lhs": { "kind": "var", "name": "tens", "ty": "i64" },
-              "rhs": { "kind": "int_lit", "value": 48, "ty": "i64" },
+              "kind": "binary",
+              "op": "add",
+              "lhs": {
+                "kind": "var",
+                "name": "tens",
+                "ty": "i64"
+              },
+              "rhs": {
+                "kind": "int_lit",
+                "value": 48,
+                "ty": "i64"
+              },
               "ty": "i64"
             },
             "to": "byte",
@@ -93,14 +184,31 @@
         },
         {
           "kind": "store",
-          "ptr": { "kind": "var", "name": "buf", "ty": "ptr" },
-          "offset": { "kind": "int_lit", "value": 2, "ty": "i64" },
+          "ptr": {
+            "kind": "var",
+            "name": "buf",
+            "ty": "ptr"
+          },
+          "offset": {
+            "kind": "int_lit",
+            "value": 2,
+            "ty": "i64"
+          },
           "value": {
             "kind": "cast",
             "value": {
-              "kind": "binary", "op": "add",
-              "lhs": { "kind": "var", "name": "ones", "ty": "i64" },
-              "rhs": { "kind": "int_lit", "value": 48, "ty": "i64" },
+              "kind": "binary",
+              "op": "add",
+              "lhs": {
+                "kind": "var",
+                "name": "ones",
+                "ty": "i64"
+              },
+              "rhs": {
+                "kind": "int_lit",
+                "value": 48,
+                "ty": "i64"
+              },
               "ty": "i64"
             },
             "to": "byte",
@@ -111,28 +219,81 @@
           "kind": "let",
           "name": "b0",
           "ty": "byte",
-          "value": { "kind": "load", "ptr": { "kind": "var", "name": "buf", "ty": "ptr" }, "offset": { "kind": "int_lit", "value": 0, "ty": "i64" }, "ty": "byte" }
+          "value": {
+            "kind": "load",
+            "ptr": {
+              "kind": "var",
+              "name": "buf",
+              "ty": "ptr"
+            },
+            "offset": {
+              "kind": "int_lit",
+              "value": 0,
+              "ty": "i64"
+            },
+            "ty": "byte"
+          }
         },
         {
           "kind": "let",
           "name": "b1",
           "ty": "byte",
-          "value": { "kind": "load", "ptr": { "kind": "var", "name": "buf", "ty": "ptr" }, "offset": { "kind": "int_lit", "value": 1, "ty": "i64" }, "ty": "byte" }
+          "value": {
+            "kind": "load",
+            "ptr": {
+              "kind": "var",
+              "name": "buf",
+              "ty": "ptr"
+            },
+            "offset": {
+              "kind": "int_lit",
+              "value": 1,
+              "ty": "i64"
+            },
+            "ty": "byte"
+          }
         },
         {
           "kind": "let",
           "name": "b2",
           "ty": "byte",
-          "value": { "kind": "load", "ptr": { "kind": "var", "name": "buf", "ty": "ptr" }, "offset": { "kind": "int_lit", "value": 2, "ty": "i64" }, "ty": "byte" }
+          "value": {
+            "kind": "load",
+            "ptr": {
+              "kind": "var",
+              "name": "buf",
+              "ty": "ptr"
+            },
+            "offset": {
+              "kind": "int_lit",
+              "value": 2,
+              "ty": "i64"
+            },
+            "ty": "byte"
+          }
         },
         {
           "kind": "let",
           "name": "d0",
           "ty": "i64",
           "value": {
-            "kind": "binary", "op": "sub",
-            "lhs": { "kind": "cast", "value": { "kind": "var", "name": "b0", "ty": "byte" }, "to": "i64", "ty": "i64" },
-            "rhs": { "kind": "int_lit", "value": 48, "ty": "i64" },
+            "kind": "binary",
+            "op": "sub",
+            "lhs": {
+              "kind": "cast",
+              "value": {
+                "kind": "var",
+                "name": "b0",
+                "ty": "byte"
+              },
+              "to": "i64",
+              "ty": "i64"
+            },
+            "rhs": {
+              "kind": "int_lit",
+              "value": 48,
+              "ty": "i64"
+            },
             "ty": "i64"
           }
         },
@@ -141,9 +302,23 @@
           "name": "d1",
           "ty": "i64",
           "value": {
-            "kind": "binary", "op": "sub",
-            "lhs": { "kind": "cast", "value": { "kind": "var", "name": "b1", "ty": "byte" }, "to": "i64", "ty": "i64" },
-            "rhs": { "kind": "int_lit", "value": 48, "ty": "i64" },
+            "kind": "binary",
+            "op": "sub",
+            "lhs": {
+              "kind": "cast",
+              "value": {
+                "kind": "var",
+                "name": "b1",
+                "ty": "byte"
+              },
+              "to": "i64",
+              "ty": "i64"
+            },
+            "rhs": {
+              "kind": "int_lit",
+              "value": 48,
+              "ty": "i64"
+            },
             "ty": "i64"
           }
         },
@@ -152,9 +327,23 @@
           "name": "d2",
           "ty": "i64",
           "value": {
-            "kind": "binary", "op": "sub",
-            "lhs": { "kind": "cast", "value": { "kind": "var", "name": "b2", "ty": "byte" }, "to": "i64", "ty": "i64" },
-            "rhs": { "kind": "int_lit", "value": 48, "ty": "i64" },
+            "kind": "binary",
+            "op": "sub",
+            "lhs": {
+              "kind": "cast",
+              "value": {
+                "kind": "var",
+                "name": "b2",
+                "ty": "byte"
+              },
+              "to": "i64",
+              "ty": "i64"
+            },
+            "rhs": {
+              "kind": "int_lit",
+              "value": 48,
+              "ty": "i64"
+            },
             "ty": "i64"
           }
         },
@@ -165,12 +354,47 @@
             "callee": "print",
             "args": [
               {
-                "kind": "binary", "op": "concat",
-                "lhs": { "kind": "call", "callee": "to_str", "args": [ { "kind": "var", "name": "d0", "ty": "i64" } ], "ty": "str" },
+                "kind": "binary",
+                "op": "concat",
+                "lhs": {
+                  "kind": "call",
+                  "callee": "int_to_str",
+                  "args": [
+                    {
+                      "kind": "var",
+                      "name": "d0",
+                      "ty": "i64"
+                    }
+                  ],
+                  "ty": "str"
+                },
                 "rhs": {
-                  "kind": "binary", "op": "concat",
-                  "lhs": { "kind": "call", "callee": "to_str", "args": [ { "kind": "var", "name": "d1", "ty": "i64" } ], "ty": "str" },
-                  "rhs": { "kind": "call", "callee": "to_str", "args": [ { "kind": "var", "name": "d2", "ty": "i64" } ], "ty": "str" },
+                  "kind": "binary",
+                  "op": "concat",
+                  "lhs": {
+                    "kind": "call",
+                    "callee": "int_to_str",
+                    "args": [
+                      {
+                        "kind": "var",
+                        "name": "d1",
+                        "ty": "i64"
+                      }
+                    ],
+                    "ty": "str"
+                  },
+                  "rhs": {
+                    "kind": "call",
+                    "callee": "int_to_str",
+                    "args": [
+                      {
+                        "kind": "var",
+                        "name": "d2",
+                        "ty": "i64"
+                      }
+                    ],
+                    "ty": "str"
+                  },
                   "ty": "str"
                 },
                 "ty": "str"
@@ -181,9 +405,27 @@
         },
         {
           "kind": "expr",
-          "expr": { "kind": "call", "callee": "dealloc", "args": [ { "kind": "var", "name": "buf", "ty": "ptr" } ], "ty": "unit" }
+          "expr": {
+            "kind": "call",
+            "callee": "dealloc",
+            "args": [
+              {
+                "kind": "var",
+                "name": "buf",
+                "ty": "ptr"
+              }
+            ],
+            "ty": "unit"
+          }
         },
-        { "kind": "return", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } }
+        {
+          "kind": "return",
+          "value": {
+            "kind": "int_lit",
+            "value": 0,
+            "ty": "i64"
+          }
+        }
       ]
     }
   ]

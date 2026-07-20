@@ -383,7 +383,7 @@ acceptance criteria, and verification per task: `tasks/plan.md`.
       -- depends on Task 84
 - [x] Task 87: `lib/std/string.nir` -- `float_to_str` via variadic
       `extern snprintf` (S) -- depends on Tasks 83-85
-- [ ] Task 88: remove `TO_STR_INTRINSIC`; migrate every fixture/test
+- [x] Task 88: remove `TO_STR_INTRINSIC`; migrate every fixture/test
       (L) -- depends on Tasks 86-87
 - [ ] **Checkpoint AG:** Part 1b/4b backend complete; every new/changed
       lowering path tested; human review before touching `SYSTEM_PROMPT`

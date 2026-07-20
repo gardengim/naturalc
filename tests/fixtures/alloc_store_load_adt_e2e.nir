@@ -1,13 +1,38 @@
 {
   "name": "alloc_store_load_adt_e2e",
   "imports": [
-    { "name": "print", "params": ["str"], "ret_ty": "unit" }
+    {
+      "name": "print",
+      "params": [
+        "str"
+      ],
+      "ret_ty": "unit"
+    },
+    {
+      "name": "int_to_str",
+      "params": [
+        "i64"
+      ],
+      "ret_ty": "str"
+    }
   ],
   "adts": [
     {
       "name": "Pair",
       "variants": [
-        { "name": "Pair", "fields": [ { "name": "x", "ty": "i64" }, { "name": "y", "ty": "i64" } ] }
+        {
+          "name": "Pair",
+          "fields": [
+            {
+              "name": "x",
+              "ty": "i64"
+            },
+            {
+              "name": "y",
+              "ty": "i64"
+            }
+          ]
+        }
       ]
     }
   ],
@@ -21,28 +46,77 @@
           "kind": "let",
           "name": "p",
           "ty": "ptr",
-          "value": { "kind": "alloc", "size": { "kind": "int_lit", "value": 20, "ty": "i64" }, "ty": "ptr" }
+          "value": {
+            "kind": "alloc",
+            "size": {
+              "kind": "int_lit",
+              "value": 20,
+              "ty": "i64"
+            },
+            "ty": "ptr"
+          }
         },
         {
           "kind": "store",
-          "ptr": { "kind": "var", "name": "p", "ty": "ptr" },
-          "offset": { "kind": "int_lit", "value": 0, "ty": "i64" },
+          "ptr": {
+            "kind": "var",
+            "name": "p",
+            "ty": "ptr"
+          },
+          "offset": {
+            "kind": "int_lit",
+            "value": 0,
+            "ty": "i64"
+          },
           "value": {
             "kind": "adt_lit",
             "adt": "Pair",
             "variant": "Pair",
             "fields": [
-              { "name": "x", "value": { "kind": "int_lit", "value": 7, "ty": "i64" } },
-              { "name": "y", "value": { "kind": "int_lit", "value": 13, "ty": "i64" } }
+              {
+                "name": "x",
+                "value": {
+                  "kind": "int_lit",
+                  "value": 7,
+                  "ty": "i64"
+                }
+              },
+              {
+                "name": "y",
+                "value": {
+                  "kind": "int_lit",
+                  "value": 13,
+                  "ty": "i64"
+                }
+              }
             ],
-            "ty": { "adt": "Pair" }
+            "ty": {
+              "adt": "Pair"
+            }
           }
         },
         {
           "kind": "let",
           "name": "loaded",
-          "ty": { "adt": "Pair" },
-          "value": { "kind": "load", "ptr": { "kind": "var", "name": "p", "ty": "ptr" }, "offset": { "kind": "int_lit", "value": 0, "ty": "i64" }, "ty": { "adt": "Pair" } }
+          "ty": {
+            "adt": "Pair"
+          },
+          "value": {
+            "kind": "load",
+            "ptr": {
+              "kind": "var",
+              "name": "p",
+              "ty": "ptr"
+            },
+            "offset": {
+              "kind": "int_lit",
+              "value": 0,
+              "ty": "i64"
+            },
+            "ty": {
+              "adt": "Pair"
+            }
+          }
         },
         {
           "kind": "expr",
@@ -52,8 +126,22 @@
             "args": [
               {
                 "kind": "call",
-                "callee": "to_str",
-                "args": [ { "kind": "adt_field", "value": { "kind": "var", "name": "loaded", "ty": { "adt": "Pair" } }, "variant": "Pair", "field": "x", "ty": "i64" } ],
+                "callee": "int_to_str",
+                "args": [
+                  {
+                    "kind": "adt_field",
+                    "value": {
+                      "kind": "var",
+                      "name": "loaded",
+                      "ty": {
+                        "adt": "Pair"
+                      }
+                    },
+                    "variant": "Pair",
+                    "field": "x",
+                    "ty": "i64"
+                  }
+                ],
                 "ty": "str"
               }
             ],
@@ -68,8 +156,22 @@
             "args": [
               {
                 "kind": "call",
-                "callee": "to_str",
-                "args": [ { "kind": "adt_field", "value": { "kind": "var", "name": "loaded", "ty": { "adt": "Pair" } }, "variant": "Pair", "field": "y", "ty": "i64" } ],
+                "callee": "int_to_str",
+                "args": [
+                  {
+                    "kind": "adt_field",
+                    "value": {
+                      "kind": "var",
+                      "name": "loaded",
+                      "ty": {
+                        "adt": "Pair"
+                      }
+                    },
+                    "variant": "Pair",
+                    "field": "y",
+                    "ty": "i64"
+                  }
+                ],
                 "ty": "str"
               }
             ],
@@ -78,9 +180,27 @@
         },
         {
           "kind": "expr",
-          "expr": { "kind": "call", "callee": "dealloc", "args": [ { "kind": "var", "name": "p", "ty": "ptr" } ], "ty": "unit" }
+          "expr": {
+            "kind": "call",
+            "callee": "dealloc",
+            "args": [
+              {
+                "kind": "var",
+                "name": "p",
+                "ty": "ptr"
+              }
+            ],
+            "ty": "unit"
+          }
         },
-        { "kind": "return", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } }
+        {
+          "kind": "return",
+          "value": {
+            "kind": "int_lit",
+            "value": 0,
+            "ty": "i64"
+          }
+        }
       ]
     }
   ]

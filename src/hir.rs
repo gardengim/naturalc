@@ -21,18 +21,6 @@ pub enum HirError {
     Semantic(String),
 }
 
-/// Name of the built-in string-conversion intrinsic. Takes exactly one
-/// argument of type [`Ty::I64`], [`Ty::F64`], or [`Ty::Bool`], and returns
-/// [`Ty::Str`] -- a real, materialized value (`lower.rs`'s
-/// `lower_to_str_materialized`), usable anywhere any other `str` value is:
-/// a `let`, a `return`, a function argument, nested inside [`BinOp::Concat`].
-/// No longer restricted to appearing only inside a `print` call's argument
-/// (SPEC.md "Native Primitives, Part 4a") -- `print` itself is not a
-/// compiler intrinsic anymore, just an ordinary function `lib/std/io.nir`
-/// exports. `to_str` remains a compiler intrinsic, not yet relocated to a
-/// library (SPEC.md "Part 4b", blocked on a not-yet-planned Part 2).
-pub const TO_STR_INTRINSIC: &str = "to_str";
-
 /// Name of the built-in heap-deallocation intrinsic. Takes exactly one
 /// argument of type
 /// [`Ty::Box`] and returns [`Ty::Unit`]. Legal as a bare statement via the
@@ -109,8 +97,8 @@ pub enum Ty {
 /// ordering, the same semantics as Rust's `PartialEq`/`PartialOrd` for
 /// `str`; logical operators (`And`, `Or`) require [`Ty::Bool`] operands and
 /// produce [`Ty::Bool`]; `Concat` requires [`Ty::Str`] operands and
-/// produces [`Ty::Str`], restricted (like [`TO_STR_INTRINSIC`]) to
-/// appearing only inside a `print` call's argument expression.
+/// produces [`Ty::Str`], usable anywhere any other `str` value is (no
+/// placement restriction, SPEC.md "Native Primitives, Part 4a").
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BinOp {
@@ -676,7 +664,7 @@ fn check_identifier(name: &str, context: &str) -> Result<(), HirError> {
             )));
         }
     }
-    if matches!(name, TO_STR_INTRINSIC | DEALLOC_INTRINSIC | "printf" | "abort" | "malloc" | "strtoll" | "strtod" | "dprintf" | "strcmp" | "snprintf" | "strlen" | "strcpy" | "strcat" | "_exit" | "_Exit") {
+    if matches!(name, DEALLOC_INTRINSIC | "printf" | "abort" | "malloc" | "strtoll" | "strtod" | "dprintf" | "strcmp" | "snprintf" | "strlen" | "strcpy" | "strcat" | "_exit" | "_Exit") {
         return Err(HirError::Semantic(format!("{context} `{name}` conflicts with a built-in intrinsic or runtime symbol")));
     }
     // Reserved label name
@@ -1280,28 +1268,6 @@ fn validate_expr(
             Some(_) => Ok(()),
         },
         Expr::Call { callee, args, ty } => {
-            if callee == TO_STR_INTRINSIC {
-                if args.len() != 1 {
-                    return Err(HirError::Semantic(format!(
-                        "in function `{in_function}`: `{TO_STR_INTRINSIC}` expects 1 argument(s), got {}",
-                        args.len()
-                    )));
-                }
-                validate_expr(&args[0], scope, local_sigs, import_sigs, adt_sigs, in_function)?;
-                if !matches!(args[0].ty(), Ty::I64 | Ty::F64 | Ty::Bool) {
-                    return Err(HirError::Semantic(format!(
-                        "in function `{in_function}`: `{TO_STR_INTRINSIC}` does not support arguments of type {:?}",
-                        args[0].ty()
-                    )));
-                }
-                if *ty != Ty::Str {
-                    return Err(HirError::Semantic(format!(
-                        "in function `{in_function}`: `{TO_STR_INTRINSIC}` call declared as returning {ty:?}, expected str"
-                    )));
-                }
-                return Ok(());
-            }
-
             if callee == DEALLOC_INTRINSIC {
                 if args.len() != 1 {
                     return Err(HirError::Semantic(format!(

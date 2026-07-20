@@ -8,6 +8,13 @@
         "str"
       ],
       "ret_ty": "unit"
+    },
+    {
+      "name": "bool_to_str",
+      "params": [
+        "bool"
+      ],
+      "ret_ty": "str"
     }
   ],
   "functions": [
@@ -107,7 +114,7 @@
                 "op": "concat",
                 "lhs": {
                   "kind": "call",
-                  "callee": "to_str",
+                  "callee": "bool_to_str",
                   "args": [
                     {
                       "kind": "var",
@@ -139,7 +146,7 @@
                 "op": "concat",
                 "lhs": {
                   "kind": "call",
-                  "callee": "to_str",
+                  "callee": "bool_to_str",
                   "args": [
                     {
                       "kind": "var",
@@ -171,7 +178,7 @@
                 "op": "concat",
                 "lhs": {
                   "kind": "call",
-                  "callee": "to_str",
+                  "callee": "bool_to_str",
                   "args": [
                     {
                       "kind": "var",
@@ -203,7 +210,7 @@
                 "op": "concat",
                 "lhs": {
                   "kind": "call",
-                  "callee": "to_str",
+                  "callee": "bool_to_str",
                   "args": [
                     {
                       "kind": "var",

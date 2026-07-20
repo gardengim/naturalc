@@ -1,7 +1,20 @@
 {
   "name": "cast_round_trip_e2e",
   "imports": [
-    { "name": "print", "params": ["str"], "ret_ty": "unit" }
+    {
+      "name": "print",
+      "params": [
+        "str"
+      ],
+      "ret_ty": "unit"
+    },
+    {
+      "name": "int_to_str",
+      "params": [
+        "i64"
+      ],
+      "ret_ty": "str"
+    }
   ],
   "functions": [
     {
@@ -17,7 +30,11 @@
             "kind": "cast",
             "value": {
               "kind": "cast",
-              "value": { "kind": "int_lit", "value": 42, "ty": "i64" },
+              "value": {
+                "kind": "int_lit",
+                "value": 42,
+                "ty": "i64"
+              },
               "to": "byte",
               "ty": "byte"
             },
@@ -33,7 +50,11 @@
             "kind": "cast",
             "value": {
               "kind": "cast",
-              "value": { "kind": "int_lit", "value": 42, "ty": "i64" },
+              "value": {
+                "kind": "int_lit",
+                "value": 42,
+                "ty": "i64"
+              },
               "to": "f64",
               "ty": "f64"
             },
@@ -52,18 +73,34 @@
                 "op": "concat",
                 "lhs": {
                   "kind": "call",
-                  "callee": "to_str",
-                  "args": [ { "kind": "var", "name": "via_byte", "ty": "i64" } ],
+                  "callee": "int_to_str",
+                  "args": [
+                    {
+                      "kind": "var",
+                      "name": "via_byte",
+                      "ty": "i64"
+                    }
+                  ],
                   "ty": "str"
                 },
                 "rhs": {
                   "kind": "binary",
                   "op": "concat",
-                  "lhs": { "kind": "str_lit", "value": "\n", "ty": "str" },
+                  "lhs": {
+                    "kind": "str_lit",
+                    "value": "\n",
+                    "ty": "str"
+                  },
                   "rhs": {
                     "kind": "call",
-                    "callee": "to_str",
-                    "args": [ { "kind": "var", "name": "via_float", "ty": "i64" } ],
+                    "callee": "int_to_str",
+                    "args": [
+                      {
+                        "kind": "var",
+                        "name": "via_float",
+                        "ty": "i64"
+                      }
+                    ],
                     "ty": "str"
                   },
                   "ty": "str"
@@ -74,7 +111,14 @@
             "ty": "unit"
           }
         },
-        { "kind": "return", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } }
+        {
+          "kind": "return",
+          "value": {
+            "kind": "int_lit",
+            "value": 0,
+            "ty": "i64"
+          }
+        }
       ]
     }
   ]

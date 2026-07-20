@@ -14,7 +14,10 @@
     {
       "name": "print",
       "params": [
-        { "name": "s", "ty": "str" }
+        {
+          "name": "s",
+          "ty": "str"
+        }
       ],
       "ret_ty": "unit",
       "body": [
@@ -24,13 +27,21 @@
             "kind": "extern",
             "symbol": "puts",
             "args": [
-              { "kind": "var", "name": "s", "ty": "str" }
+              {
+                "kind": "var",
+                "name": "s",
+                "ty": "str"
+              }
             ],
-            "param_tys": ["str"],
+            "param_tys": [
+              "str"
+            ],
             "ty": "unit"
           }
         },
-        { "kind": "return" }
+        {
+          "kind": "return"
+        }
       ]
     },
     {
@@ -46,7 +57,7 @@
             "args": [
               {
                 "kind": "call",
-                "callee": "to_str",
+                "callee": "int_to_str",
                 "args": [
                   {
                     "kind": "call",
@@ -75,6 +86,37 @@
             "ty": "i64"
           }
         }
+      ]
+    },
+    {
+      "name": "int_to_str",
+      "params": [ { "name": "n", "ty": "i64" } ],
+      "ret_ty": "str",
+      "body": [
+        {
+          "kind": "let",
+          "name": "buf",
+          "ty": "ptr",
+          "value": { "kind": "alloc", "size": { "kind": "int_lit", "value": 32, "ty": "i64" }, "ty": "ptr" }
+        },
+        {
+          "kind": "let",
+          "name": "written",
+          "ty": "i64",
+          "value": {
+            "kind": "extern",
+            "symbol": "snprintf",
+            "args": [
+              { "kind": "var", "name": "buf", "ty": "ptr" },
+              { "kind": "int_lit", "value": 32, "ty": "i64" },
+              { "kind": "str_lit", "value": "%lld", "ty": "str" }
+            ],
+            "param_tys": ["ptr", "i64", "str"],
+            "variadic_args": [ { "kind": "var", "name": "n", "ty": "i64" } ],
+            "ty": "i64"
+          }
+        },
+        { "kind": "return", "value": { "kind": "cast", "value": { "kind": "var", "name": "buf", "ty": "ptr" }, "to": "str", "ty": "str" } }
       ]
     }
   ]

@@ -203,23 +203,39 @@ fn optimization_level_2_applies_and_binary_is_still_correct() {
     }
     let scratch = ScratchDir::new("opt-level");
     let input = fixture_path("arithmetic.nir");
-    // `arithmetic.nir` `imports` `print` now (SPEC.md "Native Primitives,
-    // Part 4a") -- `lib/std/io.nir` must be compiled alongside it. `-o`
-    // links everything into one binary regardless of input count, so no
-    // extra per-file bookkeeping is needed here (unlike `-c`/`--emit=llvm`).
+    // `arithmetic.nir` `imports` `print` and `int_to_str` (SPEC.md "Native
+    // Primitives, Part 4a"/"Part 4b") -- `lib/std/io.nir` and
+    // `lib/std/string.nir` must be compiled alongside it. `-o` links
+    // everything into one binary regardless of input count, so no extra
+    // per-file bookkeeping is needed here (unlike `-c`/`--emit=llvm`).
     let io_lib = lib_std_path("io.nir");
+    let string_lib = lib_std_path("string.nir");
 
     let o0_path = scratch.0.join("o0");
     let o2_path = scratch.0.join("o2");
 
     let run_o0 = naturalc(
-        &[input.to_str().unwrap(), io_lib.to_str().unwrap(), "-O0", "-o", o0_path.to_str().unwrap()],
+        &[
+            input.to_str().unwrap(),
+            io_lib.to_str().unwrap(),
+            string_lib.to_str().unwrap(),
+            "-O0",
+            "-o",
+            o0_path.to_str().unwrap(),
+        ],
         &scratch.0,
     );
     assert!(run_o0.status.success(), "-O0 compile should succeed: {:?}", run_o0.stderr);
 
     let run_o2 = naturalc(
-        &[input.to_str().unwrap(), io_lib.to_str().unwrap(), "-O2", "-o", o2_path.to_str().unwrap()],
+        &[
+            input.to_str().unwrap(),
+            io_lib.to_str().unwrap(),
+            string_lib.to_str().unwrap(),
+            "-O2",
+            "-o",
+            o2_path.to_str().unwrap(),
+        ],
         &scratch.0,
     );
     assert!(run_o2.status.success(), "-O2 compile should succeed: {:?}", run_o2.stderr);

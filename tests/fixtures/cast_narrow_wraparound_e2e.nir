@@ -1,7 +1,20 @@
 {
   "name": "cast_narrow_wraparound_e2e",
   "imports": [
-    { "name": "print", "params": ["str"], "ret_ty": "unit" }
+    {
+      "name": "print",
+      "params": [
+        "str"
+      ],
+      "ret_ty": "unit"
+    },
+    {
+      "name": "int_to_str",
+      "params": [
+        "i64"
+      ],
+      "ret_ty": "str"
+    }
   ],
   "functions": [
     {
@@ -15,7 +28,11 @@
           "ty": "byte",
           "value": {
             "kind": "cast",
-            "value": { "kind": "int_lit", "value": 300, "ty": "i64" },
+            "value": {
+              "kind": "int_lit",
+              "value": 300,
+              "ty": "i64"
+            },
             "to": "byte",
             "ty": "byte"
           }
@@ -26,7 +43,11 @@
           "ty": "i64",
           "value": {
             "kind": "cast",
-            "value": { "kind": "var", "name": "narrowed", "ty": "byte" },
+            "value": {
+              "kind": "var",
+              "name": "narrowed",
+              "ty": "byte"
+            },
             "to": "i64",
             "ty": "i64"
           }
@@ -39,15 +60,28 @@
             "args": [
               {
                 "kind": "call",
-                "callee": "to_str",
-                "args": [ { "kind": "var", "name": "widened_back", "ty": "i64" } ],
+                "callee": "int_to_str",
+                "args": [
+                  {
+                    "kind": "var",
+                    "name": "widened_back",
+                    "ty": "i64"
+                  }
+                ],
                 "ty": "str"
               }
             ],
             "ty": "unit"
           }
         },
-        { "kind": "return", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } }
+        {
+          "kind": "return",
+          "value": {
+            "kind": "int_lit",
+            "value": 0,
+            "ty": "i64"
+          }
+        }
       ]
     }
   ]
