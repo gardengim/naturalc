@@ -10,6 +10,10 @@ LLVM IR text → native binary via `clang`.
 `tasks/todo.md` (checklist status). Don't duplicate their content here —
 this file is commands/conventions/boundaries only.
 
+`SPEC.md` and `tasks/plan.md` are large (~3k/~4.7k lines). Grep for the
+task/feature name or check `tasks/todo.md` for the current task number first,
+then read only that section — don't load either file whole.
+
 ## Tech Stack
 - Rust, edition 2024. `clap` (derive) CLI, `serde`/`serde_json` for HIR,
   `thiserror` for errors, `reqwest` (blocking) for raw HTTP to LLM providers

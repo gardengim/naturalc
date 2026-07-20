@@ -28,7 +28,7 @@ use thiserror::Error;
 
 use crate::diag::Diagnostic;
 use crate::frontend::{Frontend, FrontendError, TokenUsage};
-use crate::hir::{Module, ModuleSkeleton};
+use crate::hir::{Module, ModuleSkeleton, Ty};
 use crate::{hir, link, lower};
 
 /// How many times to retry the frontend after it fails to produce any HIR
@@ -209,10 +209,11 @@ fn compile_skeleton_with_repair<F: Frontend + ?Sized>(
     frontend: &F,
     file: &str,
     source: &str,
+    other_skeletons: &[ModuleSkeleton],
     usage: &mut UsageTotals,
 ) -> Result<(ModuleSkeleton, Vec<Diagnostic>), PipelineError> {
     let (mut raw_reply, mut diagnostics) =
-        match retry_frontend_call(file, || frontend.compile_to_skeleton(source, file)) {
+        match retry_frontend_call(file, || frontend.compile_to_skeleton(source, file, other_skeletons)) {
             Ok(output) => {
                 accumulate_usage(&mut usage.initial, output.usage);
                 return Ok((output.skeleton, output.diagnostics));
@@ -223,7 +224,9 @@ fn compile_skeleton_with_repair<F: Frontend + ?Sized>(
 
     for _ in 0..MAX_SEMANTIC_REPAIR_ATTEMPTS {
         let deduped = dedupe_diagnostics(diagnostics.clone());
-        match retry_frontend_call(file, || frontend.repair_skeleton(source, file, &raw_reply, &deduped)) {
+        match retry_frontend_call(file, || {
+            frontend.repair_skeleton(source, file, &raw_reply, &deduped, other_skeletons)
+        }) {
             Ok(output) => {
                 accumulate_usage(&mut usage.repair, output.usage);
                 return Ok((output.skeleton, output.diagnostics));
@@ -242,23 +245,71 @@ fn compile_skeleton_with_repair<F: Frontend + ?Sized>(
     )))
 }
 
+/// Checks `module` (Pass 2's actual output for a file) still honors every
+/// export `confirmed` (that same file's own Pass 1 skeleton) promised --
+/// name, params, and `ret_ty` must match exactly. Only `confirmed.exports`
+/// are checked (Pass 2 is free to add functions/imports Pass 1 didn't
+/// mention; only *dropping or changing* an already-promised export is a
+/// problem, since sibling files' Pass 2 calls already committed to calling
+/// it exactly as promised -- see the "get_symbol" bug this guards against:
+/// a file's own Pass 2 silently renamed/dropped a function its Pass 1
+/// skeleton had exported, and nothing caught it until the final link.
+/// Returns `Some(message)` for the first broken promise found, `None` if
+/// `module` honors all of them.
+fn own_skeleton_mismatch(confirmed: &ModuleSkeleton, module: &Module) -> Option<String> {
+    for sig in &confirmed.functions {
+        if !confirmed.exports.contains(&sig.name) {
+            continue;
+        }
+        let Some(actual) = module.functions.iter().find(|f| f.name == sig.name) else {
+            return Some(format!(
+                "your own Pass 1 skeleton exported `{}` but the generated body has no function with that name -- \
+                 keep every skeleton-exported function, its signature must not change",
+                sig.name
+            ));
+        };
+        if !module.exports.contains(&sig.name) {
+            return Some(format!(
+                "your own Pass 1 skeleton exported `{}` but this module's `exports` no longer lists it",
+                sig.name
+            ));
+        }
+        let actual_params: Vec<&Ty> = actual.params.iter().map(|p| &p.ty).collect();
+        let sig_params: Vec<&Ty> = sig.params.iter().map(|p| &p.ty).collect();
+        if actual_params != sig_params || actual.ret_ty != sig.ret_ty {
+            return Some(format!(
+                "your own Pass 1 skeleton exported `{}` with a different signature than the generated body -- \
+                 an already-confirmed skeleton's signature cannot change in Pass 2",
+                sig.name
+            ));
+        }
+    }
+    None
+}
+
 /// Runs Pass 2 for one file, transparently repairing a deterministic
-/// failure (a reply that doesn't deserialize into a [`Module`], or fails
-/// [`hir::validate`]'s type/ownership/control-flow/identifier checks) up
-/// to [`MAX_SEMANTIC_REPAIR_ATTEMPTS`] times before giving up. Mirrors
-/// [`compile_skeleton_with_repair`] exactly, one pass later.
+/// failure (a reply that doesn't deserialize into a [`Module`], fails
+/// [`hir::validate`]'s type/ownership/control-flow/identifier checks, or
+/// breaks a promise this same file's own Pass 1 skeleton already made --
+/// see [`own_skeleton_mismatch`]) up to [`MAX_SEMANTIC_REPAIR_ATTEMPTS`]
+/// times before giving up. Mirrors [`compile_skeleton_with_repair`]
+/// exactly, one pass later.
 fn compile_hir_with_repair<F: Frontend + ?Sized>(
     frontend: &F,
     file: &str,
     source: &str,
     other_skeletons: &[ModuleSkeleton],
+    confirmed_skeleton: &ModuleSkeleton,
     usage: &mut UsageTotals,
 ) -> Result<(Module, Vec<Diagnostic>), PipelineError> {
     let (mut raw_reply, mut diagnostics) =
         match retry_frontend_call(file, || frontend.compile_to_hir(source, file, other_skeletons)) {
             Ok(output) => {
                 accumulate_usage(&mut usage.initial, output.usage);
-                return Ok((output.hir, output.diagnostics));
+                match own_skeleton_mismatch(confirmed_skeleton, &output.hir) {
+                    None => return Ok((output.hir, output.diagnostics)),
+                    Some(message) => (serde_json::to_string(&output.hir).unwrap_or_default(), vec![message]),
+                }
             }
             Err(TerminalFailure::Frontend(message)) => return Err(PipelineError::Frontend(message)),
             Err(TerminalFailure::InvalidHir { message, raw_reply }) => (raw_reply, vec![message]),
@@ -271,7 +322,13 @@ fn compile_hir_with_repair<F: Frontend + ?Sized>(
         }) {
             Ok(output) => {
                 accumulate_usage(&mut usage.repair, output.usage);
-                return Ok((output.hir, output.diagnostics));
+                match own_skeleton_mismatch(confirmed_skeleton, &output.hir) {
+                    None => return Ok((output.hir, output.diagnostics)),
+                    Some(message) => {
+                        raw_reply = serde_json::to_string(&output.hir).unwrap_or_default();
+                        diagnostics = vec![message];
+                    }
+                }
             }
             Err(TerminalFailure::Frontend(message)) => return Err(PipelineError::Frontend(message)),
             Err(TerminalFailure::InvalidHir { message, raw_reply: next_raw }) => {
@@ -371,14 +428,20 @@ pub fn compile_modules_to_hir_with_extra_skeletons<F: Frontend + ?Sized>(
     let mut diagnostics = Vec::new();
     let mut usage = UsageTotals::default();
 
-    // Pass 1: every file's skeleton (signatures only, no bodies), each
-    // independently retried/repaired. See SPEC.md's "Agentic Frontend"
+    // Pass 1: every file's skeleton (signatures only, no bodies), one at a
+    // time, each given every earlier file's already-confirmed skeleton
+    // (plus `extra_skeletons`, known upfront) as context -- so a later
+    // file can avoid choosing an export name that collides with one
+    // already taken, not just discover the collision as a hard error once
+    // every skeleton is in (below). See SPEC.md's "Agentic Frontend"
     // section -- this lets cross-module import/export mismatches be caught
     // (below) before any body-generation call is ever made.
     let mut skeletons: Vec<ModuleSkeleton> = Vec::with_capacity(sources.len());
     for (file, source) in sources {
+        let other_skeletons: Vec<ModuleSkeleton> =
+            skeletons.iter().cloned().chain(extra_skeletons.iter().cloned()).collect();
         let (skeleton, skeleton_diagnostics) =
-            compile_skeleton_with_repair(frontend, file, source, &mut usage)?;
+            compile_skeleton_with_repair(frontend, file, source, &other_skeletons, &mut usage)?;
         diagnostics.extend(skeleton_diagnostics);
         skeletons.push(skeleton);
     }
@@ -404,7 +467,7 @@ pub fn compile_modules_to_hir_with_extra_skeletons<F: Frontend + ?Sized>(
             .map(|(_, s)| s.clone())
             .collect();
         let (module, module_diagnostics) =
-            compile_hir_with_repair(frontend, file, source, &other_skeletons, &mut usage)?;
+            compile_hir_with_repair(frontend, file, source, &other_skeletons, &skeletons[i], &mut usage)?;
         diagnostics.extend(module_diagnostics);
         modules.push(module);
     }
@@ -516,11 +579,13 @@ mod tests {
     fn hello_world_module() -> crate::hir::Module {
         use crate::hir::{Expr, Function, Module, Stmt, Ty};
         Module {
+            doc: String::new(),
             name: "main".to_string(),
             exports: vec![],
             imports: vec![],
             adts: vec![],
             functions: vec![Function {
+                doc: String::new(),
                 name: "main".to_string(),
                 params: vec![],
                 ret_ty: Ty::I64,
@@ -548,6 +613,7 @@ mod tests {
             &self,
             _source: &str,
             file: &str,
+            _other_skeletons: &[crate::hir::ModuleSkeleton],
         ) -> Result<crate::frontend::SkeletonOutput, FrontendError> {
             let hir = if file.contains("helper") { self.helper.clone() } else { self.app.clone() };
             Ok(crate::frontend::SkeletonOutput {
@@ -575,8 +641,9 @@ mod tests {
             file: &str,
             _prior_reply: &str,
             _diagnostics: &[String],
+            other_skeletons: &[crate::hir::ModuleSkeleton],
         ) -> Result<crate::frontend::SkeletonOutput, FrontendError> {
-            self.compile_to_skeleton(source, file)
+            self.compile_to_skeleton(source, file, other_skeletons)
         }
 
         fn repair_hir(
@@ -617,8 +684,12 @@ mod tests {
             &self,
             _source: &str,
             file: &str,
+            other_skeletons: &[crate::hir::ModuleSkeleton],
         ) -> Result<crate::frontend::SkeletonOutput, FrontendError> {
             self.calls.borrow_mut().push(format!("skeleton:{file}"));
+            self.other_skeletons_seen
+                .borrow_mut()
+                .insert(format!("skeleton:{file}"), other_skeletons.to_vec());
             let module = self.modules.get(file).expect("test should only ask for configured files");
             Ok(crate::frontend::SkeletonOutput {
                 skeleton: module.to_skeleton(),
@@ -649,8 +720,9 @@ mod tests {
             file: &str,
             _prior_reply: &str,
             _diagnostics: &[String],
+            other_skeletons: &[crate::hir::ModuleSkeleton],
         ) -> Result<crate::frontend::SkeletonOutput, FrontendError> {
-            self.compile_to_skeleton(source, file)
+            self.compile_to_skeleton(source, file, other_skeletons)
         }
 
         fn repair_hir(
@@ -707,6 +779,34 @@ mod tests {
             app_saw,
             &vec![helper_module.to_skeleton()],
             "app.json's body-generation call should have received helper's confirmed skeleton"
+        );
+    }
+
+    #[test]
+    fn pass_1_receives_every_earlier_files_already_confirmed_skeleton() {
+        let app_module = fixture_module("multi_module_app.nir");
+        let frontend = RecordingFrontend::new(vec![
+            ("app.json", app_module.clone()),
+            ("helper.json", fixture_module("multi_module_helper.nir")),
+        ]);
+        let sources = [
+            ("app.json".to_string(), String::new()),
+            ("helper.json".to_string(), String::new()),
+        ];
+
+        compile_modules_to_hir(&frontend, &sources).expect("well-formed two-module compile should succeed");
+
+        let seen = frontend.other_skeletons_seen.borrow();
+        assert_eq!(
+            seen.get("skeleton:app.json"),
+            Some(&vec![]),
+            "the first file's Pass 1 call has no earlier-confirmed skeleton to see yet"
+        );
+        assert_eq!(
+            seen.get("skeleton:helper.json"),
+            Some(&vec![app_module.to_skeleton()]),
+            "the second file's Pass 1 call should see the first file's already-confirmed skeleton, \
+             so it can avoid re-using one of its export names"
         );
     }
 
@@ -928,11 +1028,13 @@ mod tests {
     fn unlowerable_extern_conflict_module() -> Module {
         use crate::hir::{Expr, Function, Stmt, Ty};
         Module {
+            doc: String::new(),
             name: "m".to_string(),
             exports: vec![],
             imports: vec![],
             adts: vec![],
             functions: vec![Function {
+                doc: String::new(),
                 name: "main".to_string(),
                 params: vec![],
                 ret_ty: Ty::I64,
@@ -981,6 +1083,67 @@ mod tests {
         assert!(diagnostics.is_empty());
         assert_eq!(usage.initial, None, "MockFrontend reports no usage on its initial call");
         assert_eq!(usage.repair, None, "MockFrontend reports no usage on its repair call either");
+    }
+
+    #[test]
+    fn pass_2_dropping_its_own_promised_export_is_repaired_not_silently_accepted() {
+        use crate::hir::{Expr, Function, Module, Stmt, Ty};
+
+        let main_fn = Function {
+            doc: String::new(),
+            name: "main".to_string(),
+            params: vec![],
+            ret_ty: Ty::I64,
+            body: vec![Stmt::Return { value: Some(Expr::IntLit { value: 0, ty: Ty::I64 }) }],
+        };
+        let helper_fn = Function {
+            doc: String::new(),
+            name: "helper".to_string(),
+            params: vec![],
+            ret_ty: Ty::I64,
+            body: vec![Stmt::Return { value: Some(Expr::IntLit { value: 1, ty: Ty::I64 }) }],
+        };
+
+        // Pass 1's confirmed skeleton promises `helper` is exported.
+        let promised_skeleton_hir = Module {
+            doc: String::new(),
+            name: "main".to_string(),
+            exports: vec!["helper".to_string()],
+            imports: vec![],
+            adts: vec![],
+            functions: vec![main_fn.clone(), helper_fn.clone()],
+        };
+        // Pass 2's initial reply is otherwise valid HIR, but silently drops
+        // `helper` -- exactly the "get_symbol" bug: nothing else in a
+        // single-file compile requires `helper` to exist, so without the
+        // own-skeleton check this would compile cleanly with a broken promise.
+        let broken_hir = Module {
+            doc: String::new(),
+            name: "main".to_string(),
+            exports: vec![],
+            imports: vec![],
+            adts: vec![],
+            functions: vec![main_fn.clone()],
+        };
+        let repaired_hir = promised_skeleton_hir.clone();
+
+        let frontend = crate::frontend::MockFrontend::own_skeleton_broken_then_repaired(
+            promised_skeleton_hir,
+            broken_hir,
+            repaired_hir,
+        );
+
+        let (modules, _skeletons, diagnostics, _usage) = compile_modules_to_hir(
+            &frontend,
+            &[("main.txt".to_string(), "irrelevant".to_string())],
+        )
+        .expect("a broken own-skeleton promise should be repaired, not silently accepted");
+
+        assert!(diagnostics.is_empty());
+        assert!(
+            modules[0].1.exports.contains(&"helper".to_string()),
+            "the repaired module should honor its own Pass 1 skeleton's promised export"
+        );
     }
 
     #[test]

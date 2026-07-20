@@ -1,5 +1,6 @@
 {
   "name": "process",
+  "doc": "Process-level control (exiting the whole program).",
   "exports": ["exit"],
   "imports": [],
   "functions": [
@@ -7,6 +8,7 @@
       "name": "exit",
       "params": [{ "name": "code", "ty": "i64" }],
       "ret_ty": "unit",
+      "doc": "Immediately terminates the whole process with the given exit code. Write it as an ordinary { \"kind\": \"expr\", \"expr\": { \"kind\": \"call\", \"callee\": \"exit\", ... } } statement anywhere, in any function, not just \"main\" -- e.g. right after a \"cond_jump\" branch taken on invalid input, to stop the program early. It is NOT a terminator: the function it's called from still needs its own explicit \"return\"/\"jump\"/\"cond_jump\" statement afterward, exactly like calling any other function. It MAY be deferred (it's just an ordinary \"unit\"-typed call) -- though a deferred \"exit\" only runs if a \"return\" is actually reached, since \"exit\" itself never returns to run anything scheduled after it.",
       "body": [
         {
           "kind": "expr",

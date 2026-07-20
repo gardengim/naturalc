@@ -1,7 +1,7 @@
 //! The system prompt shared by every provider frontend, and the response
 //! envelope it asks the model to produce.
 //!
-//! Every provider embeds [`SYSTEM_PROMPT`] as its `system`/instruction
+//! Every provider embeds [`build_system_prompt`] as its `system`/instruction
 //! field verbatim (see `claude.rs`, `openai.rs`, `gemini.rs`) so the
 //! contract -- schema, typing rules, diagnostics policy -- is defined once.
 //! [`parse_envelope`] is the matching reader: it expects the model's reply
@@ -14,7 +14,7 @@ use serde::Deserialize;
 use crate::diag::Diagnostic;
 use crate::hir::{self, Module, ModuleSkeleton};
 #[cfg(test)]
-use crate::hir::{BinOp, Expr, FieldInit, Stmt, Ty, UnaryOp};
+use crate::hir::{BinOp, Expr, FieldInit, Function, Param, Stmt, Ty, UnaryOp};
 
 use super::FrontendError;
 
@@ -23,7 +23,7 @@ use super::FrontendError;
 /// `prompt_mentions_every_hir_node_kind` in this module's tests, which
 /// fails if a variant is added to `hir.rs` and this text isn't updated to
 /// match.
-pub(crate) const SYSTEM_PROMPT: &str = r#"You are the front end of naturalc, a compiler that translates a plain-English (or pseudocode) description of a program into a strongly typed intermediate representation (HIR) that a deterministic backend then compiles to a native binary.
+const SYSTEM_PROMPT_TEMPLATE: &str = r#"You are the front end of naturalc, a compiler that translates a plain-English (or pseudocode) description of a program into a strongly typed intermediate representation (HIR) that a deterministic backend then compiles to a native binary.
 
 Reply with exactly one JSON object and nothing else -- no markdown fences, no prose before or after it. Its shape is:
 
@@ -41,8 +41,8 @@ Reply with exactly one JSON object and nothing else -- no markdown fences, no pr
 "hir" is always a complete, valid Module, matching this schema exactly. Every object below is a JSON object; extra fields are rejected, so do not add anything not listed here.
 
 This compiler generates each file in two passes, and the accompanying instruction on any given call tells you which one this is:
-  - **Pass 1 (skeleton).** When told to "Respond with ONLY the skeleton envelope", reply with `{ "diagnostics": [...], "skeleton": { ... } }` instead of the `"hir"` envelope above. "skeleton" has the exact same shape as Module, except every entry in "functions" is `{ "name": string, "params": [Param], "ret_ty": Ty }` -- a signature only, with NO "body" field anywhere, not even an empty one. "exports", "imports", and "adts" are unchanged from Module (an ADT declaration and an import signature have no body to strip in the first place).
-  - **Pass 2 (the default -- everything else in this prompt describes this pass).** Reply with the full `"hir"` envelope as normal. You may additionally be given a block titled "Other modules already confirmed in this compile" alongside the input -- a list of other files' skeletons, already fixed for this compile before your call. Treat every name/params/ret_ty in that list as final and non-negotiable: if this file needs to call one of those functions, declare it in "imports" with that exact signature, and never redeclare a function of the same name yourself, even if you would have designed its signature differently.
+  - **Pass 1 (skeleton).** When told to "Respond with ONLY the skeleton envelope", reply with `{ "diagnostics": [...], "skeleton": { ... } }` instead of the `"hir"` envelope above. "skeleton" has the exact same shape as Module, except every entry in "functions" is `{ "name": string, "params": [Param], "ret_ty": Ty, "doc": string }` -- a signature only, with NO "body" field anywhere, not even an empty one. "exports", "imports", and "adts" are unchanged from Module (an ADT declaration and an import signature have no body to strip in the first place). Fill "doc" with a one-line description of what the function does and what its parameters mean, for every function listed in "exports" -- this is the ONLY information a different file's Pass 2 call ever sees about this function (never its body), so a vague or missing "doc" is a real cost, not a formality. "doc" may be "" for a purely internal (non-exported) function.
+  - **Pass 2 (the default -- everything else in this prompt describes this pass).** Reply with the full `"hir"` envelope as normal. You may additionally be given a block titled "Other modules already confirmed in this compile" alongside the input -- a list of other files' skeletons, already fixed for this compile before your call, each function annotated with the "doc" its own author wrote. Read "doc" before calling into another file: it tells you the function's REAL name and behavior -- do not guess a plausible-sounding name from your own reading of the original input description when a skeleton entry already gives you the actual one. Treat every name/params/ret_ty in that list as final and non-negotiable: if this file needs to call one of those functions, declare it in "imports" with that exact signature (name included -- copy it verbatim, never paraphrase or rename it), and never redeclare a function of the same name yourself, even if you would have designed its signature differently.
 
 Module: { "name": string, "exports": [string], "imports": [Import], "adts": [AdtDef], "functions": [Function] }
   - "name" should reflect this specific input's own content (e.g. its most prominent function, or the topic it covers) -- it does not need to be "main" unless this input's own role is literally the program's entry point. You are only ever shown one file's content per call; when an input clearly describes just a library of reusable functions with no top-level "when this runs, do X" behavior of its own (a helper/library file in a multi-file program), name it after what it provides, not "main".
@@ -111,13 +111,7 @@ Converting a number/bool to "str": "to_str" is NOT a built-in intrinsic -- use "
 
 Built-in intrinsic: "dealloc" releases a heap allocation made with "box"/"owned"/"alloc". It takes exactly one argument, which must be "box"-, "owned"-, or "ptr"-typed, and its call expression has "ty": "unit" -- like every other "unit"-typed call, it's legal as a bare "expr" statement or as a "defer"'s "expr" with no special casing. Freeing something twice, or "unbox"-ing something after it's been freed, is caught at runtime for "box"/"owned" (the program aborts rather than silently corrupting memory) -- but for a raw "ptr" (from "alloc"), there is NO such check: freeing an already-freed "ptr", or reading through one via "load" after it's been freed, is undefined behavior, exactly like C's own `free()`. For an "owned"-typed value specifically, using the same variable again after it's been freed (or otherwise moved -- see the "owned" Ty form above) is instead caught at compile time, before the program ever runs -- "ptr" has no such compile-time check either (it has no move-check at all). IMPORTANT ordering rule for "owned" values: `dealloc` (whether called directly or via "defer") counts as a move of its argument the moment that "dealloc"/"defer" statement is written, not when it actually runs -- so finish every "unbox" read of an "owned" variable BEFORE the statement that frees it (directly or via "defer"), never after. For the common "allocate, defer its release, then use it" shape, write the "unbox" read(s) first and put "defer dealloc(...)" right after them, not immediately after the allocation.
 
-naturalc's standard library: "print", "exit", "int_to_str", "float_to_str", and "bool_to_str" are NOT built-in intrinsics -- they are ordinary functions exported by naturalc's own standard library, exactly like "sqrt_f64" in the "extern" example below, and MUST be declared in "imports" like any other function you call from outside this module. Whoever compiles this file is expected to also pass naturalc's standard library files (e.g. "lib/std/io.nir", "lib/std/process.nir", "lib/std/string.nir") alongside it -- that is not something you control or need to mention, only the "imports" entry naming the exact signature matters:
-  - "print" -- `{ "name": "print", "params": ["str"], "ret_ty": "unit" }`. Takes exactly one "str" argument. Use it for any "print"/"output"/"display" behavior described in the input. "print" NEVER appends a trailing newline itself -- include "\n" inside the string literal wherever the input describes a line break. Because "print" only takes "str", printing a computed "i64"/"f64"/"bool" value means converting it first with "int_to_str"/"float_to_str"/"bool_to_str" (optionally "concat" it with other pieces), then pass that "str" result to "print" -- do NOT call "print" with a non-"str" argument, that is a type error now.
-  - "exit" -- `{ "name": "exit", "params": ["i64"], "ret_ty": "unit" }`. Immediately terminates the whole process with the given exit code. Write it as an ordinary `{ "kind": "expr", "expr": { "kind": "call", "callee": "exit", "args": [...], "ty": "unit" } }` statement anywhere, in any function, not just "main" -- e.g. right after a "cond_jump" branch taken on invalid input, to stop the program early. Unlike the compiler-intrinsic era, "exit" is an ordinary call now, NOT a terminator: the function it's called from still needs its own explicit "return"/"jump"/"cond_jump" statement afterward, exactly like calling any other function. It MAY be deferred now too (it's just an ordinary "unit"-typed call) -- though a deferred "exit" only runs if a "return" is actually reached, since "exit" itself never returns to run anything scheduled after it.
-  - "int_to_str" -- `{ "name": "int_to_str", "params": ["i64"], "ret_ty": "str" }`. Converts a single "i64" argument to "str" (real decimal digits, correctly signed).
-  - "float_to_str" -- `{ "name": "float_to_str", "params": ["f64"], "ret_ty": "str" }`. Converts a single "f64" argument to "str" ("%f"-style formatting, six fractional digits).
-  - "bool_to_str" -- `{ "name": "bool_to_str", "params": ["bool"], "ret_ty": "str" }`. Converts a single "bool" argument to "str" ("true"/"false").
-
+{STDLIB_BLOCK}
 If this input describes the program's own top-level behavior (what happens when it runs), include exactly one "main" function with "ret_ty": "i64", returning 0 for a normal/successful exit unless the input specifies a different exit code. If instead this input ONLY defines reusable function(s) meant to be called from elsewhere -- no described "when this runs, do X" behavior of its own, e.g. a library/helper file in a multi-file program -- do NOT invent a "main": define the described function(s), list the ones other files may call in "exports", and leave "main" out of "functions" entirely. Never emit a "main" just because the schema mentions it -- only when the input itself describes what the program does when run. A non-"main" function that needs to end the whole program early (not just return to its own caller) uses "exit", not "return".
 
 "main" may declare "params" (only "i64", "f64", or "str" -- never "bool", array, or struct) when the input describes the program taking command-line arguments; the compiled binary reads them positionally from its own real `argv`, in the order declared -- the first declared param is the first command-line argument, and so on. This is unrelated to anything about how the input itself was provided to you.
@@ -616,7 +610,7 @@ Example -- input: "A module `math` exports a function `double` that doubles a nu
     "exports": [ "double" ],
     "imports": [],
     "adts": [],
-    "functions": [ { "name": "double", "params": [ { "name": "n", "ty": "i64" } ], "ret_ty": "i64" } ]
+    "functions": [ { "name": "double", "params": [ { "name": "n", "ty": "i64" } ], "ret_ty": "i64", "doc": "Returns twice its argument." } ]
   }
 }
 
@@ -698,8 +692,62 @@ Example -- input: "If the operation is 'add', call add. If the operation is 'sub
   }
 }"#;
 
+/// Builds the real per-run system prompt: [`SYSTEM_PROMPT_TEMPLATE`] with its
+/// `{STDLIB_BLOCK}` token replaced by a "naturalc's standard library" section
+/// generated from `lib_modules` -- the hand-authored `.nir` library modules
+/// passed as ordinary compile inputs this run (SPEC.md "Native Primitives,
+/// Part 1": a library is source code like any other input, not a separate
+/// "included" concept -- so the model only learns about a library function
+/// when that library is actually part of this compile, same file the linker
+/// will need anyway). Each exported function's signature comes straight from
+/// its `Function`/`Import` shape (so it can never drift from what the
+/// backend actually accepts); the one-line description comes from that
+/// function's `doc` field (SPEC.md's library-doc convention) -- a function
+/// with no `doc` still gets listed (signature only), it just has no prose.
+pub fn build_system_prompt(lib_modules: &[Module]) -> String {
+    SYSTEM_PROMPT_TEMPLATE.replace("{STDLIB_BLOCK}", &stdlib_doc_block(lib_modules))
+}
+
+fn stdlib_doc_block(lib_modules: &[Module]) -> String {
+    let entries: Vec<(&str, hir::Import, &str)> = lib_modules
+        .iter()
+        .flat_map(|module| module.functions.iter().map(move |f| (module, f)))
+        .filter(|(module, f)| module.exports.iter().any(|e| e == &f.name))
+        .map(|(_, f)| {
+            let import = hir::Import {
+                name: f.name.clone(),
+                params: f.params.iter().map(|p| p.ty.clone()).collect(),
+                ret_ty: f.ret_ty.clone(),
+            };
+            (f.name.as_str(), import, f.doc.as_str())
+        })
+        .collect();
+
+    if entries.is_empty() {
+        return String::new();
+    }
+
+    let mut out = String::from(
+        "naturalc's standard library: the following functions are exported by a hand-authored \
+         library module passed alongside your input this run, and MUST be declared in \
+         \"imports\" (name/params/ret_ty exactly as shown) like any other function you call \
+         from outside this module. Whoever compiles this file is expected to also pass that \
+         library file at link time -- that is not something you control or need to mention, \
+         only the \"imports\" entry naming the exact signature matters:\n",
+    );
+    for (name, import, doc) in entries {
+        let sig = serde_json::to_string(&import).expect("Import always serializes");
+        if doc.is_empty() {
+            out.push_str(&format!("  - \"{name}\" -- `{sig}`.\n"));
+        } else {
+            out.push_str(&format!("  - \"{name}\" -- `{sig}`. {doc}\n"));
+        }
+    }
+    out
+}
+
 /// The model's reply, before its `hir` object has been validated. Mirrors
-/// the envelope [`SYSTEM_PROMPT`] asks for: HIR plus in-band diagnostics.
+/// the envelope [`build_system_prompt`] asks for: HIR plus in-band diagnostics.
 #[derive(Deserialize)]
 struct ResponseEnvelope {
     #[serde(default)]
@@ -751,7 +799,7 @@ fn parse_envelope_diagnostics(
 
 /// Strips a leading/trailing markdown code fence (`` ```json ... ``` `` or
 /// bare `` ``` ... ``` ``) if `text` is wrapped in one, otherwise returns
-/// `text` unchanged. Despite [`SYSTEM_PROMPT`] explicitly asking for a bare
+/// `text` unchanged. Despite [`build_system_prompt`] explicitly asking for a bare
 /// JSON document, models sometimes wrap it in a fence anyway -- this is a
 /// defensive fallback alongside Gemini's `responseMimeType` request-side
 /// enforcement (which OpenAI's `response_format: json_object` also
@@ -828,7 +876,7 @@ pub(crate) fn parse_skeleton_envelope(
 
 /// The `kind` string [`Ty`] serializes as. No wildcard arm: adding a `Ty`
 /// variant without updating this function is a compile error, which is the
-/// forcing function that keeps [`SYSTEM_PROMPT`] from silently drifting out
+/// forcing function that keeps [`build_system_prompt`] from silently drifting out
 /// of sync with `hir.rs`. Test-only: exists solely to back
 /// `prompt_mentions_every_hir_node_kind` below.
 #[cfg(test)]
@@ -1059,36 +1107,36 @@ mod tests {
         for ty in every_ty() {
             let name = ty_kind_name(&ty);
             assert!(
-                SYSTEM_PROMPT.contains(&format!("\"{name}\"")),
-                "SYSTEM_PROMPT is missing Ty variant `{name}`"
+                SYSTEM_PROMPT_TEMPLATE.contains(&format!("\"{name}\"")),
+                "SYSTEM_PROMPT_TEMPLATE is missing Ty variant `{name}`"
             );
         }
         for op in every_bin_op() {
             let name = bin_op_kind_name(op);
             assert!(
-                SYSTEM_PROMPT.contains(&format!("\"{name}\"")),
-                "SYSTEM_PROMPT is missing BinOp variant `{name}`"
+                SYSTEM_PROMPT_TEMPLATE.contains(&format!("\"{name}\"")),
+                "SYSTEM_PROMPT_TEMPLATE is missing BinOp variant `{name}`"
             );
         }
         for op in every_unary_op() {
             let name = unary_op_kind_name(op);
             assert!(
-                SYSTEM_PROMPT.contains(&format!("\"{name}\"")),
-                "SYSTEM_PROMPT is missing UnaryOp variant `{name}`"
+                SYSTEM_PROMPT_TEMPLATE.contains(&format!("\"{name}\"")),
+                "SYSTEM_PROMPT_TEMPLATE is missing UnaryOp variant `{name}`"
             );
         }
         for expr in every_expr() {
             let name = expr_kind_name(&expr);
             assert!(
-                SYSTEM_PROMPT.contains(&format!("\"kind\": \"{name}\"")),
-                "SYSTEM_PROMPT is missing Expr variant `{name}`"
+                SYSTEM_PROMPT_TEMPLATE.contains(&format!("\"kind\": \"{name}\"")),
+                "SYSTEM_PROMPT_TEMPLATE is missing Expr variant `{name}`"
             );
         }
         for stmt in every_stmt() {
             let name = stmt_kind_name(&stmt);
             assert!(
-                SYSTEM_PROMPT.contains(&format!("\"kind\": \"{name}\"")),
-                "SYSTEM_PROMPT is missing Stmt variant `{name}`"
+                SYSTEM_PROMPT_TEMPLATE.contains(&format!("\"kind\": \"{name}\"")),
+                "SYSTEM_PROMPT_TEMPLATE is missing Stmt variant `{name}`"
             );
         }
     }
@@ -1100,9 +1148,75 @@ mod tests {
         // exported function, so the prompt just needs to still mention it
         // (e.g. in a library-import example), not a `hir::PRINT_INTRINSIC`
         // constant, which no longer exists.
-        assert!(SYSTEM_PROMPT.contains("print"));
-        assert!(SYSTEM_PROMPT.contains("\"diagnostics\""));
-        assert!(SYSTEM_PROMPT.contains("\"hir\""));
+        assert!(SYSTEM_PROMPT_TEMPLATE.contains("print"));
+        assert!(SYSTEM_PROMPT_TEMPLATE.contains("\"diagnostics\""));
+        assert!(SYSTEM_PROMPT_TEMPLATE.contains("\"hir\""));
+    }
+
+    #[test]
+    fn build_system_prompt_with_no_libraries_omits_the_stdlib_section() {
+        let prompt = build_system_prompt(&[]);
+        assert!(!prompt.contains("the following functions are exported by a hand-authored"));
+        // The rest of the template (schema/rules) is still there unchanged.
+        assert!(prompt.contains("\"diagnostics\""));
+    }
+
+    #[test]
+    fn build_system_prompt_lists_only_exported_functions_with_exact_signature_and_doc() {
+        let module = hir::Module {
+            name: "mylib".to_string(),
+            exports: vec!["helper".to_string()],
+            imports: vec![],
+            adts: vec![],
+            doc: "a test library".to_string(),
+            functions: vec![
+                Function {
+                    name: "helper".to_string(),
+                    params: vec![Param { name: "x".to_string(), ty: Ty::I64 }],
+                    ret_ty: Ty::Str,
+                    body: vec![],
+                    doc: "does helper things".to_string(),
+                },
+                Function {
+                    name: "not_exported".to_string(),
+                    params: vec![],
+                    ret_ty: Ty::Unit,
+                    body: vec![],
+                    doc: "should never appear".to_string(),
+                },
+            ],
+        };
+
+        let prompt = build_system_prompt(std::slice::from_ref(&module));
+        assert!(prompt.contains("naturalc's standard library"));
+        assert!(prompt.contains(
+            r#""helper" -- `{"name":"helper","params":["i64"],"ret_ty":"str"}`. does helper things"#
+        ));
+        assert!(!prompt.contains("not_exported"));
+        assert!(!prompt.contains("should never appear"));
+    }
+
+    #[test]
+    fn build_system_prompt_lists_a_function_with_no_doc_as_signature_only() {
+        let module = hir::Module {
+            name: "mylib".to_string(),
+            exports: vec!["undocumented".to_string()],
+            imports: vec![],
+            adts: vec![],
+            doc: String::new(),
+            functions: vec![Function {
+                name: "undocumented".to_string(),
+                params: vec![],
+                ret_ty: Ty::Unit,
+                body: vec![],
+                doc: String::new(),
+            }],
+        };
+
+        let prompt = build_system_prompt(&[module]);
+        assert!(prompt.contains(
+            r#""undocumented" -- `{"name":"undocumented","params":[],"ret_ty":"unit"}`."#
+        ));
     }
 
     #[test]
@@ -1110,20 +1224,20 @@ mod tests {
         // Same rationale as the print test above -- `exit` is an ordinary
         // `lib/std/process.nir`-exported function now, not
         // `hir::EXIT_INTRINSIC`.
-        assert!(SYSTEM_PROMPT.contains("exit"));
+        assert!(SYSTEM_PROMPT_TEMPLATE.contains("exit"));
     }
 
     #[test]
     fn prompt_documents_the_skeleton_envelope_shape_and_its_missing_body_field() {
-        assert!(SYSTEM_PROMPT.contains("\"skeleton\""));
-        assert!(SYSTEM_PROMPT.contains("Pass 1"));
-        assert!(SYSTEM_PROMPT.contains("NO \"body\" field"));
+        assert!(SYSTEM_PROMPT_TEMPLATE.contains("\"skeleton\""));
+        assert!(SYSTEM_PROMPT_TEMPLATE.contains("Pass 1"));
+        assert!(SYSTEM_PROMPT_TEMPLATE.contains("NO \"body\" field"));
     }
 
     #[test]
     fn prompt_documents_other_skeletons_context_for_pass_2() {
-        assert!(SYSTEM_PROMPT.contains("Other modules already confirmed in this compile"));
-        assert!(SYSTEM_PROMPT.contains("never redeclare"));
+        assert!(SYSTEM_PROMPT_TEMPLATE.contains("Other modules already confirmed in this compile"));
+        assert!(SYSTEM_PROMPT_TEMPLATE.contains("never redeclare"));
     }
 
     #[test]
@@ -1134,30 +1248,33 @@ mod tests {
         // extension of the no-wildcard sync pattern to the skeleton types
         // specifically: it fails if a field is ever renamed on one side
         // without the other, or if the "no body" callout regresses.
-        for field in ["\"name\"", "\"exports\"", "\"imports\"", "\"adts\"", "\"functions\"", "\"params\"", "\"ret_ty\""] {
+        for field in [
+            "\"name\"", "\"exports\"", "\"imports\"", "\"adts\"", "\"functions\"", "\"params\"",
+            "\"ret_ty\"", "\"doc\"",
+        ] {
             assert!(
-                SYSTEM_PROMPT.contains(field),
-                "SYSTEM_PROMPT is missing ModuleSkeleton/FunctionSignature field {field}"
+                SYSTEM_PROMPT_TEMPLATE.contains(field),
+                "SYSTEM_PROMPT_TEMPLATE is missing ModuleSkeleton/FunctionSignature field {field}"
             );
         }
     }
 
     #[test]
     fn prompt_mentions_the_free_intrinsic() {
-        assert!(SYSTEM_PROMPT.contains(hir::DEALLOC_INTRINSIC));
+        assert!(SYSTEM_PROMPT_TEMPLATE.contains(hir::DEALLOC_INTRINSIC));
     }
 
     #[test]
     fn prompt_documents_the_generalized_bare_statement_rule() {
-        assert!(SYSTEM_PROMPT.contains("\"ty\": \"unit\""));
-        assert!(SYSTEM_PROMPT.contains("returns \"unit\""));
-        assert!(SYSTEM_PROMPT.contains("not just"));
+        assert!(SYSTEM_PROMPT_TEMPLATE.contains("\"ty\": \"unit\""));
+        assert!(SYSTEM_PROMPT_TEMPLATE.contains("returns \"unit\""));
+        assert!(SYSTEM_PROMPT_TEMPLATE.contains("not just"));
     }
 
     #[test]
     fn prompt_documents_the_optional_line_field_as_omit_rather_than_guess() {
-        assert!(SYSTEM_PROMPT.contains("\"line\""));
-        assert!(SYSTEM_PROMPT.contains("omit"));
+        assert!(SYSTEM_PROMPT_TEMPLATE.contains("\"line\""));
+        assert!(SYSTEM_PROMPT_TEMPLATE.contains("omit"));
     }
 
     /// Extracts the first balanced top-level `{...}` JSON object starting
@@ -1192,13 +1309,13 @@ mod tests {
         let marker = "Example --";
         let mut examples = Vec::new();
         let mut search_from = 0;
-        while let Some(rel) = SYSTEM_PROMPT[search_from..].find(marker) {
+        while let Some(rel) = SYSTEM_PROMPT_TEMPLATE[search_from..].find(marker) {
             let marker_at = search_from + rel;
-            examples.push(extract_json_object(SYSTEM_PROMPT, marker_at));
+            examples.push(extract_json_object(SYSTEM_PROMPT_TEMPLATE, marker_at));
             search_from = marker_at + marker.len();
         }
 
-        assert!(examples.len() >= 3, "expected at least 3 \"Example --\" blocks in SYSTEM_PROMPT");
+        assert!(examples.len() >= 3, "expected at least 3 \"Example --\" blocks in SYSTEM_PROMPT_TEMPLATE");
         let mut saw_a_skeleton_example = false;
         for example in examples {
             let value: serde_json::Value =
@@ -1206,15 +1323,15 @@ mod tests {
             if value.get("skeleton").is_some() {
                 saw_a_skeleton_example = true;
                 let (_skeleton, _diags) = parse_skeleton_envelope(example, "prompt-example")
-                    .unwrap_or_else(|e| panic!("SYSTEM_PROMPT skeleton example failed to parse/validate: {e}\n{example}"));
+                    .unwrap_or_else(|e| panic!("SYSTEM_PROMPT_TEMPLATE skeleton example failed to parse/validate: {e}\n{example}"));
             } else {
                 let (_hir, _diags) = parse_envelope(example, "prompt-example")
-                    .unwrap_or_else(|e| panic!("SYSTEM_PROMPT example failed to parse/validate: {e}\n{example}"));
+                    .unwrap_or_else(|e| panic!("SYSTEM_PROMPT_TEMPLATE example failed to parse/validate: {e}\n{example}"));
             }
         }
         assert!(
             saw_a_skeleton_example,
-            "expected at least one \"skeleton\" envelope example in SYSTEM_PROMPT (Task 55)"
+            "expected at least one \"skeleton\" envelope example in SYSTEM_PROMPT_TEMPLATE (Task 55)"
         );
     }
 

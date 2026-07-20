@@ -87,6 +87,18 @@ fn compile_and_run_with_args(fixture_name: &str, args: &[&str]) -> Option<(Strin
 }
 
 #[test]
+fn extern_io_terminal_fixture_reads_no_key_when_stdin_has_none() {
+    // No stdin attached (Command::output() default), so the non-blocking
+    // read_key() finds nothing ready and returns -1, same as an
+    // interactive terminal with no key pressed yet.
+    let Some((stdout, code)) = compile_and_run("extern_io_terminal.nir") else {
+        return;
+    };
+    assert_eq!(stdout, "-1");
+    assert_eq!(code, 0);
+}
+
+#[test]
 fn hello_world_fixture_compiles_and_runs() {
     let Some((stdout, code)) = compile_and_run("hello_world.nir") else {
         return;

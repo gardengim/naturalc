@@ -2746,6 +2746,106 @@ Part 2/3/4a/4b. **Files likely touched:** `src/cli.rs` (`-l`/`-L`/`-I`
 flags), `src/link.rs` (passthrough args), `src/main.rs` (three-way
 per-file dispatch, `-I` search-path resolution), `tests/*`.
 
+## Native Primitives, Part 6: dynamic `SYSTEM_PROMPT` stdlib composition (Confirmed 2026-07-20)
+
+**Objective:** the model was hardcoded to know exactly five stdlib
+functions (`print`/`exit`/`int_to_str`/`float_to_str`/`bool_to_str`); any
+library function added after that (e.g. `lib/std/io.nir`'s
+`read_key`/`enable_raw_mode`/`disable_raw_mode`/`sleep_ms`) was invisible
+to the model, which then hallucinated a plausible-sounding name
+(`poll_character`, `poll_char`, ...) and the link step failed. Fix: the
+"naturalc's standard library" section of the prompt is generated at
+runtime from whatever `.nir` library modules are actually part of this
+compile, not hand-maintained prose in `prompt.rs`.
+
+- **`hir::Module`/`hir::Function` gain an optional `doc: String` field**
+  (`#[serde(default)]`, empty for ordinary non-library HIR -- the model
+  never emits it, so this is not a widening of what the model must
+  produce). One-line human-readable description, prompt-generation
+  metadata only -- never read by `validate`/`lower`.
+- **`prompt::build_system_prompt(lib_modules: &[Module]) -> String`**
+  replaces the `SYSTEM_PROMPT` constant. Every provider frontend now
+  builds its own prompt once at construction (`system_prompt: String`
+  field) instead of embedding a `&'static str`; `CachingFrontend`'s cache
+  key uses that same string, so a different library selection this run
+  correctly produces different cache keys.
+- **A library is source code, not something "included."** Deliberately
+  *not* built on `-I` (Part 5's flag stays exactly what it already was: a
+  filename-resolution search path, never a directory scan) -- a `.nir`
+  library only contributes its `doc`s to the prompt when it's named as an
+  ordinary positional compile input, same input the linker will need
+  anyway. `main.rs`'s `lib_modules_for_prompt` parses whatever positional
+  inputs resolve to `.nir` before building the prompt; a parse failure
+  there is silently skipped (the authoritative parse/error still happens
+  later in `classify_inputs`) since this pass only ever improves prompt
+  quality, never gates compilation.
+- Every exported function still gets listed even with an empty `doc`
+  (signature-only, e.g. `math.nir`'s self-descriptive `sqrt_f64` etc.) --
+  `doc` is optional polish, not a requirement to be visible to the model.
+
+**Extension: the same `doc` mechanism also covers cross-module calls
+between the user's own `.md`-compiled files, not just hand-authored
+`.nir` libraries.** Root cause of an observed failure (`main.md`'s Pass 2
+imported `player_create`, but `player.md` actually exported
+`create_player`): a sibling file's Pass 2 call only ever sees the other
+file's `ModuleSkeleton` (via `body_request_message`'s "Other modules
+already confirmed in this compile" block), and `FunctionSignature`
+carried no description -- so the model had nothing but the bare name to
+go on and guessed one that matched the *original English input's*
+phrasing instead of the real declared name.
+
+- **`FunctionSignature`/`ModuleSkeleton` gain the same optional
+  `doc: String` field** as `Function`/`Module` (default empty, backward
+  compatible with old cache entries -- `CACHE_FORMAT_VERSION` unchanged,
+  since deserializing an old skeleton entry with no `"doc"` key still
+  works). `Module::to_skeleton`/`ModuleSkeleton::to_synthetic_module` now
+  carry `doc` through in both directions instead of dropping it.
+- **Pass 1's prompt now asks the model to fill `doc`** for every exported
+  function (one line: what it does, what its params mean) -- this is
+  filled by the model itself here, unlike `lib/std/*.nir`'s hand-authored
+  `doc`, since a skeleton is the model's own Pass 1 output.
+  `body_request_message`/`repair_request_message` already serialize the
+  full `ModuleSkeleton` (including whatever `doc` Pass 1 wrote) into the
+  "Other modules already confirmed" block Pass 2 sees -- no new
+  serialization code needed, the existing `serde_json::to_string(&[..])`
+  call picks the field up automatically.
+- Pass 2's prompt instructs the model to read `doc` before calling into
+  another file, and to copy a confirmed function's name verbatim into
+  `imports` rather than paraphrasing/guessing it from the original input
+  text.
+
+**Second root cause found alongside the one above, same incident:**
+`Frontend::compile_to_skeleton`/`repair_skeleton` took no
+`other_skeletons` at all -- Pass 1 ran sequentially (one file at a time,
+`pipeline.rs`'s own `for` loop) but every file's skeleton call was blind
+to every earlier file's already-confirmed skeleton in the same compile.
+Two independently-generated files picked the same export name
+(`get_symbol`) for unrelated concepts; `validate_skeleton_linkage`
+correctly rejected the collision as a hard link error (that check was
+never the bug), but nothing helped the model avoid the collision in the
+first place.
+
+- **`Frontend::compile_to_skeleton`/`repair_skeleton` widened to take
+  `other_skeletons: &[ModuleSkeleton]`**, exactly mirroring
+  `compile_to_hir`/`repair_hir`'s existing shape. Touches the trait, all
+  five provider frontends, `CachingFrontend`, `MockFrontend`,
+  `HirJsonFrontend`, `MixedFrontend`.
+- **`pipeline.rs`'s Pass 1 loop now builds `other_skeletons` per file**
+  from every skeleton confirmed so far in this run (plus `extra_skeletons`,
+  known upfront) -- same growing-list pattern Pass 2 already used, just
+  one pass earlier.
+- **`skeleton_request_message`/`repair_request_message` reuse the same
+  `append_other_skeletons_context` helper** `body_request_message` uses,
+  with wording covering both directions: "be consistent... do not
+  redeclare or contradict" (Pass 2's concern) and "if you export a
+  function of your own, do not reuse a name already exported by one of
+  these" (Pass 1's concern).
+- **`CachingFrontend`'s Pass 1 cache key now folds in `other_skeletons`**
+  too (`skeleton_entry_path`, mirroring `entry_path`) -- a different set
+  of already-confirmed skeletons can legitimately change what this file's
+  Pass 1 produces, so it has to be part of the key, same reasoning as
+  Pass 2's `other_skeletons` dimension already had.
+
 ## Project Structure
 
 ```

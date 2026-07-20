@@ -1,12 +1,14 @@
 {
   "name": "io",
-  "exports": ["print"],
+  "doc": "Terminal/console I/O: printing, terminal-mode control, and non-blocking key input.",
+  "exports": ["print", "enable_raw_mode", "disable_raw_mode", "read_key", "sleep_ms"],
   "imports": [],
   "functions": [
     {
       "name": "print",
       "params": [{ "name": "s", "ty": "str" }],
       "ret_ty": "unit",
+      "doc": "Writes exactly one \"str\" argument to stdout. Never appends a trailing newline itself -- include \"\\n\" inside the string literal wherever the input describes a line break. Only takes \"str\" -- convert a computed \"i64\"/\"f64\"/\"bool\" value first with \"int_to_str\"/\"float_to_str\"/\"bool_to_str\" (optionally \"concat\" it with other pieces).",
       "body": [
         {
           "kind": "let",
@@ -31,6 +33,173 @@
               { "kind": "var", "name": "len", "ty": "i64" }
             ],
             "param_tys": ["i64", "str", "i64"],
+            "ty": "unit"
+          }
+        },
+        { "kind": "return" }
+      ]
+    },
+    {
+      "name": "enable_raw_mode",
+      "params": [],
+      "ret_ty": "unit",
+      "doc": "Puts the terminal into raw, non-canonical, no-echo input mode -- call this once (e.g. at the start of \"main\") whenever the input describes reading single keypresses without waiting for Enter, or without the pressed key being echoed to the screen.",
+      "body": [
+        {
+          "kind": "expr",
+          "expr": {
+            "kind": "extern",
+            "symbol": "system",
+            "args": [{ "kind": "str_lit", "value": "stty raw -echo < /dev/tty", "ty": "str" }],
+            "param_tys": ["str"],
+            "ty": "unit"
+          }
+        },
+        {
+          "kind": "expr",
+          "expr": {
+            "kind": "extern",
+            "symbol": "fcntl",
+            "args": [
+              { "kind": "int_lit", "value": 0, "ty": "i64" },
+              { "kind": "int_lit", "value": 4, "ty": "i64" }
+            ],
+            "param_tys": ["i64", "i64"],
+            "variadic_args": [{ "kind": "int_lit", "value": 4, "ty": "i64" }],
+            "ty": "unit"
+          }
+        },
+        { "kind": "return" }
+      ]
+    },
+    {
+      "name": "disable_raw_mode",
+      "params": [],
+      "ret_ty": "unit",
+      "doc": "Restores normal terminal input mode. Call it before the program exits whenever \"enable_raw_mode\" was called, so the user's terminal isn't left in raw mode.",
+      "body": [
+        {
+          "kind": "expr",
+          "expr": {
+            "kind": "extern",
+            "symbol": "system",
+            "args": [{ "kind": "str_lit", "value": "stty sane < /dev/tty", "ty": "str" }],
+            "param_tys": ["str"],
+            "ty": "unit"
+          }
+        },
+        { "kind": "return" }
+      ]
+    },
+    {
+      "name": "read_key",
+      "params": [],
+      "ret_ty": "i64",
+      "doc": "Non-blocking: returns the ASCII code of a key press if one is currently waiting, or -1 immediately if none is -- it never waits/blocks. Requires \"enable_raw_mode\" to have been called first to get single-keypress (not line-buffered) behavior. Use it inside a loop (typically alongside \"sleep_ms\" to pace the polling) for input handling described as continuous/real-time, e.g. a game loop.",
+      "body": [
+        {
+          "kind": "let",
+          "name": "buf",
+          "ty": "ptr",
+          "value": {
+            "kind": "alloc",
+            "size": { "kind": "int_lit", "value": 1, "ty": "i64" },
+            "ty": "ptr"
+          }
+        },
+        {
+          "kind": "let",
+          "name": "n",
+          "ty": "i64",
+          "value": {
+            "kind": "extern",
+            "symbol": "read",
+            "args": [
+              { "kind": "int_lit", "value": 0, "ty": "i64" },
+              { "kind": "var", "name": "buf", "ty": "ptr" },
+              { "kind": "int_lit", "value": 1, "ty": "i64" }
+            ],
+            "param_tys": ["i64", "ptr", "i64"],
+            "ty": "i64"
+          }
+        },
+        {
+          "kind": "let",
+          "name": "result",
+          "ty": "i64",
+          "value": { "kind": "int_lit", "value": -1, "ty": "i64" }
+        },
+        {
+          "kind": "cond_jump",
+          "cond": {
+            "kind": "binary",
+            "op": "eq",
+            "lhs": { "kind": "var", "name": "n", "ty": "i64" },
+            "rhs": { "kind": "int_lit", "value": 1, "ty": "i64" },
+            "ty": "bool"
+          },
+          "if_true": "read_key_got",
+          "if_false": "read_key_end"
+        },
+        { "kind": "label", "name": "read_key_got" },
+        {
+          "kind": "let",
+          "name": "b",
+          "ty": "byte",
+          "value": {
+            "kind": "load",
+            "ptr": { "kind": "var", "name": "buf", "ty": "ptr" },
+            "offset": { "kind": "int_lit", "value": 0, "ty": "i64" },
+            "ty": "byte"
+          }
+        },
+        {
+          "kind": "assign",
+          "name": "result",
+          "value": {
+            "kind": "cast",
+            "value": { "kind": "var", "name": "b", "ty": "byte" },
+            "to": "i64",
+            "ty": "i64"
+          }
+        },
+        { "kind": "label", "name": "read_key_end" },
+        {
+          "kind": "expr",
+          "expr": {
+            "kind": "call",
+            "callee": "dealloc",
+            "args": [{ "kind": "var", "name": "buf", "ty": "ptr" }],
+            "ty": "unit"
+          }
+        },
+        {
+          "kind": "return",
+          "value": { "kind": "var", "name": "result", "ty": "i64" }
+        }
+      ]
+    },
+    {
+      "name": "sleep_ms",
+      "params": [{ "name": "ms", "ty": "i64" }],
+      "ret_ty": "unit",
+      "doc": "Pauses execution for the given number of milliseconds. Use it to pace a loop (e.g. \"poll input N times per second\" means sleeping for 1000 / N milliseconds each iteration).",
+      "body": [
+        {
+          "kind": "expr",
+          "expr": {
+            "kind": "extern",
+            "symbol": "usleep",
+            "args": [
+              {
+                "kind": "binary",
+                "op": "mul",
+                "lhs": { "kind": "var", "name": "ms", "ty": "i64" },
+                "rhs": { "kind": "int_lit", "value": 1000, "ty": "i64" },
+                "ty": "i64"
+              }
+            ],
+            "param_tys": ["i64"],
             "ty": "unit"
           }
         },

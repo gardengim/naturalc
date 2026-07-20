@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use super::{Frontend, FrontendError, FrontendOutput, SkeletonOutput, SYSTEM_PROMPT};
+use super::{Frontend, FrontendError, FrontendOutput, SkeletonOutput};
 use crate::diag::Diagnostic;
 use crate::hir;
 use crate::hir::ModuleSkeleton;
@@ -41,12 +41,12 @@ pub enum CacheOutcome {
     Miss,
 }
 
-/// Wraps `inner` so identical `(source, SYSTEM_PROMPT)` pairs are served
+/// Wraps `inner` so identical `(source, system_prompt)` pairs are served
 /// from `<cache_dir>/<hash>.json` instead of calling `inner` again.
 pub struct CachingFrontend<F: Frontend> {
     inner: F,
     cache_dir: PathBuf,
-    prompt: &'static str,
+    prompt: String,
     verbose: bool,
     log: RefCell<HashMap<String, CacheOutcome>>,
     /// A cache-miss response staged in memory, keyed by `file`, not yet
@@ -65,23 +65,26 @@ pub struct CachingFrontend<F: Frontend> {
 
 impl<F: Frontend> CachingFrontend<F> {
     /// `cache_dir` need not exist yet -- it's created on the first write.
-    pub fn new(inner: F, cache_dir: impl Into<PathBuf>, verbose: bool) -> Self {
-        Self::with_prompt(inner, cache_dir, SYSTEM_PROMPT, verbose)
+    /// `system_prompt` must be the exact string passed to `inner`'s own
+    /// construction (`prompt::build_system_prompt`'s output) -- this is what
+    /// makes the cache key correctly vary with which library `.nir` inputs
+    /// this run's system prompt was built from.
+    pub fn new(inner: F, cache_dir: impl Into<PathBuf>, verbose: bool, system_prompt: String) -> Self {
+        Self::with_prompt(inner, cache_dir, system_prompt, verbose)
     }
 
-    /// Like [`Self::new`], but lets the cache-key prompt be overridden.
-    /// Used by tests to simulate a `SYSTEM_PROMPT` edit without touching
-    /// the real constant; production code always goes through [`Self::new`].
+    /// Like [`Self::new`], but named separately so tests can simulate a
+    /// system-prompt edit without needing a real built `Frontend` to match.
     fn with_prompt(
         inner: F,
         cache_dir: impl Into<PathBuf>,
-        prompt: &'static str,
+        prompt: impl Into<String>,
         verbose: bool,
     ) -> Self {
         Self {
             inner,
             cache_dir: cache_dir.into(),
-            prompt,
+            prompt: prompt.into(),
             verbose,
             log: RefCell::new(HashMap::new()),
             pending: RefCell::new(HashMap::new()),
@@ -95,12 +98,18 @@ impl<F: Frontend> CachingFrontend<F> {
         self.log.borrow().get(file).copied()
     }
 
-    /// Pass 1's cache key depends only on `source` and the prompt -- it has
-    /// no `other_skeletons` dimension, since a skeleton is generated before
-    /// any other file's skeleton is known.
-    fn skeleton_entry_path(&self, source: &str, prompt: &str) -> PathBuf {
-        self.cache_dir
-            .join(format!("{:016x}.json", cache_key("skeleton", source, prompt, None)))
+    /// Pass 1's cache key additionally folds in `other_skeletons` (every
+    /// earlier file's already-confirmed skeleton in this compile), same
+    /// dimension [`Self::entry_path`] already folds in for Pass 2 -- a
+    /// different set of earlier-confirmed skeletons can change what this
+    /// file's Pass 1 legitimately produces (e.g. which export names are
+    /// still free), so it must be part of the key.
+    fn skeleton_entry_path(&self, source: &str, prompt: &str, other_skeletons: &[ModuleSkeleton]) -> PathBuf {
+        let other_skeletons_json = serde_json::to_string(other_skeletons).unwrap_or_default();
+        self.cache_dir.join(format!(
+            "{:016x}.json",
+            cache_key("skeleton", source, prompt, Some(&other_skeletons_json))
+        ))
     }
 
     /// Pass 2's cache key additionally folds in `other_skeletons`, so
@@ -123,8 +132,13 @@ impl<F: Frontend> CachingFrontend<F> {
 }
 
 impl<F: Frontend> Frontend for CachingFrontend<F> {
-    fn compile_to_skeleton(&self, source: &str, file: &str) -> Result<SkeletonOutput, FrontendError> {
-        let path = self.skeleton_entry_path(source, self.prompt);
+    fn compile_to_skeleton(
+        &self,
+        source: &str,
+        file: &str,
+        other_skeletons: &[ModuleSkeleton],
+    ) -> Result<SkeletonOutput, FrontendError> {
+        let path = self.skeleton_entry_path(source, &self.prompt, other_skeletons);
 
         let cached = std::fs::read_to_string(&path)
             .ok()
@@ -135,7 +149,7 @@ impl<F: Frontend> Frontend for CachingFrontend<F> {
         // Missing, corrupt, or stale-format entry -- fall through and treat
         // this exactly like a miss rather than surfacing an error.
 
-        let output = self.inner.compile_to_skeleton(source, file)?;
+        let output = self.inner.compile_to_skeleton(source, file, other_skeletons)?;
         // Staged, not written -- see `commit`. A later `compile_to_skeleton`
         // for the same file (a frontend retry) simply overwrites this
         // entry; only the eventually-successful attempt's output should
@@ -152,7 +166,7 @@ impl<F: Frontend> Frontend for CachingFrontend<F> {
         file: &str,
         other_skeletons: &[ModuleSkeleton],
     ) -> Result<FrontendOutput, FrontendError> {
-        let path = self.entry_path(source, self.prompt, other_skeletons);
+        let path = self.entry_path(source, &self.prompt, other_skeletons);
 
         let cached = std::fs::read_to_string(&path)
             .ok()
@@ -188,9 +202,11 @@ impl<F: Frontend> Frontend for CachingFrontend<F> {
         file: &str,
         prior_reply: &str,
         diagnostics: &[String],
+        other_skeletons: &[ModuleSkeleton],
     ) -> Result<SkeletonOutput, FrontendError> {
-        let path = self.skeleton_entry_path(source, self.prompt);
-        let output = self.inner.repair_skeleton(source, file, prior_reply, diagnostics)?;
+        let path = self.skeleton_entry_path(source, &self.prompt, other_skeletons);
+        let output =
+            self.inner.repair_skeleton(source, file, prior_reply, diagnostics, other_skeletons)?;
         self.pending_skeleton.borrow_mut().insert(file.to_string(), (path, output.clone()));
         Ok(output)
     }
@@ -206,7 +222,7 @@ impl<F: Frontend> Frontend for CachingFrontend<F> {
         prior_reply: &str,
         diagnostics: &[String],
     ) -> Result<FrontendOutput, FrontendError> {
-        let path = self.entry_path(source, self.prompt, other_skeletons);
+        let path = self.entry_path(source, &self.prompt, other_skeletons);
         let output = self.inner.repair_hir(source, file, other_skeletons, prior_reply, diagnostics)?;
         self.pending.borrow_mut().insert(file.to_string(), (path, output.clone()));
         Ok(output)
@@ -417,6 +433,8 @@ mod tests {
     use super::*;
     use crate::frontend::TokenUsage;
 
+    const TEST_PROMPT: &str = "test system prompt";
+
     fn hello_world_module() -> hir::Module {
         let json = std::fs::read_to_string("tests/fixtures/hello_world.nir")
             .expect("fixture should exist");
@@ -484,6 +502,7 @@ mod tests {
             &self,
             _source: &str,
             file: &str,
+            _other_skeletons: &[ModuleSkeleton],
         ) -> Result<SkeletonOutput, FrontendError> {
             // Shares `calls` with `compile_to_hir` -- no existing test
             // calls `compile_to_skeleton`, so this doesn't change any
@@ -526,8 +545,9 @@ mod tests {
             file: &str,
             _prior_reply: &str,
             _diagnostics: &[String],
+            other_skeletons: &[ModuleSkeleton],
         ) -> Result<SkeletonOutput, FrontendError> {
-            self.compile_to_skeleton(source, file)
+            self.compile_to_skeleton(source, file, other_skeletons)
         }
 
         fn repair_hir(
@@ -570,6 +590,8 @@ mod tests {
             CountingFrontend::succeeding(calls.clone(), hello_world_module()),
             &dir.0,
             false,
+        
+            TEST_PROMPT.to_string(),
         );
 
         cached
@@ -601,7 +623,7 @@ mod tests {
             "not valid json",
             hello_world_module(),
         );
-        let cached = CachingFrontend::new(inner, &dir.0, false);
+        let cached = CachingFrontend::new(inner, &dir.0, false, TEST_PROMPT.to_string());
 
         let err = cached
             .compile_to_hir("some source", "main.txt", &[])
@@ -637,6 +659,8 @@ mod tests {
             CountingFrontend::succeeding(calls.clone(), hello_world_module()),
             &dir.0,
             false,
+        
+            TEST_PROMPT.to_string(),
         );
 
         cached
@@ -646,7 +670,7 @@ mod tests {
         // No `commit` call -- the pipeline never reached one, as if
         // lowering or clang had failed downstream.
 
-        let path = cached.entry_path("some source", SYSTEM_PROMPT, &[]);
+        let path = cached.entry_path("some source", TEST_PROMPT, &[]);
         assert!(
             !path.exists(),
             "an uncommitted response should never be written to disk"
@@ -673,6 +697,8 @@ mod tests {
             CountingFrontend::succeeding(calls, hello_world_module()),
             &dir.0,
             false,
+        
+            TEST_PROMPT.to_string(),
         );
         let as_dyn: &dyn Frontend = &cached;
 
@@ -731,7 +757,9 @@ mod tests {
                 name: "add_one".to_string(),
                 params: vec![crate::hir::Param { name: "x".to_string(), ty: crate::hir::Ty::I64 }],
                 ret_ty: crate::hir::Ty::I64,
+                doc: String::new(),
             }],
+            doc: String::new(),
         }
     }
 
@@ -747,16 +775,18 @@ mod tests {
             CountingFrontend::succeeding(calls.clone(), hello_world_module()),
             &dir.0,
             false,
+        
+            TEST_PROMPT.to_string(),
         );
 
         cached
-            .compile_to_skeleton("some source", "a.txt")
+            .compile_to_skeleton("some source", "a.txt", &[])
             .expect("first call should succeed");
         assert_eq!(calls.get(), 1);
         cached.commit("a.txt");
 
         cached
-            .compile_to_skeleton("some source", "b.txt")
+            .compile_to_skeleton("some source", "b.txt", &[])
             .expect("second call (different file, same source) should hit the cache");
         assert_eq!(
             calls.get(),
@@ -773,6 +803,8 @@ mod tests {
             CountingFrontend::succeeding(calls.clone(), hello_world_module()),
             &dir.0,
             false,
+        
+            TEST_PROMPT.to_string(),
         );
 
         cached
@@ -808,6 +840,8 @@ mod tests {
             CountingFrontend::succeeding(calls_a.clone(), hello_world_module()),
             &dir.0,
             false,
+        
+            TEST_PROMPT.to_string(),
         );
         frontend_a
             .compile_to_hir("some source", "main.txt", &[])
@@ -818,6 +852,8 @@ mod tests {
             CountingFrontend::succeeding(calls_b.clone(), hello_world_module()),
             &dir.0,
             false,
+        
+            TEST_PROMPT.to_string(),
         );
         frontend_b
             .compile_to_hir("some source", "main.txt", &[])
@@ -839,9 +875,11 @@ mod tests {
             CountingFrontend::succeeding(calls.clone(), hello_world_module()),
             &dir.0,
             false,
+        
+            TEST_PROMPT.to_string(),
         );
 
-        let path = cached.entry_path("some source", SYSTEM_PROMPT, &[]);
+        let path = cached.entry_path("some source", TEST_PROMPT, &[]);
         std::fs::create_dir_all(&dir.0).expect("scratch dir should be creatable");
         std::fs::write(&path, b"not valid json at all").expect("should write the corrupt entry");
 
@@ -866,12 +904,14 @@ mod tests {
             CountingFrontend::always_failing(calls.clone()),
             &dir.0,
             false,
+        
+            TEST_PROMPT.to_string(),
         );
 
         let result = cached.compile_to_hir("some source", "main.txt", &[]);
         assert!(result.is_err());
 
-        let path = cached.entry_path("some source", SYSTEM_PROMPT, &[]);
+        let path = cached.entry_path("some source", TEST_PROMPT, &[]);
         assert!(
             !path.exists(),
             "a frontend failure should never be written to the cache"
@@ -887,7 +927,7 @@ mod tests {
             hello_world_module(),
             vec![Diagnostic::error("main.txt", "incomprehensible input")],
         );
-        let cached = CachingFrontend::new(inner, &dir.0, false);
+        let cached = CachingFrontend::new(inner, &dir.0, false, TEST_PROMPT.to_string());
 
         cached
             .compile_to_hir("some source", "main.txt", &[])
@@ -913,7 +953,7 @@ mod tests {
             hello_world_module(),
             vec![Diagnostic::warning("irrelevant.txt", "assumed defaults")],
         );
-        let cached = CachingFrontend::new(inner, &dir.0, false);
+        let cached = CachingFrontend::new(inner, &dir.0, false, TEST_PROMPT.to_string());
 
         cached
             .compile_to_hir("some source", "main.txt", &[])
@@ -945,7 +985,7 @@ mod tests {
                 "assumed defaults",
             )],
         );
-        let cached = CachingFrontend::new(inner, &dir.0, false);
+        let cached = CachingFrontend::new(inner, &dir.0, false, TEST_PROMPT.to_string());
 
         cached
             .compile_to_hir("some source", "main.txt", &[])
@@ -969,9 +1009,11 @@ mod tests {
             CountingFrontend::succeeding(calls.clone(), hello_world_module()),
             &dir.0,
             false,
+        
+            TEST_PROMPT.to_string(),
         );
 
-        let path = cached.entry_path("some source", SYSTEM_PROMPT, &[]);
+        let path = cached.entry_path("some source", TEST_PROMPT, &[]);
         std::fs::create_dir_all(&dir.0).expect("scratch dir should be creatable");
         let old_shape_entry = serde_json::json!({
             "hir": serde_json::to_value(hello_world_module()).unwrap(),
@@ -1004,7 +1046,7 @@ mod tests {
                 output_tokens: 50,
             },
         );
-        let cached = CachingFrontend::new(inner, &dir.0, false);
+        let cached = CachingFrontend::new(inner, &dir.0, false, TEST_PROMPT.to_string());
 
         let first = cached
             .compile_to_hir("some source", "main.txt", &[])

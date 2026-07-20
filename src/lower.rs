@@ -2053,11 +2053,13 @@ mod tests {
     #[test]
     fn extern_call_returning_bool_lowers_correctly() {
         let module = Module {
+            doc: String::new(),
             name: "m".to_string(),
             exports: vec![],
             imports: vec![],
             adts: vec![],
             functions: vec![Function {
+                doc: String::new(),
                 name: "main".to_string(),
                 params: vec![],
                 ret_ty: Ty::I64,
@@ -2086,11 +2088,13 @@ mod tests {
     #[test]
     fn extern_call_with_a_str_argument_and_return_lowers_correctly() {
         let module = Module {
+            doc: String::new(),
             name: "m".to_string(),
             exports: vec![],
             imports: vec![],
             adts: vec![],
             functions: vec![Function {
+                doc: String::new(),
                 name: "main".to_string(),
                 params: vec![],
                 ret_ty: Ty::I64,
@@ -2119,11 +2123,13 @@ mod tests {
     #[test]
     fn extern_call_returning_unit_as_a_sub_expression_is_rejected_not_mis_lowered() {
         let module = Module {
+            doc: String::new(),
             name: "m".to_string(),
             exports: vec![],
             imports: vec![],
             adts: vec![],
             functions: vec![Function {
+                doc: String::new(),
                 name: "helper".to_string(),
                 params: vec![],
                 ret_ty: Ty::I64,
@@ -2159,11 +2165,13 @@ mod tests {
             ty: Ty::I64,
         };
         let module = Module {
+            doc: String::new(),
             name: "m".to_string(),
             exports: vec![],
             imports: vec![],
             adts: vec![],
             functions: vec![Function {
+                doc: String::new(),
                 name: "main".to_string(),
                 params: vec![],
                 ret_ty: Ty::I64,
@@ -2183,11 +2191,13 @@ mod tests {
     #[test]
     fn calling_the_same_extern_symbol_with_two_different_signatures_is_a_lower_error() {
         let module = Module {
+            doc: String::new(),
             name: "m".to_string(),
             exports: vec![],
             imports: vec![],
             adts: vec![],
             functions: vec![Function {
+                doc: String::new(),
                 name: "main".to_string(),
                 params: vec![],
                 ret_ty: Ty::I64,
@@ -2227,11 +2237,13 @@ mod tests {
     #[test]
     fn calling_the_same_extern_symbol_once_variadic_and_once_not_is_a_lower_error() {
         let module = Module {
+            doc: String::new(),
             name: "m".to_string(),
             exports: vec![],
             imports: vec![],
             adts: vec![],
             functions: vec![Function {
+                doc: String::new(),
                 name: "main".to_string(),
                 params: vec![],
                 ret_ty: Ty::I64,
@@ -2288,11 +2300,13 @@ mod tests {
     #[test]
     fn unsupported_return_shape_is_rejected_not_panicked() {
         let module = Module {
+            doc: String::new(),
             name: "bad".to_string(),
             exports: vec![],
             imports: vec![],
             adts: vec![],
             functions: vec![Function {
+                doc: String::new(),
                 name: "main".to_string(),
                 params: vec![],
                 ret_ty: Ty::I64,

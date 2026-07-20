@@ -119,8 +119,10 @@ impl ClaudeFrontend {
         explicit_model: Option<String>,
         effort: Option<Effort>,
         verbose: bool,
+        system_prompt: String,
     ) -> Result<Self, FrontendError> {
-        GenericFrontend::from_env(&CLAUDE_SPEC, explicit_key, explicit_model, effort, verbose).map(Self)
+        GenericFrontend::from_env(&CLAUDE_SPEC, explicit_key, explicit_model, effort, verbose, system_prompt)
+            .map(Self)
     }
 
     #[cfg(test)]
@@ -129,7 +131,16 @@ impl ClaudeFrontend {
         model: Option<String>,
         effort: Option<Effort>,
     ) -> Result<Self, FrontendError> {
-        GenericFrontend::from_config(&CLAUDE_SPEC, api_key, None, model, effort, false).map(Self)
+        GenericFrontend::from_config(
+            &CLAUDE_SPEC,
+            api_key,
+            None,
+            model,
+            effort,
+            false,
+            super::build_system_prompt(&[]),
+        )
+        .map(Self)
     }
 
     /// Dev/test hook: point at a different base URL (e.g. a local stub).
@@ -140,8 +151,13 @@ impl ClaudeFrontend {
 }
 
 impl Frontend for ClaudeFrontend {
-    fn compile_to_skeleton(&self, source: &str, file: &str) -> Result<SkeletonOutput, FrontendError> {
-        self.0.compile_to_skeleton(source, file)
+    fn compile_to_skeleton(
+        &self,
+        source: &str,
+        file: &str,
+        other_skeletons: &[ModuleSkeleton],
+    ) -> Result<SkeletonOutput, FrontendError> {
+        self.0.compile_to_skeleton(source, file, other_skeletons)
     }
 
     fn compile_to_hir(
@@ -159,8 +175,9 @@ impl Frontend for ClaudeFrontend {
         file: &str,
         prior_reply: &str,
         diagnostics: &[String],
+        other_skeletons: &[ModuleSkeleton],
     ) -> Result<SkeletonOutput, FrontendError> {
-        self.0.repair_skeleton(source, file, prior_reply, diagnostics)
+        self.0.repair_skeleton(source, file, prior_reply, diagnostics, other_skeletons)
     }
 
     fn repair_hir(

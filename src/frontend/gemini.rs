@@ -10,10 +10,7 @@
 use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
 
-use super::{
-    Effort, Frontend, FrontendError, FrontendOutput, ModelInfo, SkeletonOutput, TokenUsage,
-    SYSTEM_PROMPT,
-};
+use super::{Effort, Frontend, FrontendError, FrontendOutput, ModelInfo, SkeletonOutput, TokenUsage};
 use crate::hir::ModuleSkeleton;
 
 const DEFAULT_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1beta";
@@ -111,6 +108,8 @@ pub struct GeminiFrontend {
     /// comes back (only requested/returned when `effort` is set), to
     /// stderr as each call completes. See `super::print_verbose_reply`.
     verbose: bool,
+    /// This run's composed system prompt (`prompt::build_system_prompt`).
+    system_prompt: String,
 }
 
 impl GeminiFrontend {
@@ -125,12 +124,14 @@ impl GeminiFrontend {
         explicit_model: Option<String>,
         effort: Option<Effort>,
         verbose: bool,
+        system_prompt: String,
     ) -> Result<Self, FrontendError> {
         Self::from_config(
             explicit_key.or_else(|| std::env::var("GEMINI_API_KEY").ok()),
             explicit_model.or_else(|| std::env::var("GEMINI_MODEL").ok()),
             effort,
             verbose,
+            system_prompt,
         )
     }
 
@@ -139,6 +140,7 @@ impl GeminiFrontend {
         model: Option<String>,
         effort: Option<Effort>,
         verbose: bool,
+        system_prompt: String,
     ) -> Result<Self, FrontendError> {
         let api_key = api_key.ok_or_else(|| {
             FrontendError::Failed(
@@ -159,6 +161,7 @@ impl GeminiFrontend {
             model: model.unwrap_or_else(|| DEFAULT_MODEL.to_string()),
             effort,
             verbose,
+            system_prompt,
         })
     }
 
@@ -172,6 +175,7 @@ impl GeminiFrontend {
             model: DEFAULT_MODEL.to_string(),
             verbose: false,
             effort: None,
+            system_prompt: super::build_system_prompt(&[]),
         }
     }
 }
@@ -321,7 +325,9 @@ impl GeminiFrontend {
     fn send(&self, user_message: &str, file: &str) -> Result<(u16, String), FrontendError> {
         let request = GenerateContentRequest {
             contents: vec![Content { role: "user", parts: vec![Part { text: user_message }] }],
-            system_instruction: SystemInstruction { parts: vec![Part { text: SYSTEM_PROMPT }] },
+            system_instruction: SystemInstruction {
+                parts: vec![Part { text: &self.system_prompt }],
+            },
             generation_config: GenerationConfig {
                 response_mime_type: "application/json",
                 thinking_config: thinking_config_for(self.effort, &self.model),
@@ -341,8 +347,13 @@ impl GeminiFrontend {
 }
 
 impl Frontend for GeminiFrontend {
-    fn compile_to_skeleton(&self, source: &str, file: &str) -> Result<SkeletonOutput, FrontendError> {
-        let message = super::skeleton_request_message(source);
+    fn compile_to_skeleton(
+        &self,
+        source: &str,
+        file: &str,
+        other_skeletons: &[ModuleSkeleton],
+    ) -> Result<SkeletonOutput, FrontendError> {
+        let message = super::skeleton_request_message(source, other_skeletons);
         let (status, body_text) = self.send(&message, file)?;
         handle_skeleton_response(status, &body_text, file, self.verbose)
     }
@@ -368,8 +379,9 @@ impl Frontend for GeminiFrontend {
         file: &str,
         prior_reply: &str,
         diagnostics: &[String],
+        other_skeletons: &[ModuleSkeleton],
     ) -> Result<SkeletonOutput, FrontendError> {
-        let message = super::repair_request_message(source, prior_reply, diagnostics, &[]);
+        let message = super::repair_request_message(source, prior_reply, diagnostics, other_skeletons);
         let (status, body_text) = self.send(&message, file)?;
         handle_skeleton_response(status, &body_text, file, self.verbose)
     }
@@ -513,15 +525,22 @@ mod tests {
 
     #[test]
     fn missing_api_key_fails_fast_with_a_helpful_message() {
-        let err = GeminiFrontend::from_config(None, None, None, false).expect_err("no key should error");
+        let err = GeminiFrontend::from_config(None, None, None, false, crate::frontend::build_system_prompt(&[]))
+            .expect_err("no key should error");
         assert!(matches!(err, FrontendError::Failed(_)));
         assert!(err.to_string().contains("GEMINI_API_KEY"));
     }
 
     #[test]
     fn present_api_key_constructs_with_defaults() {
-        let frontend = GeminiFrontend::from_config(Some("test-key".to_string()), None, None, false)
-            .expect("a present key should construct a client");
+        let frontend = GeminiFrontend::from_config(
+            Some("test-key".to_string()),
+            None,
+            None,
+            false,
+            crate::frontend::build_system_prompt(&[]),
+        )
+        .expect("a present key should construct a client");
         assert_eq!(frontend.base_url, DEFAULT_BASE_URL);
         assert_eq!(frontend.model, DEFAULT_MODEL);
         assert_eq!(frontend.effort, None);
@@ -534,6 +553,7 @@ mod tests {
             Some("gemini-flash".to_string()),
             None,
             false,
+            crate::frontend::build_system_prompt(&[]),
         )
         .expect("should construct");
         assert_eq!(frontend.model, "gemini-flash");
@@ -541,9 +561,14 @@ mod tests {
 
     #[test]
     fn effort_override_is_honored() {
-        let frontend =
-            GeminiFrontend::from_config(Some("test-key".to_string()), None, Some(Effort::High), false)
-                .expect("should construct");
+        let frontend = GeminiFrontend::from_config(
+            Some("test-key".to_string()),
+            None,
+            Some(Effort::High),
+            false,
+            crate::frontend::build_system_prompt(&[]),
+        )
+        .expect("should construct");
         assert_eq!(frontend.effort, Some(Effort::High));
     }
 

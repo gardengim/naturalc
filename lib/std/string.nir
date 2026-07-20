@@ -1,5 +1,6 @@
 {
   "name": "string",
+  "doc": "Converting a number/bool to \"str\" -- \"to_str\" is NOT a built-in intrinsic, these are ordinary functions instead. The result is a real, storable/returnable \"str\" value -- use it together with \"concat\" to build composed output.",
   "exports": ["int_to_str", "float_to_str", "bool_to_str"],
   "imports": [],
   "functions": [
@@ -7,6 +8,7 @@
       "name": "float_to_str",
       "params": [ { "name": "x", "ty": "f64" } ],
       "ret_ty": "str",
+      "doc": "Converts a single \"f64\" argument to \"str\" (\"%f\"-style formatting, six fractional digits).",
       "body": [
         {
           "kind": "let",
@@ -38,6 +40,7 @@
       "name": "bool_to_str",
       "params": [ { "name": "b", "ty": "bool" } ],
       "ret_ty": "str",
+      "doc": "Converts a single \"bool\" argument to \"str\" (\"true\"/\"false\").",
       "body": [
         { "kind": "cond_jump", "cond": { "kind": "var", "name": "b", "ty": "bool" }, "if_true": "true_case", "if_false": "false_case" },
         { "kind": "label", "name": "true_case" },
@@ -50,6 +53,7 @@
       "name": "int_to_str",
       "params": [ { "name": "n", "ty": "i64" } ],
       "ret_ty": "str",
+      "doc": "Converts a single \"i64\" argument to \"str\" (real decimal digits, correctly signed).",
       "body": [
         {
           "kind": "cond_jump",

@@ -25,7 +25,8 @@ pub use mistral::MistralFrontend;
 pub use openai::OpenAIFrontend;
 pub use xai::XAIFrontend;
 
-pub(crate) use prompt::{parse_envelope, parse_skeleton_envelope, SYSTEM_PROMPT};
+pub use prompt::build_system_prompt;
+pub(crate) use prompt::{parse_envelope, parse_skeleton_envelope};
 
 use std::cell::Cell;
 
@@ -39,13 +40,33 @@ use thiserror::Error;
 /// `SYSTEM_PROMPT` itself (Task 55's job) -- this wires the real request/
 /// response plumbing now, ahead of the prompt's own wording being
 /// finalized.
-pub(crate) fn skeleton_request_message(source: &str) -> String {
-    format!(
+pub(crate) fn skeleton_request_message(source: &str, other_skeletons: &[ModuleSkeleton]) -> String {
+    let base = format!(
         "Respond with ONLY the skeleton envelope: {{\"diagnostics\": [...], \
          \"skeleton\": {{\"name\": ..., \"exports\": [...], \"imports\": [...], \
          \"adts\": [...], \"functions\": [{{\"name\": ..., \"params\": [...], \
-         \"ret_ty\": ...}}]}}}} -- every function signature only, no \"body\" \
-         field anywhere. Input:\n\n{source}"
+         \"ret_ty\": ..., \"doc\": ...}}]}}}} -- every function signature only, \
+         no \"body\" field anywhere. Input:\n\n{source}"
+    );
+    append_other_skeletons_context(base, other_skeletons)
+}
+
+/// Appends `other_skeletons` (if any) to `base` as additional context --
+/// shared by [`skeleton_request_message`] (Pass 1: avoid an export name
+/// collision with a module already confirmed earlier in this sequential
+/// compile) and [`body_request_message`] (Pass 2: call an already-
+/// confirmed function by its real name/signature instead of guessing).
+/// Returns `base` unchanged when `other_skeletons` is empty.
+fn append_other_skeletons_context(base: String, other_skeletons: &[ModuleSkeleton]) -> String {
+    if other_skeletons.is_empty() {
+        return base;
+    }
+    let skeletons_json = serde_json::to_string(other_skeletons).unwrap_or_default();
+    format!(
+        "{base}\n\nOther modules already confirmed in this compile (their \
+         signatures are final -- be consistent with them, do not redeclare or \
+         contradict them; if you export a function of your own, do not reuse a \
+         name already exported by one of these):\n{skeletons_json}"
     )
 }
 
@@ -54,15 +75,7 @@ pub(crate) fn skeleton_request_message(source: &str) -> String {
 /// wording lives in one place. Returns `source` unchanged when
 /// `other_skeletons` is empty (the common single-module case).
 pub(crate) fn body_request_message(source: &str, other_skeletons: &[ModuleSkeleton]) -> String {
-    if other_skeletons.is_empty() {
-        return source.to_string();
-    }
-    let skeletons_json = serde_json::to_string(other_skeletons).unwrap_or_default();
-    format!(
-        "{source}\n\nOther modules already confirmed in this compile (their \
-         signatures are final -- be consistent with them, do not redeclare or \
-         contradict them):\n{skeletons_json}"
-    )
+    append_other_skeletons_context(source.to_string(), other_skeletons)
 }
 
 /// Builds the user turn for a repair call (Pass 1 or Pass 2): the compiler's
@@ -70,7 +83,11 @@ pub(crate) fn body_request_message(source: &str, other_skeletons: &[ModuleSkelet
 /// asking for a complete corrected envelope for the same pass. Deliberately
 /// does not restate the schema/rules -- those are already in `SYSTEM_PROMPT`,
 /// sent as every provider's system/instruction field on every request,
-/// repair calls included. `other_skeletons` is `&[]` for a Pass 1 repair.
+/// repair calls included. `other_skeletons` is every earlier file's
+/// already-confirmed skeleton for a Pass 1 repair (same as
+/// [`skeleton_request_message`]), or every *other* file's for a Pass 2
+/// repair (same as [`body_request_message`]) -- `&[]` for either when none
+/// apply yet.
 pub(crate) fn repair_request_message(
     source: &str,
     prior_reply: &str,
@@ -90,15 +107,7 @@ pub(crate) fn repair_request_message(
          Previous reply:\n{prior_reply}\n\n\
          Original input:\n{source}"
     );
-    if other_skeletons.is_empty() {
-        return base;
-    }
-    let skeletons_json = serde_json::to_string(other_skeletons).unwrap_or_default();
-    format!(
-        "{base}\n\nOther modules already confirmed in this compile (their \
-         signatures are final -- be consistent with them, do not redeclare or \
-         contradict them):\n{skeletons_json}"
-    )
+    append_other_skeletons_context(base, other_skeletons)
 }
 
 use crate::diag::Diagnostic;
@@ -279,13 +288,24 @@ pub fn build_frontend(
     model: Option<String>,
     effort: Option<Effort>,
     verbose: bool,
+    system_prompt: String,
 ) -> Result<Box<dyn Frontend>, FrontendError> {
     match provider {
-        Provider::Claude => Ok(Box::new(ClaudeFrontend::from_env(api_key, model, effort, verbose)?)),
-        Provider::OpenAI => Ok(Box::new(OpenAIFrontend::from_env(api_key, model, effort, verbose)?)),
-        Provider::Gemini => Ok(Box::new(GeminiFrontend::from_env(api_key, model, effort, verbose)?)),
-        Provider::XAI => Ok(Box::new(XAIFrontend::from_env(api_key, model, effort, verbose)?)),
-        Provider::Mistral => Ok(Box::new(MistralFrontend::from_env(api_key, model, effort, verbose)?)),
+        Provider::Claude => {
+            Ok(Box::new(ClaudeFrontend::from_env(api_key, model, effort, verbose, system_prompt)?))
+        }
+        Provider::OpenAI => {
+            Ok(Box::new(OpenAIFrontend::from_env(api_key, model, effort, verbose, system_prompt)?))
+        }
+        Provider::Gemini => {
+            Ok(Box::new(GeminiFrontend::from_env(api_key, model, effort, verbose, system_prompt)?))
+        }
+        Provider::XAI => {
+            Ok(Box::new(XAIFrontend::from_env(api_key, model, effort, verbose, system_prompt)?))
+        }
+        Provider::Mistral => {
+            Ok(Box::new(MistralFrontend::from_env(api_key, model, effort, verbose, system_prompt)?))
+        }
     }
 }
 
@@ -408,8 +428,18 @@ pub enum FrontendError {
 pub trait Frontend {
     /// Pass 1 of the "Agentic Frontend" two-stage generation: produces a
     /// signature-only [`ModuleSkeleton`] for `source`, with no function
-    /// bodies. See SPEC.md's "Agentic Frontend" section.
-    fn compile_to_skeleton(&self, source: &str, file: &str) -> Result<SkeletonOutput, FrontendError>;
+    /// bodies. See SPEC.md's "Agentic Frontend" section. `other_skeletons`
+    /// is every earlier file's already-confirmed skeleton from this same
+    /// compile (Pass 1 runs sequentially, one file at a time) -- so this
+    /// file can avoid choosing an export name that collides with one
+    /// already taken, not just avoid contradicting an already-confirmed
+    /// signature. Empty for the first file, or when there's only one file.
+    fn compile_to_skeleton(
+        &self,
+        source: &str,
+        file: &str,
+        other_skeletons: &[ModuleSkeleton],
+    ) -> Result<SkeletonOutput, FrontendError>;
 
     /// Pass 2: produces the full HIR for `source`, given every *other*
     /// file's already-confirmed [`ModuleSkeleton`] (from this compile's
@@ -438,6 +468,7 @@ pub trait Frontend {
         file: &str,
         prior_reply: &str,
         diagnostics: &[String],
+        other_skeletons: &[ModuleSkeleton],
     ) -> Result<SkeletonOutput, FrontendError>;
 
     /// Repairs a Pass 2 failure: `prior_reply` is either the invalid raw
@@ -484,8 +515,13 @@ pub trait Frontend {
 /// (always a no-op/`None`) instead of dispatching to whatever the boxed
 /// frontend actually implements.
 impl Frontend for Box<dyn Frontend> {
-    fn compile_to_skeleton(&self, source: &str, file: &str) -> Result<SkeletonOutput, FrontendError> {
-        self.as_ref().compile_to_skeleton(source, file)
+    fn compile_to_skeleton(
+        &self,
+        source: &str,
+        file: &str,
+        other_skeletons: &[ModuleSkeleton],
+    ) -> Result<SkeletonOutput, FrontendError> {
+        self.as_ref().compile_to_skeleton(source, file, other_skeletons)
     }
 
     fn compile_to_hir(
@@ -503,8 +539,9 @@ impl Frontend for Box<dyn Frontend> {
         file: &str,
         prior_reply: &str,
         diagnostics: &[String],
+        other_skeletons: &[ModuleSkeleton],
     ) -> Result<SkeletonOutput, FrontendError> {
-        self.as_ref().repair_skeleton(source, file, prior_reply, diagnostics)
+        self.as_ref().repair_skeleton(source, file, prior_reply, diagnostics, other_skeletons)
     }
 
     fn repair_hir(
@@ -711,6 +748,33 @@ impl MockFrontend {
             lowering_repair_hir: Some(repaired_hir),
         }
     }
+
+    /// Pass 1's skeleton (derived from `promised_skeleton_hir`) promises an
+    /// export Pass 2's first `compile_to_hir` reply (`broken_hir`) doesn't
+    /// honor; `repair_hir` then succeeds with `repaired_hir`, which does.
+    /// Models the "own Pass 2 output contradicts its own confirmed Pass 1
+    /// skeleton" bug `own_skeleton_mismatch` (`pipeline.rs`) guards against
+    /// -- both `broken_hir` and `repaired_hir` are otherwise valid,
+    /// lowerable HIR on their own; only their signature relationship to
+    /// `promised_skeleton_hir` differs.
+    pub fn own_skeleton_broken_then_repaired(
+        promised_skeleton_hir: Module,
+        broken_hir: Module,
+        repaired_hir: Module,
+    ) -> Self {
+        Self {
+            call_count: Cell::new(0),
+            fail_until_call: 0,
+            success_hir: Some(broken_hir),
+            diagnostics: Vec::new(),
+            skeleton_hir: Some(promised_skeleton_hir),
+            invalid_reply: None,
+            repair_call_count: Cell::new(0),
+            repair_fail_until_call: 0,
+            repair_always_invalid: false,
+            lowering_repair_hir: Some(repaired_hir),
+        }
+    }
 }
 
 impl Frontend for MockFrontend {
@@ -721,7 +785,12 @@ impl Frontend for MockFrontend {
     /// configured `success_hir` (`always_failing`) fails here too, rather
     /// than panicking, so that configuration's contract holds for Pass 1
     /// as well as Pass 2.
-    fn compile_to_skeleton(&self, _source: &str, file: &str) -> Result<SkeletonOutput, FrontendError> {
+    fn compile_to_skeleton(
+        &self,
+        _source: &str,
+        file: &str,
+        _other_skeletons: &[ModuleSkeleton],
+    ) -> Result<SkeletonOutput, FrontendError> {
         match self.skeleton_hir.as_ref().or(self.success_hir.as_ref()) {
             Some(hir) => Ok(SkeletonOutput {
                 skeleton: hir.to_skeleton(),
@@ -772,8 +841,9 @@ impl Frontend for MockFrontend {
         file: &str,
         _prior_reply: &str,
         _diagnostics: &[String],
+        other_skeletons: &[ModuleSkeleton],
     ) -> Result<SkeletonOutput, FrontendError> {
-        self.compile_to_skeleton(source, file)
+        self.compile_to_skeleton(source, file, other_skeletons)
     }
 
     fn repair_hir(
@@ -844,10 +914,12 @@ mod tests {
             exports: vec!["helper".to_string()],
             imports: vec![],
             adts: vec![],
+            doc: String::new(),
             functions: vec![crate::hir::Function {
                 name: "helper".to_string(),
                 params: vec![crate::hir::Param { name: "n".to_string(), ty: crate::hir::Ty::I64 }],
                 ret_ty: crate::hir::Ty::I64,
+                doc: String::new(),
                 body: vec![crate::hir::Stmt::Return {
                     value: Some(crate::hir::Expr::Var { name: "n".to_string(), ty: crate::hir::Ty::I64 }),
                 }],
@@ -856,7 +928,7 @@ mod tests {
         let mock = MockFrontend::succeeding(module.clone());
 
         let output = mock
-            .compile_to_skeleton("irrelevant source", "app.txt")
+            .compile_to_skeleton("irrelevant source", "app.txt", &[])
             .expect("configured MockFrontend should produce a skeleton");
 
         assert_eq!(output.skeleton, module.to_skeleton());
@@ -867,10 +939,41 @@ mod tests {
         let mock = MockFrontend::always_failing();
 
         let err = mock
-            .compile_to_skeleton("irrelevant source", "app.txt")
+            .compile_to_skeleton("irrelevant source", "app.txt", &[])
             .expect_err("an always-failing MockFrontend should fail Pass 1 too, not panic");
 
         assert!(matches!(err, FrontendError::Retryable(_)));
+    }
+
+    #[test]
+    fn skeleton_request_message_omits_other_skeletons_context_when_empty() {
+        let message = skeleton_request_message("some input", &[]);
+        assert_eq!(message, skeleton_request_message("some input", &[]));
+        assert!(!message.contains("Other modules already confirmed"));
+        assert!(message.contains("some input"));
+    }
+
+    #[test]
+    fn skeleton_request_message_includes_earlier_files_confirmed_exports_and_docs() {
+        let module = Module {
+            name: "map".to_string(),
+            exports: vec!["get_symbol".to_string()],
+            imports: vec![],
+            adts: vec![],
+            doc: String::new(),
+            functions: vec![crate::hir::Function {
+                name: "get_symbol".to_string(),
+                params: vec![],
+                ret_ty: crate::hir::Ty::Str,
+                body: vec![],
+                doc: "Returns the map tile's display character.".to_string(),
+            }],
+        };
+        let message = skeleton_request_message("some input", &[module.to_skeleton()]);
+        assert!(message.contains("Other modules already confirmed"));
+        assert!(message.contains("do not reuse a"));
+        assert!(message.contains("\"get_symbol\""));
+        assert!(message.contains("Returns the map tile's display character."));
     }
 
     #[test]
@@ -924,7 +1027,7 @@ mod tests {
         // the failure path is reachable and well-formed, not the specific
         // key state of this process (which the test doesn't control).
         for provider in [Provider::Claude, Provider::OpenAI, Provider::Gemini, Provider::XAI, Provider::Mistral] {
-            match build_frontend(provider, None, None, None, false) {
+            match build_frontend(provider, None, None, None, false, build_system_prompt(&[])) {
                 Ok(_) => {} // a key happens to be set in this environment
                 Err(e) => assert!(!e.to_string().is_empty()),
             }
@@ -936,7 +1039,14 @@ mod tests {
         // Regardless of this process's real env, an explicit key should
         // always be enough to construct successfully.
         for provider in [Provider::Claude, Provider::OpenAI, Provider::Gemini, Provider::XAI, Provider::Mistral] {
-            let frontend = build_frontend(provider, Some("explicit-test-key".to_string()), None, None, false);
+            let frontend = build_frontend(
+                provider,
+                Some("explicit-test-key".to_string()),
+                None,
+                None,
+                false,
+                build_system_prompt(&[]),
+            );
             assert!(frontend.is_ok(), "explicit key should be sufficient for {provider:?}");
         }
     }
@@ -984,6 +1094,7 @@ mod tests {
                 None,
                 Some(Effort::Low),
                 false,
+                build_system_prompt(&[]),
             );
             assert!(frontend.is_ok(), "effort should not block construction for {provider:?}");
         }

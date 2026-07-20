@@ -10,10 +10,7 @@
 use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
 
-use super::{
-    Effort, Frontend, FrontendError, FrontendOutput, ModelInfo, SkeletonOutput, TokenUsage,
-    SYSTEM_PROMPT,
-};
+use super::{Effort, Frontend, FrontendError, FrontendOutput, ModelInfo, SkeletonOutput, TokenUsage};
 use crate::hir::ModuleSkeleton;
 
 /// Which wire shape a [`ProviderSpec`] speaks.
@@ -80,6 +77,10 @@ pub(crate) struct GenericFrontend {
     /// providers, its thinking trace when one comes back) to stderr as
     /// each call completes. See `super::print_verbose_reply`.
     verbose: bool,
+    /// This run's composed system prompt (`prompt::build_system_prompt`) --
+    /// identical on every call this frontend ever makes, so it's built once
+    /// at construction rather than per-request.
+    system_prompt: String,
 }
 
 impl GenericFrontend {
@@ -93,6 +94,7 @@ impl GenericFrontend {
         explicit_model: Option<String>,
         effort: Option<Effort>,
         verbose: bool,
+        system_prompt: String,
     ) -> Result<Self, FrontendError> {
         let base_url = spec.base_url_env.and_then(|var| std::env::var(var).ok());
         Self::from_config(
@@ -102,6 +104,7 @@ impl GenericFrontend {
             explicit_model.or_else(|| std::env::var(spec.model_env).ok()),
             effort,
             verbose,
+            system_prompt,
         )
     }
 
@@ -112,6 +115,7 @@ impl GenericFrontend {
         model: Option<String>,
         effort: Option<Effort>,
         verbose: bool,
+        system_prompt: String,
     ) -> Result<Self, FrontendError> {
         let api_key =
             api_key.ok_or_else(|| FrontendError::Failed(spec.missing_api_key_hint.to_string()))?;
@@ -127,6 +131,7 @@ impl GenericFrontend {
             effort,
             spec,
             verbose,
+            system_prompt,
         })
     }
 
@@ -145,15 +150,25 @@ impl GenericFrontend {
             effort: None,
             spec,
             verbose: false,
+            system_prompt: super::build_system_prompt(&[]),
         }
     }
 }
 
 impl Frontend for GenericFrontend {
-    fn compile_to_skeleton(&self, source: &str, file: &str) -> Result<SkeletonOutput, FrontendError> {
+    fn compile_to_skeleton(
+        &self,
+        source: &str,
+        file: &str,
+        other_skeletons: &[ModuleSkeleton],
+    ) -> Result<SkeletonOutput, FrontendError> {
         match self.spec.api_style {
-            ApiStyle::OpenAiCompatible => self.compile_to_skeleton_openai_compatible(source, file),
-            ApiStyle::AnthropicCompatible => self.compile_to_skeleton_anthropic_compatible(source, file),
+            ApiStyle::OpenAiCompatible => {
+                self.compile_to_skeleton_openai_compatible(source, file, other_skeletons)
+            }
+            ApiStyle::AnthropicCompatible => {
+                self.compile_to_skeleton_anthropic_compatible(source, file, other_skeletons)
+            }
         }
     }
 
@@ -179,14 +194,23 @@ impl Frontend for GenericFrontend {
         file: &str,
         prior_reply: &str,
         diagnostics: &[String],
+        other_skeletons: &[ModuleSkeleton],
     ) -> Result<SkeletonOutput, FrontendError> {
         match self.spec.api_style {
-            ApiStyle::OpenAiCompatible => {
-                self.repair_skeleton_openai_compatible(source, file, prior_reply, diagnostics)
-            }
-            ApiStyle::AnthropicCompatible => {
-                self.repair_skeleton_anthropic_compatible(source, file, prior_reply, diagnostics)
-            }
+            ApiStyle::OpenAiCompatible => self.repair_skeleton_openai_compatible(
+                source,
+                file,
+                prior_reply,
+                diagnostics,
+                other_skeletons,
+            ),
+            ApiStyle::AnthropicCompatible => self.repair_skeleton_anthropic_compatible(
+                source,
+                file,
+                prior_reply,
+                diagnostics,
+                other_skeletons,
+            ),
         }
     }
 
@@ -301,7 +325,7 @@ impl GenericFrontend {
         let request = ChatCompletionsRequest {
             model: &self.model,
             messages: vec![
-                ChatMessage { role: "system", content: SYSTEM_PROMPT },
+                ChatMessage { role: "system", content: &self.system_prompt },
                 ChatMessage { role: "user", content: user_message },
             ],
             response_format: ResponseFormat { kind: "json_object" },
@@ -330,8 +354,9 @@ impl GenericFrontend {
         &self,
         source: &str,
         file: &str,
+        other_skeletons: &[ModuleSkeleton],
     ) -> Result<SkeletonOutput, FrontendError> {
-        let message = super::skeleton_request_message(source);
+        let message = super::skeleton_request_message(source, other_skeletons);
         let (status, body_text) = self.send_openai_compatible(&message, file)?;
         handle_skeleton_response_openai_compatible(status, &body_text, file, self.verbose)
     }
@@ -358,8 +383,9 @@ impl GenericFrontend {
         file: &str,
         prior_reply: &str,
         diagnostics: &[String],
+        other_skeletons: &[ModuleSkeleton],
     ) -> Result<SkeletonOutput, FrontendError> {
-        let message = super::repair_request_message(source, prior_reply, diagnostics, &[]);
+        let message = super::repair_request_message(source, prior_reply, diagnostics, other_skeletons);
         let (status, body_text) = self.send_openai_compatible(&message, file)?;
         handle_skeleton_response_openai_compatible(status, &body_text, file, self.verbose)
     }
@@ -709,7 +735,7 @@ impl GenericFrontend {
             max_tokens: ANTHROPIC_MAX_TOKENS,
             system: vec![SystemBlock {
                 kind: "text",
-                text: SYSTEM_PROMPT,
+                text: &self.system_prompt,
                 cache_control: CacheControl { kind: "ephemeral" },
             }],
             thinking,
@@ -737,8 +763,9 @@ impl GenericFrontend {
         &self,
         source: &str,
         file: &str,
+        other_skeletons: &[ModuleSkeleton],
     ) -> Result<SkeletonOutput, FrontendError> {
-        let message = super::skeleton_request_message(source);
+        let message = super::skeleton_request_message(source, other_skeletons);
         let (status, body_text) = self.send_anthropic_compatible(&message, file)?;
         handle_skeleton_response_anthropic_compatible(status, &body_text, file, self.verbose)
     }
@@ -763,8 +790,9 @@ impl GenericFrontend {
         file: &str,
         prior_reply: &str,
         diagnostics: &[String],
+        other_skeletons: &[ModuleSkeleton],
     ) -> Result<SkeletonOutput, FrontendError> {
-        let message = super::repair_request_message(source, prior_reply, diagnostics, &[]);
+        let message = super::repair_request_message(source, prior_reply, diagnostics, other_skeletons);
         let (status, body_text) = self.send_anthropic_compatible(&message, file)?;
         handle_skeleton_response_anthropic_compatible(status, &body_text, file, self.verbose)
     }
@@ -940,7 +968,7 @@ mod tests {
 
     #[test]
     fn missing_api_key_fails_fast_with_the_specs_hint() {
-        let err = GenericFrontend::from_config(&TEST_SPEC, None, None, None, None, false)
+        let err = GenericFrontend::from_config(&TEST_SPEC, None, None, None, None, false, crate::frontend::build_system_prompt(&[]))
             .expect_err("no key should error");
         assert!(matches!(err, FrontendError::Failed(_)));
         assert!(err.to_string().contains("NATURALC_TEST_GENERIC_API_KEY"));
@@ -949,7 +977,7 @@ mod tests {
     #[test]
     fn present_api_key_constructs_with_the_specs_defaults() {
         let frontend =
-            GenericFrontend::from_config(&TEST_SPEC, Some("key".to_string()), None, None, None, false)
+            GenericFrontend::from_config(&TEST_SPEC, Some("key".to_string()), None, None, None, false, crate::frontend::build_system_prompt(&[]))
                 .expect("a present key should construct a client");
         assert_eq!(frontend.base_url, TEST_SPEC.default_base_url);
         assert_eq!(frontend.model, TEST_SPEC.default_model);
@@ -1327,7 +1355,7 @@ mod tests {
     #[test]
     fn anthropic_present_api_key_constructs_with_the_specs_defaults() {
         let frontend =
-            GenericFrontend::from_config(&TEST_ANTHROPIC_SPEC, Some("sk-ant-test".to_string()), None, None, None, false)
+            GenericFrontend::from_config(&TEST_ANTHROPIC_SPEC, Some("sk-ant-test".to_string()), None, None, None, false, crate::frontend::build_system_prompt(&[]))
                 .expect("a present key should construct a client");
         assert_eq!(frontend.base_url, TEST_ANTHROPIC_SPEC.default_base_url);
         assert_eq!(frontend.model, TEST_ANTHROPIC_SPEC.default_model);
@@ -1654,6 +1682,7 @@ mod tests {
             None,
             Some(Effort::Medium),
             false,
+            crate::frontend::build_system_prompt(&[]),
         )
         .expect("a present key should construct a client");
 
@@ -1704,6 +1733,7 @@ mod tests {
             None,
             Some(Effort::High),
             false,
+            crate::frontend::build_system_prompt(&[]),
         )
         .expect("a present key should construct a client");
 

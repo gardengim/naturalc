@@ -1,0 +1,63 @@
+{
+  "name": "extern_io_terminal",
+  "imports": [
+    { "name": "print", "params": ["str"], "ret_ty": "unit" },
+    { "name": "int_to_str", "params": ["i64"], "ret_ty": "str" },
+    { "name": "enable_raw_mode", "params": [], "ret_ty": "unit" },
+    { "name": "disable_raw_mode", "params": [], "ret_ty": "unit" },
+    { "name": "read_key", "params": [], "ret_ty": "i64" },
+    { "name": "sleep_ms", "params": ["i64"], "ret_ty": "unit" }
+  ],
+  "functions": [
+    {
+      "name": "main",
+      "params": [],
+      "ret_ty": "i64",
+      "body": [
+        {
+          "kind": "expr",
+          "expr": { "kind": "call", "callee": "enable_raw_mode", "args": [], "ty": "unit" }
+        },
+        {
+          "kind": "let",
+          "name": "k",
+          "ty": "i64",
+          "value": { "kind": "call", "callee": "read_key", "args": [], "ty": "i64" }
+        },
+        {
+          "kind": "expr",
+          "expr": {
+            "kind": "call",
+            "callee": "sleep_ms",
+            "args": [{ "kind": "int_lit", "value": 1, "ty": "i64" }],
+            "ty": "unit"
+          }
+        },
+        {
+          "kind": "expr",
+          "expr": { "kind": "call", "callee": "disable_raw_mode", "args": [], "ty": "unit" }
+        },
+        {
+          "kind": "expr",
+          "expr": {
+            "kind": "call",
+            "callee": "print",
+            "args": [
+              {
+                "kind": "call",
+                "callee": "int_to_str",
+                "args": [{ "kind": "var", "name": "k", "ty": "i64" }],
+                "ty": "str"
+              }
+            ],
+            "ty": "unit"
+          }
+        },
+        {
+          "kind": "return",
+          "value": { "kind": "int_lit", "value": 0, "ty": "i64" }
+        }
+      ]
+    }
+  ]
+}

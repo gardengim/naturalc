@@ -1035,7 +1035,9 @@ fn add_one_skeleton() -> ModuleSkeleton {
             name: "add_one".to_string(),
             params: vec![naturalc::hir::Param { name: "n".to_string(), ty: Ty::I64 }],
             ret_ty: Ty::I64,
+            doc: String::new(),
         }],
+        doc: String::new(),
     }
 }
 
@@ -1045,8 +1047,41 @@ fn app_skeleton_importing_add_one() -> ModuleSkeleton {
         exports: vec![],
         imports: vec![Import { name: "add_one".to_string(), params: vec![Ty::I64], ret_ty: Ty::I64 }],
         adts: vec![],
-        functions: vec![FunctionSignature { name: "main".to_string(), params: vec![], ret_ty: Ty::I64 }],
+        functions: vec![FunctionSignature {
+            name: "main".to_string(),
+            params: vec![],
+            ret_ty: Ty::I64,
+            doc: String::new(),
+        }],
+        doc: String::new(),
     }
+}
+
+#[test]
+fn to_skeleton_carries_doc_through_for_module_and_every_function() {
+    let module = naturalc::hir::Module {
+        name: "m".to_string(),
+        exports: vec!["helper".to_string()],
+        imports: vec![],
+        adts: vec![],
+        doc: "module doc".to_string(),
+        functions: vec![naturalc::hir::Function {
+            name: "helper".to_string(),
+            params: vec![],
+            ret_ty: Ty::Unit,
+            body: vec![],
+            doc: "function doc".to_string(),
+        }],
+    };
+
+    let skeleton = module.to_skeleton();
+    assert_eq!(skeleton.doc, "module doc");
+    assert_eq!(skeleton.functions[0].doc, "function doc");
+
+    // Round-trips back through to_synthetic_module too.
+    let synthetic = skeleton.to_synthetic_module();
+    assert_eq!(synthetic.doc, "module doc");
+    assert_eq!(synthetic.functions[0].doc, "function doc");
 }
 
 #[test]

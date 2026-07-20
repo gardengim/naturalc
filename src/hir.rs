@@ -371,6 +371,14 @@ pub struct Function {
     pub params: Vec<Param>,
     pub ret_ty: Ty,
     pub body: Vec<Stmt>,
+    /// One-line human-readable description of this function's behavior,
+    /// used only to build the dynamic "naturalc's standard library" section
+    /// of `SYSTEM_PROMPT` (see `frontend::stdlib_docs`) from library `.nir`
+    /// files -- never validated/lowered, purely prompt-generation metadata.
+    /// Defaults empty so ordinary (non-library) HIR the LLM emits, which
+    /// never sets this, still parses unchanged.
+    #[serde(default)]
+    pub doc: String,
 }
 
 /// An externally defined function this module imports and may call. Symbol
@@ -397,6 +405,10 @@ pub struct Module {
     #[serde(default)]
     pub adts: Vec<AdtDef>,
     pub functions: Vec<Function>,
+    /// One-line human-readable description of this library module as a
+    /// whole, same prompt-generation-only purpose as `Function::doc`.
+    #[serde(default)]
+    pub doc: String,
 }
 
 impl Module {
@@ -420,8 +432,10 @@ impl Module {
                     name: f.name.clone(),
                     params: f.params.clone(),
                     ret_ty: f.ret_ty.clone(),
+                    doc: f.doc.clone(),
                 })
                 .collect(),
+            doc: self.doc.clone(),
         }
     }
 }
@@ -441,6 +455,16 @@ pub struct FunctionSignature {
     #[serde(default)]
     pub params: Vec<Param>,
     pub ret_ty: Ty,
+    /// One-line description of this function's behavior -- the model is
+    /// asked to fill this in during Pass 1 (skeleton) for any exported
+    /// function, since a sibling file's Pass 2 only ever sees the skeleton
+    /// (never the body) of another module it calls into. Same prompt-
+    /// generation-only role as `Function::doc`, just filled by the model
+    /// here instead of hand-authored. Defaults empty for a skeleton the
+    /// model didn't annotate, or one built by `Module::to_skeleton` from
+    /// HIR that has no `doc` of its own.
+    #[serde(default)]
+    pub doc: String,
 }
 
 /// A module's signature-only shape: name, `exports`, `imports`, `adts`
@@ -460,6 +484,9 @@ pub struct ModuleSkeleton {
     #[serde(default)]
     pub adts: Vec<AdtDef>,
     pub functions: Vec<FunctionSignature>,
+    /// Same role as `Module::doc` -- see `FunctionSignature::doc`.
+    #[serde(default)]
+    pub doc: String,
 }
 
 impl ModuleSkeleton {
@@ -484,8 +511,10 @@ impl ModuleSkeleton {
                     params: f.params.clone(),
                     ret_ty: f.ret_ty.clone(),
                     body: Vec::new(),
+                    doc: f.doc.clone(),
                 })
                 .collect(),
+            doc: self.doc.clone(),
         }
     }
 }

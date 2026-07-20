@@ -44,16 +44,18 @@ fn main() {
     let mixed_sources = args.inputs.iter().any(|p| is_hir_json(p));
 
     let provider = exit_on_error(frontend::select_provider(provider_hint));
+    let system_prompt = frontend::build_system_prompt(&lib_modules_for_prompt(&args));
     let built_frontend = exit_on_error(frontend::build_frontend(
         provider,
         args.api_key.clone(),
         model,
         args.effort,
         args.verbose,
+        system_prompt.clone(),
     ));
 
     if should_use_cache(&args) {
-        let cached = CachingFrontend::new(built_frontend, CACHE_DIR, args.verbose);
+        let cached = CachingFrontend::new(built_frontend, CACHE_DIR, args.verbose, system_prompt);
         if mixed_sources {
             run_backend(&args, &MixedFrontend { live: &cached });
         } else {
@@ -80,11 +82,16 @@ struct MixedFrontend<'a> {
 }
 
 impl Frontend for MixedFrontend<'_> {
-    fn compile_to_skeleton(&self, source: &str, file: &str) -> Result<SkeletonOutput, FrontendError> {
+    fn compile_to_skeleton(
+        &self,
+        source: &str,
+        file: &str,
+        other_skeletons: &[ModuleSkeleton],
+    ) -> Result<SkeletonOutput, FrontendError> {
         if is_hir_json(Path::new(file)) {
-            HirJsonFrontend.compile_to_skeleton(source, file)
+            HirJsonFrontend.compile_to_skeleton(source, file, other_skeletons)
         } else {
-            self.live.compile_to_skeleton(source, file)
+            self.live.compile_to_skeleton(source, file, other_skeletons)
         }
     }
 
@@ -107,11 +114,12 @@ impl Frontend for MixedFrontend<'_> {
         file: &str,
         prior_reply: &str,
         diagnostics: &[String],
+        other_skeletons: &[ModuleSkeleton],
     ) -> Result<SkeletonOutput, FrontendError> {
         if is_hir_json(Path::new(file)) {
-            HirJsonFrontend.repair_skeleton(source, file, prior_reply, diagnostics)
+            HirJsonFrontend.repair_skeleton(source, file, prior_reply, diagnostics, other_skeletons)
         } else {
-            self.live.repair_skeleton(source, file, prior_reply, diagnostics)
+            self.live.repair_skeleton(source, file, prior_reply, diagnostics, other_skeletons)
         }
     }
 
@@ -310,6 +318,25 @@ fn resolve_inputs(args: &Args) -> Vec<PathBuf> {
     args.inputs.iter().map(|input| resolve_input(input, &args.include_dirs)).collect()
 }
 
+/// Parses every `.nir` file among `args.inputs` (resolved the same way
+/// `run_backend` will resolve them) for `frontend::build_system_prompt` --
+/// a library is source code like any other compile input, not a separate
+/// "included" concept (SPEC.md "Native Primitives, Part 1"/Part 5's `-I`),
+/// so the model only learns a library function's real name/signature/doc
+/// when that library is actually part of this compile. A `.nir` file that
+/// fails to parse is silently skipped here rather than erroring -- the
+/// authoritative parse (and error message) happens later in `run_backend`
+/// via `classify_inputs`; this pass only ever improves prompt quality, it
+/// never gates compilation.
+fn lib_modules_for_prompt(args: &Args) -> Vec<hir::Module> {
+    resolve_inputs(args)
+        .into_iter()
+        .filter(|p| is_hir_json(p))
+        .filter_map(|p| std::fs::read_to_string(&p).ok())
+        .filter_map(|json| hir::parse_module(&json).ok())
+        .collect()
+}
+
 fn resolve_input(input: &Path, include_dirs: &[PathBuf]) -> PathBuf {
     if input.exists() {
         return input.to_path_buf();
@@ -399,7 +426,12 @@ impl Frontend for HirJsonFrontend {
     /// Never calls an LLM, so there's nothing to actually generate in two
     /// passes -- derives the skeleton directly from the already-parsed
     /// `Module` via [`hir::Module::to_skeleton`].
-    fn compile_to_skeleton(&self, source: &str, file: &str) -> Result<SkeletonOutput, FrontendError> {
+    fn compile_to_skeleton(
+        &self,
+        source: &str,
+        file: &str,
+        _other_skeletons: &[ModuleSkeleton],
+    ) -> Result<SkeletonOutput, FrontendError> {
         hir::parse_module(source)
             .map(|hir| SkeletonOutput {
                 skeleton: hir.to_skeleton(),
@@ -435,8 +467,9 @@ impl Frontend for HirJsonFrontend {
         file: &str,
         _prior_reply: &str,
         _diagnostics: &[String],
+        other_skeletons: &[ModuleSkeleton],
     ) -> Result<SkeletonOutput, FrontendError> {
-        self.compile_to_skeleton(source, file)
+        self.compile_to_skeleton(source, file, other_skeletons)
     }
 
     fn repair_hir(
@@ -732,6 +765,21 @@ mod tests {
     }
 
     #[test]
+    fn lib_modules_for_prompt_only_parses_nir_inputs_and_skips_the_rest() {
+        let mut args = args_with_no_cache(false);
+        args.inputs = vec![PathBuf::from("lib/std/io.nir"), PathBuf::from("main.txt")];
+
+        let modules = lib_modules_for_prompt(&args);
+        assert_eq!(modules.len(), 1);
+        assert_eq!(modules[0].name, "io");
+        assert!(modules[0].exports.contains(&"read_key".to_string()));
+
+        let prompt = frontend::build_system_prompt(&modules);
+        assert!(prompt.contains("\"read_key\""));
+        assert!(prompt.contains("Non-blocking"));
+    }
+
+    #[test]
     fn should_use_cache_is_true_by_default() {
         assert!(should_use_cache(&args_with_no_cache(false)));
     }
@@ -818,6 +866,7 @@ mod tests {
             naturalc::frontend::MockFrontend::succeeding(mock_hir_module()),
             std::env::temp_dir().join(format!("naturalc-mixed-frontend-test-{}", std::process::id())),
             false,
+            frontend::build_system_prompt(&[]),
         );
         let mixed = MixedFrontend { live: &cached };
 
