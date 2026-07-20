@@ -209,6 +209,8 @@ mod tests {
         assert_eq!(parse(&["input.txt", "--provider=claude"]).provider, Some(Provider::Claude));
         assert_eq!(parse(&["input.txt", "--provider=openai"]).provider, Some(Provider::OpenAI));
         assert_eq!(parse(&["input.txt", "--provider=gemini"]).provider, Some(Provider::Gemini));
+        assert_eq!(parse(&["input.txt", "--provider=xai"]).provider, Some(Provider::XAI));
+        assert_eq!(parse(&["input.txt", "--provider=mistral"]).provider, Some(Provider::Mistral));
     }
 
     #[test]

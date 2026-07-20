@@ -2,9 +2,10 @@
 //!
 //! [`Frontend`] is the seam between the deterministic pipeline
 //! ([`crate::pipeline::compile`]) and whatever actually produces HIR --
-//! [`MockFrontend`] here for tests, or one of three live providers
+//! [`MockFrontend`] here for tests, or one of five live providers
 //! ([`claude::ClaudeFrontend`], [`openai::OpenAIFrontend`],
-//! [`gemini::GeminiFrontend`]). Everything downstream of a `Frontend`
+//! [`gemini::GeminiFrontend`], [`xai::XAIFrontend`],
+//! [`mistral::MistralFrontend`]). Everything downstream of a `Frontend`
 //! (retry policy, diagnostic gating, lowering, linking) is exercised
 //! identically no matter which one is selected.
 
@@ -12,13 +13,17 @@ mod cache;
 pub mod claude;
 mod generic;
 pub mod gemini;
+pub mod mistral;
 pub mod openai;
 mod prompt;
+pub mod xai;
 
 pub use cache::{CacheOutcome, CachingFrontend};
 pub use claude::ClaudeFrontend;
 pub use gemini::GeminiFrontend;
+pub use mistral::MistralFrontend;
 pub use openai::OpenAIFrontend;
+pub use xai::XAIFrontend;
 
 pub(crate) use prompt::{parse_envelope, parse_skeleton_envelope, SYSTEM_PROMPT};
 
@@ -106,6 +111,8 @@ pub enum Provider {
     Claude,
     OpenAI,
     Gemini,
+    XAI,
+    Mistral,
 }
 
 impl Provider {
@@ -114,6 +121,8 @@ impl Provider {
             Provider::Claude => "claude",
             Provider::OpenAI => "openai",
             Provider::Gemini => "gemini",
+            Provider::XAI => "xai",
+            Provider::Mistral => "mistral",
         }
     }
 }
@@ -193,10 +202,12 @@ pub struct ModelInfo {
 
 /// (provider, its API key environment variable) for every provider, in a
 /// fixed order used both for auto-detection and for error messages.
-const PROVIDER_ENV_VARS: [(Provider, &str); 3] = [
+const PROVIDER_ENV_VARS: [(Provider, &str); 5] = [
     (Provider::Claude, "ANTHROPIC_API_KEY"),
     (Provider::OpenAI, "OPENAI_API_KEY"),
     (Provider::Gemini, "GEMINI_API_KEY"),
+    (Provider::XAI, "XAI_API_KEY"),
+    (Provider::Mistral, "MISTRAL_API_KEY"),
 ];
 
 /// Determine which provider to use. `explicit` (from `--provider`) always
@@ -236,7 +247,7 @@ fn select_provider_from(
         [only] => Ok(provider_for_var(only)),
         [] => Err(FrontendError::Failed(
             "no LLM provider configured: set one of ANTHROPIC_API_KEY, OPENAI_API_KEY, \
-             GEMINI_API_KEY, or pass --provider explicitly"
+             GEMINI_API_KEY, XAI_API_KEY, MISTRAL_API_KEY, or pass --provider explicitly"
                 .to_string(),
         )),
         multiple => {
@@ -273,12 +284,14 @@ pub fn build_frontend(
         Provider::Claude => Ok(Box::new(ClaudeFrontend::from_env(api_key, model, effort, verbose)?)),
         Provider::OpenAI => Ok(Box::new(OpenAIFrontend::from_env(api_key, model, effort, verbose)?)),
         Provider::Gemini => Ok(Box::new(GeminiFrontend::from_env(api_key, model, effort, verbose)?)),
+        Provider::XAI => Ok(Box::new(XAIFrontend::from_env(api_key, model, effort, verbose)?)),
+        Provider::Mistral => Ok(Box::new(MistralFrontend::from_env(api_key, model, effort, verbose)?)),
     }
 }
 
 /// Prints a completed call's raw reply (and reasoning/thinking trace and
 /// token usage, where available) to stderr under `-v` -- shared
-/// formatting so all three providers look the same. Not gated on
+/// formatting so every provider looks the same. Not gated on
 /// `verbose` itself (callers only call this when `self.verbose` is true)
 /// so it stays a plain, directly testable function rather than one more
 /// thing every call site has to remember to check. `usage` is per-call
@@ -298,14 +311,14 @@ pub(crate) fn print_verbose_reply(file: &str, text: &str, thinking: Option<&str>
     }
 }
 
-/// List known model(s) for `provider`, or for all three providers (in
+/// List known model(s) for `provider`, or for all five providers (in
 /// `PROVIDER_ENV_VARS`'s fixed order) if `None`. Constructs no `Frontend`
 /// -- `--list-models` still works with zero configuration, before the user
 /// has picked a provider/key: with no key available for a given provider,
 /// that provider's listing falls back to a single hardcoded default entry
 /// instead of failing. `explicit_api_key` (from `--api-key`) is only used
 /// when `provider` is also given explicitly -- with no `provider`, listing
-/// all three, there is no single provider an explicit key could
+/// all five, there is no single provider an explicit key could
 /// unambiguously belong to, so it's ignored and each provider's own
 /// environment variable is used instead.
 pub fn list_models(
@@ -333,6 +346,8 @@ pub fn list_models(
                 Provider::Claude => claude::known_models(key.as_deref())?,
                 Provider::OpenAI => openai::known_models(key.as_deref())?,
                 Provider::Gemini => gemini::known_models(key.as_deref())?,
+                Provider::XAI => xai::known_models(key.as_deref())?,
+                Provider::Mistral => mistral::known_models(key.as_deref())?,
             };
             Ok((p, models))
         })
@@ -908,7 +923,7 @@ mod tests {
         // from_env(), which reads real process env -- this only asserts
         // the failure path is reachable and well-formed, not the specific
         // key state of this process (which the test doesn't control).
-        for provider in [Provider::Claude, Provider::OpenAI, Provider::Gemini] {
+        for provider in [Provider::Claude, Provider::OpenAI, Provider::Gemini, Provider::XAI, Provider::Mistral] {
             match build_frontend(provider, None, None, None, false) {
                 Ok(_) => {} // a key happens to be set in this environment
                 Err(e) => assert!(!e.to_string().is_empty()),
@@ -920,17 +935,20 @@ mod tests {
     fn build_frontend_explicit_api_key_overrides_a_missing_env_var() {
         // Regardless of this process's real env, an explicit key should
         // always be enough to construct successfully.
-        for provider in [Provider::Claude, Provider::OpenAI, Provider::Gemini] {
+        for provider in [Provider::Claude, Provider::OpenAI, Provider::Gemini, Provider::XAI, Provider::Mistral] {
             let frontend = build_frontend(provider, Some("explicit-test-key".to_string()), None, None, false);
             assert!(frontend.is_ok(), "explicit key should be sufficient for {provider:?}");
         }
     }
 
     #[test]
-    fn list_models_with_no_provider_lists_all_three_in_fixed_order() {
+    fn list_models_with_no_provider_lists_all_five_in_fixed_order() {
         let listing = list_models(None, None).expect("fallback listing never fails");
         let providers: Vec<Provider> = listing.iter().map(|(p, _)| *p).collect();
-        assert_eq!(providers, vec![Provider::Claude, Provider::OpenAI, Provider::Gemini]);
+        assert_eq!(
+            providers,
+            vec![Provider::Claude, Provider::OpenAI, Provider::Gemini, Provider::XAI, Provider::Mistral]
+        );
         for (_, models) in &listing {
             assert!(!models.is_empty());
         }
@@ -959,7 +977,7 @@ mod tests {
 
     #[test]
     fn build_frontend_with_an_effort_level_still_constructs() {
-        for provider in [Provider::Claude, Provider::OpenAI, Provider::Gemini] {
+        for provider in [Provider::Claude, Provider::OpenAI, Provider::Gemini, Provider::XAI, Provider::Mistral] {
             let frontend = build_frontend(
                 provider,
                 Some("explicit-test-key".to_string()),
@@ -976,7 +994,7 @@ mod tests {
         // Unlike build_frontend, list_models must succeed with zero
         // configuration -- with no key available, it falls back to a
         // static default entry per provider instead of failing.
-        for provider in [Provider::Claude, Provider::OpenAI, Provider::Gemini] {
+        for provider in [Provider::Claude, Provider::OpenAI, Provider::Gemini, Provider::XAI, Provider::Mistral] {
             assert!(list_models(Some(provider), None).is_ok());
         }
     }

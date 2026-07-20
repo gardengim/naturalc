@@ -37,7 +37,7 @@ cargo run -- tests/fixtures/hello_world.nir lib/std/io.nir -o hello && ./hello
 
 ## Configuring a provider
 
-naturalc supports three LLM providers behind one interface. Set exactly one
+naturalc supports five LLM providers behind one interface. Set exactly one
 of these environment variables (or pass `--api-key`/`--provider` explicitly
 if more than one happens to be set):
 
@@ -46,6 +46,12 @@ if more than one happens to be set):
 | Claude   | `ANTHROPIC_API_KEY` | `CLAUDE_MODEL`           | |
 | OpenAI   | `OPENAI_API_KEY`    | `OPENAI_MODEL`           | `OPENAI_BASE_URL` also works for any OpenAI-compatible proxy (Azure, local servers, etc.) |
 | Gemini   | `GEMINI_API_KEY`    | `GEMINI_MODEL`           | |
+| xAI      | `XAI_API_KEY`       | `XAI_MODEL`              | Grok, via the same OpenAI-compatible request shape as OpenAI itself |
+| Mistral  | `MISTRAL_API_KEY`   | `MISTRAL_MODEL`          | Also via the OpenAI-compatible shape |
+
+`--model` also accepts a `"<provider>/<name>"` prefix (e.g.
+`gemini/gemini-3-flash-preview`, `xai/grok-4`) to set both at once --
+useful with `--list-models` when no provider is picked yet.
 
 A `.env` file in the current directory is picked up automatically (never
 overriding a real environment variable that's already set) -- convenient for
@@ -61,7 +67,7 @@ naturalc <INPUT>... [-o <OUTPUT>]     compile and link to an executable
   -c                      compile to object file(s), do not link
   --emit <hir|llvm>       dump the intermediate representation instead of linking
   -O <0-3>                optimization level (default: 0)
-  --provider <NAME>       claude | openai | gemini (default: auto-detected from env vars)
+  --provider <NAME>       claude | openai | gemini | xai | mistral (default: auto-detected from env vars)
   --api-key <KEY>         override the provider's env var (prefer the env var when possible)
   --model <NAME>          override the provider's default model; also
                           accepts "<provider>/<name>" (e.g.

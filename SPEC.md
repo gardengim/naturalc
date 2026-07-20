@@ -976,6 +976,66 @@ suites, re-pointed at `GenericFrontend`), `src/frontend/gemini.rs`
 (model-prefix capability resolution added, no other change),
 `src/frontend/mod.rs` (`build_frontend` wiring).
 
+### 3. xAI and Mistral: the first new registry entries (confirmed 2026-07-19)
+
+**Objective:** §1 above explicitly deferred "actually adding a new named
+provider" as future work, gated behind asking first. Asked and approved --
+xAI (Grok) and Mistral (La Plateforme) both speak the plain OpenAI-
+compatible `/v1/chat/completions` + `/v1/models` shape, so each needed
+exactly what §1 promised: one new `ProviderSpec` const, one new `Provider`
+enum variant, one new `PROVIDER_ENV_VARS` entry, one new match arm each in
+`build_frontend`/`list_models` -- no new struct, no new `impl Frontend`, no
+new request/response types.
+
+- **`src/frontend/xai.rs` / `src/frontend/mistral.rs`** -- thin wrappers
+  around `GenericFrontend`, byte-for-byte the same shape as `openai.rs`
+  (`XAI_SPEC`/`MISTRAL_SPEC`, `api_style: OpenAiCompatible`). `XAI_API_KEY`/
+  `XAI_MODEL`/`XAI_BASE_URL`, default model `grok-4`, key from
+  `https://console.x.ai/`. `MISTRAL_API_KEY`/`MISTRAL_MODEL`/
+  `MISTRAL_BASE_URL`, default model `mistral-large-latest`, key from
+  `https://console.mistral.ai/api-keys`. Both `effort_rules: &[]`,
+  `default_effort_shape: ReasoningEffortObject` -- whether either actually
+  honors a `reasoning.effort` field is unverified (same "re-verify against
+  live docs" caveat OpenAI's own shape already carries in §1); `--effort`
+  is opt-in, so an unrecognized field is the worst case, not a hard
+  failure.
+- **`--model` accepts `xai`/`grok` and `mistral` as provider-prefix aliases
+  too** (`main.rs::split_provider_prefixed_model`), e.g. `--model=grok/
+  grok-4`.
+- **Model listing refactored, not duplicated a third time:**
+  `openai.rs`'s `known_models`/`parse_models_list` (live `GET /models` +
+  non-chat-family filtering) generalized into `generic.rs` as
+  `known_models_openai_compatible`/`parse_openai_compatible_models_list`,
+  parameterized by `&ProviderSpec` and a provider label for messages --
+  `openai.rs`, `xai.rs`, and `mistral.rs` all call the same shared function
+  instead of tripling ~80 lines of identical parsing. The non-chat
+  substring filter (`whisper`, `tts`, `dall-e`, `embed`, `moderation`,
+  `davinci-002`, `babbage-002`) was already broad enough to also exclude
+  Mistral's `mistral-embed`/`codestral-embed` with no changes needed.
+
+**Acceptance criteria:**
+- [x] `Provider::XAI`/`Provider::Mistral` parse from `--provider=xai`/
+      `--provider=mistral`; `PROVIDER_ENV_VARS` includes both
+- [x] `build_frontend`/`list_models` construct/list both via the shared
+      `GenericFrontend`/`known_models_openai_compatible` machinery, no new
+      per-provider request/response types
+- [x] `--model=xai/<name>` and `--model=mistral/<name>` (and `grok/<name>`)
+      resolve both the provider and the bare model name, same conflict-
+      detection rule as the existing three providers
+- [x] `known_models_openai_compatible`/`parse_openai_compatible_models_list`
+      are unit-tested once in `generic.rs` (canned JSON, no live call);
+      `openai.rs`/`xai.rs`/`mistral.rs` each keep only a thin wiring test
+      proving their own `ProviderSpec` reaches the shared path
+- [x] `cargo test` offline-green; clippy clean
+
+**Dependencies:** §1's `GenericFrontend`/`ProviderSpec`/`ApiStyle`
+machinery. **Files likely touched:** new `src/frontend/xai.rs`,
+`src/frontend/mistral.rs`; `src/frontend/generic.rs` (shared model-listing
+functions), `src/frontend/openai.rs` (delegates to the shared functions),
+`src/frontend/mod.rs` (`Provider` variants, `PROVIDER_ENV_VARS`,
+`build_frontend`, `list_models`), `src/main.rs` (provider-prefix aliases),
+`src/cli.rs` (test coverage for the new `--provider` values).
+
 ## Turing-Complete Core: Primitive Control Flow + Algebraic Data Types (Post-MVP, confirmed 2026-07-17)
 
 **Objective:** two coupled changes, decided together because they share one

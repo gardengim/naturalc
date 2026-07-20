@@ -237,13 +237,16 @@ fn print_model_list(provider: Option<naturalc::frontend::Provider>, api_key: Opt
 /// `None` if `model` has no recognized provider prefix; treated as a bare
 /// model name unchanged, same as before this existed. Case-insensitive;
 /// accepts each provider's common alternate name (`anthropic` for Claude,
-/// `google` for Gemini) alongside `Provider::as_str`'s own spelling.
+/// `google` for Gemini, `grok` for xAI) alongside `Provider::as_str`'s own
+/// spelling.
 fn split_provider_prefixed_model(model: &str) -> Option<(frontend::Provider, &str)> {
     let (prefix, rest) = model.split_once('/')?;
     let provider = match prefix.to_ascii_lowercase().as_str() {
         "claude" | "anthropic" => frontend::Provider::Claude,
         "openai" => frontend::Provider::OpenAI,
         "gemini" | "google" => frontend::Provider::Gemini,
+        "xai" | "grok" => frontend::Provider::XAI,
+        "mistral" => frontend::Provider::Mistral,
         _ => return None,
     };
     Some((provider, rest))
@@ -638,6 +641,24 @@ mod tests {
             resolve_provider_and_model(None, Some("google/gemini-2.5-pro".to_string()))
                 .expect("should resolve");
         assert_eq!(provider, Some(frontend::Provider::Gemini));
+
+        let (provider, _) = resolve_provider_and_model(None, Some("grok/grok-4".to_string()))
+            .expect("should resolve");
+        assert_eq!(provider, Some(frontend::Provider::XAI));
+    }
+
+    #[test]
+    fn xai_and_mistral_provider_prefixes_resolve_correctly() {
+        let (provider, model) = resolve_provider_and_model(None, Some("xai/grok-4".to_string()))
+            .expect("should resolve");
+        assert_eq!(provider, Some(frontend::Provider::XAI));
+        assert_eq!(model, Some("grok-4".to_string()));
+
+        let (provider, model) =
+            resolve_provider_and_model(None, Some("mistral/mistral-large-latest".to_string()))
+                .expect("should resolve");
+        assert_eq!(provider, Some(frontend::Provider::Mistral));
+        assert_eq!(model, Some("mistral-large-latest".to_string()));
     }
 
     #[test]
