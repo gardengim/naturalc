@@ -319,7 +319,11 @@ pub fn list_models(
     providers
         .into_iter()
         .map(|p| {
-            let env_var = PROVIDER_ENV_VARS.iter().find(|(pp, _)| *pp == p).map(|(_, v)| *v).unwrap_or_else(|| unreachable!("every Provider has an entry in PROVIDER_ENV_VARS"));
+            let env_var = PROVIDER_ENV_VARS
+                .iter()
+                .find(|(pp, _)| *pp == p)
+                .map(|(_, v)| *v)
+                .unwrap_or_else(|| unreachable!("every Provider has an entry in PROVIDER_ENV_VARS"));
             let key = if provider.is_some() {
                 explicit_api_key.map(str::to_string).or_else(|| std::env::var(env_var).ok())
             } else {

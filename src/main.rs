@@ -21,13 +21,8 @@ fn main() {
         eprintln!("naturalc: {args:?}");
     }
 
-    let (provider_hint, model) = match resolve_provider_and_model(args.provider, args.model.clone()) {
-        Ok(resolved) => resolved,
-        Err(e) => {
-            eprintln!("naturalc: {e}");
-            std::process::exit(2);
-        }
-    };
+    let (provider_hint, model) =
+        exit_on_usage_error(resolve_provider_and_model(args.provider, args.model.clone()));
 
     if args.list_models {
         print_model_list(provider_hint, args.api_key.clone());
@@ -200,6 +195,19 @@ fn exit_on_error<T, E: std::fmt::Display>(result: Result<T, E>) -> T {
         Err(e) => {
             eprintln!("naturalc: {e}");
             std::process::exit(1);
+        }
+    }
+}
+
+/// Same shape as [`exit_on_error`], for a usage error (bad CLI input, not
+/// a compile failure) -- exit code 2, per this project's "0 success, 1
+/// compile error, 2 usage error" convention.
+fn exit_on_usage_error<T, E: std::fmt::Display>(result: Result<T, E>) -> T {
+    match result {
+        Ok(value) => value,
+        Err(e) => {
+            eprintln!("naturalc: {e}");
+            std::process::exit(2);
         }
     }
 }
