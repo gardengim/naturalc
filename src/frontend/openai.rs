@@ -35,83 +35,10 @@ const OPENAI_SPEC: ProviderSpec = ProviderSpec {
 /// call to OpenAI's own `/v1/models`); falls back to a single hardcoded
 /// default entry with no key, so `--list-models` still works with zero
 /// configuration. Respects `OPENAI_BASE_URL`, same as an actual compile.
+/// Shared with every other `ApiStyle::OpenAiCompatible` provider -- see
+/// `generic::known_models_openai_compatible`.
 pub fn known_models(api_key: Option<&str>) -> Result<Vec<ModelInfo>, FrontendError> {
-    let Some(api_key) = api_key else {
-        return Ok(vec![default_model_info()]);
-    };
-    let base_url = OPENAI_SPEC
-        .base_url_env
-        .and_then(|var| std::env::var(var).ok())
-        .unwrap_or_else(|| OPENAI_SPEC.default_base_url.to_string());
-    let client = reqwest::blocking::Client::builder()
-        .connect_timeout(std::time::Duration::from_secs(10))
-        .timeout(std::time::Duration::from_secs(30))
-        .build()
-        .map_err(|e| FrontendError::Failed(format!("failed to build client: {e}")))?;
-    let url = format!("{}/models", base_url.trim_end_matches('/'));
-    let response = client.get(url).bearer_auth(api_key).send().map_err(|e| {
-        FrontendError::Failed(format!("request to OpenAI models list failed: {}", e.without_url()))
-    })?;
-    let status = response.status().as_u16();
-    let body_text = super::read_response_body(response, "list-models")?;
-    parse_models_list(status, &body_text)
-}
-
-fn default_model_info() -> ModelInfo {
-    ModelInfo {
-        name: OPENAI_SPEC.default_model.to_string(),
-        description: "Default OpenAI model used by naturalc's front end (no API key set -- \
-                       pass --api-key or set OPENAI_API_KEY to list live models)"
-            .to_string(),
-    }
-}
-
-#[derive(serde::Deserialize)]
-struct ListModelsResponse {
-    #[serde(default)]
-    data: Vec<OpenAiModel>,
-}
-
-#[derive(serde::Deserialize)]
-struct OpenAiModel {
-    id: String,
-    #[serde(default)]
-    owned_by: String,
-}
-
-/// Non-chat model families OpenAI's `/v1/models` also lists (embeddings,
-/// audio, image, moderation) -- excluded by substring match on `id`, since
-/// this endpoint has no field marking chat-completion capability. A known
-/// heuristic, not a guarantee: a future model family this list doesn't
-/// name could still slip through either way.
-const NON_CHAT_ID_SUBSTRINGS: &[&str] =
-    &["whisper", "tts", "dall-e", "embedding", "moderation", "davinci-002", "babbage-002"];
-
-/// Parses OpenAI's `/v1/models` response into [`ModelInfo`]s -- pure, so
-/// every shape (success, an API error, malformed JSON) is unit-testable
-/// with canned text, no live network call.
-fn parse_models_list(status: u16, body: &str) -> Result<Vec<ModelInfo>, FrontendError> {
-    if status != 200 {
-        let message = serde_json::from_str::<serde_json::Value>(body)
-            .ok()
-            .and_then(|v| v.get("error")?.get("message")?.as_str().map(str::to_string))
-            .unwrap_or_else(|| body.to_string());
-        return Err(FrontendError::Failed(format!(
-            "OpenAI API error: {message} (HTTP {status})"
-        )));
-    }
-    let parsed: ListModelsResponse = serde_json::from_str(body).map_err(|e| {
-        FrontendError::Failed(format!("failed to parse OpenAI models list response: {e}"))
-    })?;
-    Ok(parsed
-        .data
-        .into_iter()
-        .filter(|m| !NON_CHAT_ID_SUBSTRINGS.iter().any(|s| m.id.contains(s)))
-        .map(|m| ModelInfo {
-            name: m.id,
-            description: format!("owned by {}", m.owned_by),
-        })
-        .collect())
+    super::generic::known_models_openai_compatible(&OPENAI_SPEC, api_key, "OpenAI")
 }
 
 #[derive(Debug)]
@@ -230,32 +157,14 @@ mod tests {
 
     #[test]
     fn known_models_falls_back_to_the_default_with_no_api_key() {
+        // Full parsing/filtering coverage lives in generic.rs's tests
+        // (known_models_openai_compatible/parse_openai_compatible_models_list,
+        // shared by every ApiStyle::OpenAiCompatible provider) -- this just
+        // proves OpenAI's own OPENAI_SPEC wiring reaches that shared path.
         let models = known_models(None).expect("fallback listing never fails");
         assert_eq!(models.len(), 1);
         assert_eq!(models[0].name, DEFAULT_MODEL);
         assert!(!models[0].description.is_empty());
-    }
-
-    #[test]
-    fn parse_models_list_excludes_non_chat_model_families() {
-        let body = r#"{"data": [
-            { "id": "gpt-4.1", "object": "model", "owned_by": "openai" },
-            { "id": "whisper-1", "object": "model", "owned_by": "openai" },
-            { "id": "text-embedding-3-small", "object": "model", "owned_by": "openai" },
-            { "id": "o3-mini", "object": "model", "owned_by": "openai" }
-        ]}"#;
-        let models = parse_models_list(200, body).expect("should parse");
-        let names: Vec<&str> = models.iter().map(|m| m.name.as_str()).collect();
-        assert_eq!(names, vec!["gpt-4.1", "o3-mini"]);
-    }
-
-    #[test]
-    fn parse_models_list_surfaces_a_non_200_status_as_a_clear_error() {
-        let body = r#"{"error": {"message": "Incorrect API key provided"}}"#;
-        let err = parse_models_list(401, body).expect_err("should fail");
-        let message = err.to_string();
-        assert!(message.contains("Incorrect API key provided"));
-        assert!(message.contains("401"));
     }
 
     #[test]

@@ -10,7 +10,10 @@
 use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
 
-use super::{Effort, Frontend, FrontendError, FrontendOutput, SkeletonOutput, TokenUsage, SYSTEM_PROMPT};
+use super::{
+    Effort, Frontend, FrontendError, FrontendOutput, ModelInfo, SkeletonOutput, TokenUsage,
+    SYSTEM_PROMPT,
+};
 use crate::hir::ModuleSkeleton;
 
 /// Which wire shape a [`ProviderSpec`] speaks.
@@ -470,6 +473,104 @@ pub(super) fn handle_skeleton_response_openai_compatible(
     Ok(SkeletonOutput { skeleton, diagnostics, usage })
 }
 
+/// Known model(s) for `--list-models`, shared by every `ApiStyle::
+/// OpenAiCompatible` provider (OpenAI, xAI, Mistral, and any future one --
+/// they all expose the same `GET /models` shape). Live when `api_key` is
+/// given; falls back to a single hardcoded default entry (`spec.
+/// default_model`) with no key, so `--list-models` still works with zero
+/// configuration. Respects `spec.base_url_env`, same as an actual compile.
+/// `provider_label` names the provider in the fallback description and any
+/// error message (e.g. `"OpenAI"`, `"xAI"`).
+pub(super) fn known_models_openai_compatible(
+    spec: &ProviderSpec,
+    api_key: Option<&str>,
+    provider_label: &str,
+) -> Result<Vec<ModelInfo>, FrontendError> {
+    let Some(api_key) = api_key else {
+        return Ok(vec![ModelInfo {
+            name: spec.default_model.to_string(),
+            description: format!(
+                "Default {provider_label} model used by naturalc's front end (no API key set \
+                 -- pass --api-key or set {} to list live models)",
+                spec.api_key_env
+            ),
+        }]);
+    };
+    let base_url = spec
+        .base_url_env
+        .and_then(|var| std::env::var(var).ok())
+        .unwrap_or_else(|| spec.default_base_url.to_string());
+    let client = Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .map_err(|e| FrontendError::Failed(format!("failed to build client: {e}")))?;
+    let url = format!("{}/models", base_url.trim_end_matches('/'));
+    let response = client.get(url).bearer_auth(api_key).send().map_err(|e| {
+        FrontendError::Failed(format!(
+            "request to {provider_label} models list failed: {}",
+            e.without_url()
+        ))
+    })?;
+    let status = response.status().as_u16();
+    let body_text = super::read_response_body(response, "list-models")?;
+    parse_openai_compatible_models_list(status, &body_text, provider_label)
+}
+
+/// Non-chat model families an OpenAI-compatible `/v1/models` endpoint may
+/// also list (embeddings, audio, image, moderation) -- excluded by
+/// substring match on `id`, since this endpoint has no field marking
+/// chat-completion capability. A known heuristic, not a guarantee: a
+/// future model family this list doesn't name could still slip through.
+const NON_CHAT_ID_SUBSTRINGS: &[&str] =
+    &["whisper", "tts", "dall-e", "embed", "moderation", "davinci-002", "babbage-002"];
+
+#[derive(Deserialize)]
+struct OpenAiCompatibleModelsResponse {
+    #[serde(default)]
+    data: Vec<OpenAiCompatibleModel>,
+}
+
+#[derive(Deserialize)]
+struct OpenAiCompatibleModel {
+    id: String,
+    #[serde(default)]
+    owned_by: String,
+}
+
+/// Parses an OpenAI-compatible `/v1/models` response into [`ModelInfo`]s --
+/// pure, so every shape (success, an API error, malformed JSON) is unit-
+/// testable with canned text, no live network call.
+fn parse_openai_compatible_models_list(
+    status: u16,
+    body: &str,
+    provider_label: &str,
+) -> Result<Vec<ModelInfo>, FrontendError> {
+    if status != 200 {
+        let message = serde_json::from_str::<serde_json::Value>(body)
+            .ok()
+            .and_then(|v| v.get("error")?.get("message")?.as_str().map(str::to_string))
+            .unwrap_or_else(|| body.to_string());
+        return Err(FrontendError::Failed(format!(
+            "{provider_label} API error: {message} (HTTP {status})"
+        )));
+    }
+    let parsed: OpenAiCompatibleModelsResponse = serde_json::from_str(body).map_err(|e| {
+        FrontendError::Failed(format!(
+            "failed to parse {provider_label} models list response: {e}"
+        ))
+    })?;
+    Ok(parsed
+        .data
+        .into_iter()
+        .filter(|m| !NON_CHAT_ID_SUBSTRINGS.iter().any(|s| m.id.to_ascii_lowercase().contains(s)))
+        .map(|m| ModelInfo {
+            name: m.id,
+            description: format!("owned by {}", m.owned_by),
+        })
+        .collect())
+}
+
 const ANTHROPIC_VERSION: &str = "2023-06-01";
 const ANTHROPIC_MAX_TOKENS: u32 = 16000;
 
@@ -776,6 +877,39 @@ mod tests {
     #[test]
     fn effort_wire_shape_falls_back_to_the_default_when_no_rule_matches() {
         assert_eq!(effort_wire_shape(&TEST_SPEC, "gpt-4.1"), EffortWireShape::ReasoningEffortObject);
+    }
+
+    #[test]
+    fn known_models_openai_compatible_falls_back_to_the_default_with_no_api_key() {
+        let models =
+            known_models_openai_compatible(&TEST_SPEC, None, "TestProvider").expect("should not fail");
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].name, TEST_SPEC.default_model);
+        assert!(models[0].description.contains("TestProvider"));
+        assert!(models[0].description.contains("NATURALC_TEST_GENERIC_API_KEY"));
+    }
+
+    #[test]
+    fn parse_openai_compatible_models_list_excludes_non_chat_model_families() {
+        let body = r#"{"data": [
+            { "id": "gpt-4.1", "object": "model", "owned_by": "openai" },
+            { "id": "whisper-1", "object": "model", "owned_by": "openai" },
+            { "id": "mistral-embed", "object": "model", "owned_by": "mistralai" },
+            { "id": "o3-mini", "object": "model", "owned_by": "openai" }
+        ]}"#;
+        let models = parse_openai_compatible_models_list(200, body, "TestProvider").expect("should parse");
+        let names: Vec<&str> = models.iter().map(|m| m.name.as_str()).collect();
+        assert_eq!(names, vec!["gpt-4.1", "o3-mini"]);
+    }
+
+    #[test]
+    fn parse_openai_compatible_models_list_surfaces_a_non_200_status_as_a_clear_error() {
+        let body = r#"{"error": {"message": "Incorrect API key provided"}}"#;
+        let err = parse_openai_compatible_models_list(401, body, "TestProvider").expect_err("should fail");
+        let message = err.to_string();
+        assert!(message.contains("TestProvider"));
+        assert!(message.contains("Incorrect API key provided"));
+        assert!(message.contains("401"));
     }
 
     #[test]
