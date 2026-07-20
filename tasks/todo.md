@@ -375,7 +375,7 @@ acceptance criteria, and verification per task: `tasks/plan.md`.
 
 - [x] Task 83: `hir.rs` -- widen `is_extern_representable` to include
       `Ty::Ptr` (S)
-- [ ] Task 84: `hir.rs`/`lower.rs` -- widen `Expr::Cast` to accept
+- [x] Task 84: `hir.rs`/`lower.rs` -- widen `Expr::Cast` to accept
       `Ptr<->Str` (S)
 - [ ] Task 85: `hir.rs`/`lower.rs` -- `Expr::Extern` gains
       `variadic_args` (M)

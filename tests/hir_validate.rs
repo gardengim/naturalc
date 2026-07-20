@@ -865,6 +865,16 @@ fn byte_and_i64_operands_are_a_mismatched_type_semantic_error() {
 }
 
 #[test]
+fn cast_ptr_to_str_and_back_fixture_parses_and_validates() {
+    // SPEC.md "Native Primitives, Part 1b": Ptr<->Str is a zero-cost
+    // bitcast (both are LLVM `ptr`), not a numeric conversion -- needed
+    // so lib/std/string.nir can return a written raw buffer as a real
+    // str value.
+    let json = fixture("cast_ptr_str.nir");
+    hir::parse_module(&json).expect("ptr <-> str casts should validate");
+}
+
+#[test]
 fn cast_all_six_supported_pairs_fixture_parses_and_validates() {
     let json = fixture("cast_all_pairs.nir");
     hir::parse_module(&json).expect("cast_all_pairs fixture should parse and validate");

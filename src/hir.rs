@@ -1703,12 +1703,16 @@ fn validate_expr(
     }
 }
 
-/// The 6 directed conversions `Expr::Cast` supports (SPEC.md "Native
-/// Primitives, Part 2b"): every ordered pair among `{I64, F64, Byte}`
-/// except the 3 same-type pairs (pointless -- write the value directly).
-/// Any pair involving `Bool`/`Str`/`Ptr`/`Array`/`Adt`/`Unit`/`Box`/
-/// `Owned` is rejected -- `Cast` is a numeric conversion, never a
-/// reinterpret/bitcast escape hatch.
+/// The conversions `Expr::Cast` supports: every ordered pair among
+/// `{I64, F64, Byte}` except the 3 same-type pairs (pointless -- write
+/// the value directly; SPEC.md "Native Primitives, Part 2b"), plus
+/// `Ptr<->Str` (SPEC.md "Native Primitives, Part 1b" -- both are the
+/// identical LLVM `ptr` representation, a zero-cost bitcast, not a
+/// numeric conversion; see `lower.rs`'s `Expr::Cast` arm, which emits no
+/// instruction for this pair). Any other pair (`Bool`, `Array`, `Adt`,
+/// `Unit`, `Box`, `Owned`, or a numeric `Ptr` conversion) is rejected --
+/// `Cast` never becomes a general reinterpret/bitcast escape hatch
+/// between unrelated representations.
 fn is_supported_cast(from: &Ty, to: &Ty) -> bool {
     matches!(
         (from, to),
@@ -1718,6 +1722,8 @@ fn is_supported_cast(from: &Ty, to: &Ty) -> bool {
             | (Ty::Byte, Ty::I64)
             | (Ty::F64, Ty::Byte)
             | (Ty::Byte, Ty::F64)
+            | (Ty::Ptr, Ty::Str)
+            | (Ty::Str, Ty::Ptr)
     )
 }
 

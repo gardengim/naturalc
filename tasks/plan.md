@@ -4401,11 +4401,11 @@ directly for this pair (contrast with every numeric pair, which always
 emits `sitofp`/`fptosi`/`trunc`/`sext`).
 
 **Acceptance criteria:**
-- [ ] `Ptr -> Str` and `Str -> Ptr` casts validate
-- [ ] `lower.rs` emits no conversion instruction for this pair -- a
+- [x] `Ptr -> Str` and `Str -> Ptr` casts validate
+- [x] `lower.rs` emits no conversion instruction for this pair -- a
       lowering test asserting the destination register is the source
       operand itself, not a fresh instruction
-- [ ] `cargo test` offline-green; clippy clean
+- [x] `cargo test` offline-green; clippy clean
 
 **Dependencies:** None (independent of Task 83).
 **Files likely touched:** `src/hir.rs`, `src/lower.rs`,

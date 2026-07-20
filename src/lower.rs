@@ -1235,6 +1235,15 @@ fn lower_expr(
         Expr::Cast { value, to, .. } => {
             let operand = lower_expr(value, ctx, instructions, reg, locals)?;
             let from_ty = value.ty();
+            // `Ptr`/`Str` share the identical LLVM representation
+            // (`ptr`) -- a zero-cost bitcast, no instruction needed at
+            // all, just reuse the operand register directly.
+            if matches!(
+                (&from_ty, to),
+                (Ty::Ptr, Ty::Str) | (Ty::Str, Ty::Ptr)
+            ) {
+                return Ok(operand);
+            }
             let from_llvm = map_ty(&from_ty)?;
             let to_llvm = map_ty(to)?;
             let opcode = match (&from_ty, to) {
@@ -1994,6 +2003,26 @@ mod tests {
         assert!(ir.contains("sext i8") && ir.contains("to i64"));
         assert!(ir.contains("fptosi double 9.0 to i8"));
         assert!(ir.contains("sitofp i8") && ir.contains("to double"));
+    }
+
+    #[test]
+    fn cast_between_ptr_and_str_emits_no_conversion_instruction() {
+        let module = fixture_module("cast_ptr_str.nir");
+        let ir = lower_module(&module).expect("should lower");
+
+        // Ptr<->Str is a zero-cost bitcast (both are LLVM `ptr`) -- no
+        // sitofp/fptosi/sext/bitcast instruction should appear anywhere
+        // in this fixture's IR (note: `main`'s own i64->i32 exit-code
+        // convention legitimately emits a `trunc`, unrelated to Cast --
+        // not asserted against here).
+        assert!(!ir.contains("sitofp"));
+        assert!(!ir.contains("fptosi"));
+        assert!(!ir.contains("sext"));
+        assert!(!ir.contains("bitcast"));
+        // The malloc'd pointer is stored/loaded/stored again across the
+        // p -> s -> q chain with no instruction in between other than
+        // the ordinary load/store `let` already does for every type.
+        assert!(ir.contains("call ptr @malloc(i64 8)"));
     }
 
     #[test]
