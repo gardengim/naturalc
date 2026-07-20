@@ -387,8 +387,8 @@ acceptance criteria, and verification per task: `tasks/plan.md`.
       (L) -- depends on Tasks 86-87
 - [ ] **Checkpoint AG:** Part 1b/4b backend complete; every new/changed
       lowering path tested; human review before touching `SYSTEM_PROMPT`
-- [ ] Task 89: `SYSTEM_PROMPT` update (M) -- depends on Checkpoint AG
-- [ ] **Checkpoint AH:** all SPEC.md "Native Primitives, Part 1b"/
+- [x] Task 89: `SYSTEM_PROMPT` update (M) -- depends on Checkpoint AG
+- [x] **Checkpoint AH:** all SPEC.md "Native Primitives, Part 1b"/
       "Part 4b" acceptance criteria met; `cargo test` offline-green;
       clippy clean; live check recommended (user-run) -- this phase
       changes what the model must emit for every string-conversion

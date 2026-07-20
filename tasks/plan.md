@@ -4597,14 +4597,14 @@ representability and new `variadic_args` field, plus `Expr::Cast`'s
 `to_str` to use the new functions instead.
 
 **Acceptance criteria:**
-- [ ] `SYSTEM_PROMPT` has no remaining reference to `to_str` as a
+- [x] `SYSTEM_PROMPT` has no remaining reference to `to_str` as a
       built-in intrinsic
-- [ ] `int_to_str`/`float_to_str`/`bool_to_str` documented with
+- [x] `int_to_str`/`float_to_str`/`bool_to_str` documented with
       `imports` usage, matching `print`/`exit`'s existing doc shape
-- [ ] `Expr::Extern`'s doc text covers `variadic_args` and the widened
+- [x] `Expr::Extern`'s doc text covers `variadic_args` and the widened
       `Ptr` param/return acceptance
-- [ ] `prompt.rs`'s no-wildcard-match / envelope-validity tests pass
-- [ ] `cargo test` offline-green; clippy clean
+- [x] `prompt.rs`'s no-wildcard-match / envelope-validity tests pass
+- [x] `cargo test` offline-green; clippy clean
 
 **Dependencies:** Checkpoint AG.
 **Files likely touched:** `src/frontend/prompt.rs`.
@@ -4614,10 +4614,10 @@ representability and new `variadic_args` field, plus `Expr::Cast`'s
 
 ## Checkpoint AH: Native Primitives Part 1b/4b complete
 
-- [ ] All SPEC.md "Native Primitives, Part 1b"/"Part 4b" acceptance
+- [x] All SPEC.md "Native Primitives, Part 1b"/"Part 4b" acceptance
       criteria met
-- [ ] `cargo test` offline-green; clippy clean
-- [ ] Live check recommended (user-run) -- this phase changes what the
+- [x] `cargo test` offline-green; clippy clean
+- [x] Live check recommended (user-run) -- this phase changes what the
       model must emit for every existing `to_str` use case, so a real
       end-to-end run against a live model is higher-value here than for
       a pure-backend-only phase
