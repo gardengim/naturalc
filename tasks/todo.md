@@ -381,7 +381,7 @@ acceptance criteria, and verification per task: `tasks/plan.md`.
       `variadic_args` (M)
 - [x] Task 86: `lib/std/string.nir` -- `int_to_str` + `bool_to_str` (L)
       -- depends on Task 84
-- [ ] Task 87: `lib/std/string.nir` -- `float_to_str` via variadic
+- [x] Task 87: `lib/std/string.nir` -- `float_to_str` via variadic
       `extern snprintf` (S) -- depends on Tasks 83-85
 - [ ] Task 88: remove `TO_STR_INTRINSIC`; migrate every fixture/test
       (L) -- depends on Tasks 86-87

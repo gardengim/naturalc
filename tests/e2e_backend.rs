@@ -659,12 +659,13 @@ fn void_call_statement_fixture_compiles_links_and_runs() {
 #[test]
 fn lib_std_string_library_links_against_a_caller_module_and_runs_correctly() {
     // SPEC.md "Native Primitives, Part 4b": lib/std/string.nir's
-    // int_to_str/bool_to_str, real naturalc-source digit-building (no
-    // snprintf/libc formatting involved for int_to_str), proven end to
-    // end -- 0, a positive multi-digit value, a negative multi-digit
-    // value, i64::MIN specifically (the overflow edge case the
+    // int_to_str/float_to_str/bool_to_str, proven end to end -- 0, a
+    // positive multi-digit value, a negative multi-digit value,
+    // i64::MIN specifically (the overflow edge case int_to_str's
     // digit-extraction design avoids by only ever negating a single
-    // digit, never `n` itself), and both bool_to_str cases.
+    // digit, never `n` itself), a positive and negative f64 value via
+    // float_to_str's variadic-extern-wrapped snprintf, and both
+    // bool_to_str cases.
     let output_path =
         std::env::temp_dir().join(format!("naturalc-string-lib-{}", std::process::id()));
 
@@ -689,7 +690,7 @@ fn lib_std_string_library_links_against_a_caller_module_and_runs_correctly() {
 
     assert_eq!(
         String::from_utf8_lossy(&program_run.stdout),
-        "0\n12345\n-678\n-9223372036854775808\ntrue\nfalse"
+        "0\n12345\n-678\n-9223372036854775808\n3.500000\n-2.250000\ntrue\nfalse"
     );
     assert_eq!(program_run.status.code(), Some(0));
 }

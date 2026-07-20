@@ -4508,11 +4508,11 @@ fmt_str]`, `param_tys: [ptr, i64, str]`, `variadic_args: [x]` (the
 `"%f"`. Returns the buffer, `Cast` `Ptr -> Str`.
 
 **Acceptance criteria:**
-- [ ] `float_to_str` fixture-tested (validate + e2e) for a positive and
+- [x] `float_to_str` fixture-tested (validate + e2e) for a positive and
       a negative value, asserting exact `%f`-formatted stdout (6
       fractional digits, matching `snprintf`'s own default -- same
       output today's intrinsic already produces)
-- [ ] `cargo test` offline-green; clippy clean
+- [x] `cargo test` offline-green; clippy clean
 
 **Dependencies:** Tasks 83 (`Ptr` extern-representable), 84 (`Ptr ->
 Str` cast), 85 (`variadic_args`).

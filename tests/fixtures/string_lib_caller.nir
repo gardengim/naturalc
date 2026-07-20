@@ -3,6 +3,7 @@
   "exports": [],
   "imports": [
     { "name": "int_to_str", "params": ["i64"], "ret_ty": "str" },
+    { "name": "float_to_str", "params": ["f64"], "ret_ty": "str" },
     { "name": "bool_to_str", "params": ["bool"], "ret_ty": "str" },
     { "name": "print", "params": ["str"], "ret_ty": "unit" }
   ],
@@ -69,6 +70,38 @@
               {
                 "kind": "binary", "op": "concat",
                 "lhs": { "kind": "call", "callee": "int_to_str", "args": [ { "kind": "int_lit", "value": -9223372036854775808, "ty": "i64" } ], "ty": "str" },
+                "rhs": { "kind": "str_lit", "value": "\n", "ty": "str" },
+                "ty": "str"
+              }
+            ],
+            "ty": "unit"
+          }
+        },
+        {
+          "kind": "expr",
+          "expr": {
+            "kind": "call",
+            "callee": "print",
+            "args": [
+              {
+                "kind": "binary", "op": "concat",
+                "lhs": { "kind": "call", "callee": "float_to_str", "args": [ { "kind": "float_lit", "value": 3.5, "ty": "f64" } ], "ty": "str" },
+                "rhs": { "kind": "str_lit", "value": "\n", "ty": "str" },
+                "ty": "str"
+              }
+            ],
+            "ty": "unit"
+          }
+        },
+        {
+          "kind": "expr",
+          "expr": {
+            "kind": "call",
+            "callee": "print",
+            "args": [
+              {
+                "kind": "binary", "op": "concat",
+                "lhs": { "kind": "call", "callee": "float_to_str", "args": [ { "kind": "float_lit", "value": -2.25, "ty": "f64" } ], "ty": "str" },
                 "rhs": { "kind": "str_lit", "value": "\n", "ty": "str" },
                 "ty": "str"
               }

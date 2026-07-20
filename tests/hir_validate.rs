@@ -657,7 +657,7 @@ fn lib_std_string_validates_on_its_own() {
     let module = hir::parse_module(&json).expect("lib/std/string.nir should parse and validate");
 
     assert_eq!(module.name, "string");
-    for name in ["int_to_str", "bool_to_str"] {
+    for name in ["int_to_str", "float_to_str", "bool_to_str"] {
         assert!(
             module.exports.contains(&name.to_string()),
             "string library should export `{name}`"
