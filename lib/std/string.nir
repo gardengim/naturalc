@@ -1,0 +1,110 @@
+{
+  "name": "string",
+  "exports": ["int_to_str", "bool_to_str"],
+  "imports": [],
+  "functions": [
+    {
+      "name": "bool_to_str",
+      "params": [ { "name": "b", "ty": "bool" } ],
+      "ret_ty": "str",
+      "body": [
+        { "kind": "cond_jump", "cond": { "kind": "var", "name": "b", "ty": "bool" }, "if_true": "true_case", "if_false": "false_case" },
+        { "kind": "label", "name": "true_case" },
+        { "kind": "return", "value": { "kind": "str_lit", "value": "true", "ty": "str" } },
+        { "kind": "label", "name": "false_case" },
+        { "kind": "return", "value": { "kind": "str_lit", "value": "false", "ty": "str" } }
+      ]
+    },
+    {
+      "name": "int_to_str",
+      "params": [ { "name": "n", "ty": "i64" } ],
+      "ret_ty": "str",
+      "body": [
+        {
+          "kind": "cond_jump",
+          "cond": { "kind": "binary", "op": "eq", "lhs": { "kind": "var", "name": "n", "ty": "i64" }, "rhs": { "kind": "int_lit", "value": 0, "ty": "i64" }, "ty": "bool" },
+          "if_true": "zero_case",
+          "if_false": "nonzero_case"
+        },
+        { "kind": "label", "name": "zero_case" },
+        { "kind": "return", "value": { "kind": "str_lit", "value": "0", "ty": "str" } },
+        { "kind": "label", "name": "nonzero_case" },
+
+        { "kind": "let", "name": "is_neg", "ty": "bool", "value": { "kind": "binary", "op": "lt", "lhs": { "kind": "var", "name": "n", "ty": "i64" }, "rhs": { "kind": "int_lit", "value": 0, "ty": "i64" }, "ty": "bool" } },
+
+        { "kind": "let", "name": "count", "ty": "i64", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } },
+        { "kind": "let", "name": "temp", "ty": "i64", "value": { "kind": "var", "name": "n", "ty": "i64" } },
+        { "kind": "label", "name": "count_loop_head" },
+        {
+          "kind": "cond_jump",
+          "cond": { "kind": "binary", "op": "eq", "lhs": { "kind": "var", "name": "temp", "ty": "i64" }, "rhs": { "kind": "int_lit", "value": 0, "ty": "i64" }, "ty": "bool" },
+          "if_true": "count_loop_end",
+          "if_false": "count_loop_body"
+        },
+        { "kind": "label", "name": "count_loop_body" },
+        { "kind": "assign", "name": "count", "value": { "kind": "binary", "op": "add", "lhs": { "kind": "var", "name": "count", "ty": "i64" }, "rhs": { "kind": "int_lit", "value": 1, "ty": "i64" }, "ty": "i64" } },
+        { "kind": "assign", "name": "temp", "value": { "kind": "binary", "op": "div", "lhs": { "kind": "var", "name": "temp", "ty": "i64" }, "rhs": { "kind": "int_lit", "value": 10, "ty": "i64" }, "ty": "i64" } },
+        { "kind": "jump", "target": "count_loop_head" },
+        { "kind": "label", "name": "count_loop_end" },
+
+        { "kind": "let", "name": "sign_len", "ty": "i64", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } },
+        { "kind": "cond_jump", "cond": { "kind": "var", "name": "is_neg", "ty": "bool" }, "if_true": "set_sign", "if_false": "after_sign" },
+        { "kind": "label", "name": "set_sign" },
+        { "kind": "assign", "name": "sign_len", "value": { "kind": "int_lit", "value": 1, "ty": "i64" } },
+        { "kind": "jump", "target": "after_sign" },
+        { "kind": "label", "name": "after_sign" },
+
+        { "kind": "let", "name": "total_len", "ty": "i64", "value": { "kind": "binary", "op": "add", "lhs": { "kind": "var", "name": "count", "ty": "i64" }, "rhs": { "kind": "var", "name": "sign_len", "ty": "i64" }, "ty": "i64" } },
+        {
+          "kind": "let",
+          "name": "buf",
+          "ty": "ptr",
+          "value": {
+            "kind": "alloc",
+            "size": { "kind": "binary", "op": "add", "lhs": { "kind": "var", "name": "total_len", "ty": "i64" }, "rhs": { "kind": "int_lit", "value": 1, "ty": "i64" }, "ty": "i64" },
+            "ty": "ptr"
+          }
+        },
+
+        { "kind": "cond_jump", "cond": { "kind": "var", "name": "is_neg", "ty": "bool" }, "if_true": "write_sign", "if_false": "skip_sign" },
+        { "kind": "label", "name": "write_sign" },
+        { "kind": "store", "ptr": { "kind": "var", "name": "buf", "ty": "ptr" }, "offset": { "kind": "int_lit", "value": 0, "ty": "i64" }, "value": { "kind": "int_lit", "value": 45, "ty": "byte" } },
+        { "kind": "jump", "target": "skip_sign" },
+        { "kind": "label", "name": "skip_sign" },
+
+        { "kind": "let", "name": "pos", "ty": "i64", "value": { "kind": "binary", "op": "sub", "lhs": { "kind": "var", "name": "total_len", "ty": "i64" }, "rhs": { "kind": "int_lit", "value": 1, "ty": "i64" }, "ty": "i64" } },
+        { "kind": "let", "name": "temp2", "ty": "i64", "value": { "kind": "var", "name": "n", "ty": "i64" } },
+        { "kind": "let", "name": "digit", "ty": "i64", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } },
+        { "kind": "let", "name": "ascii", "ty": "i64", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } },
+        { "kind": "let", "name": "bchar", "ty": "byte", "value": { "kind": "int_lit", "value": 0, "ty": "byte" } },
+
+        { "kind": "label", "name": "digit_loop_head" },
+        {
+          "kind": "cond_jump",
+          "cond": { "kind": "binary", "op": "eq", "lhs": { "kind": "var", "name": "temp2", "ty": "i64" }, "rhs": { "kind": "int_lit", "value": 0, "ty": "i64" }, "ty": "bool" },
+          "if_true": "digit_loop_end",
+          "if_false": "digit_loop_body"
+        },
+        { "kind": "label", "name": "digit_loop_body" },
+        { "kind": "assign", "name": "digit", "value": { "kind": "binary", "op": "rem", "lhs": { "kind": "var", "name": "temp2", "ty": "i64" }, "rhs": { "kind": "int_lit", "value": 10, "ty": "i64" }, "ty": "i64" } },
+
+        { "kind": "cond_jump", "cond": { "kind": "var", "name": "is_neg", "ty": "bool" }, "if_true": "negate_digit", "if_false": "after_negate" },
+        { "kind": "label", "name": "negate_digit" },
+        { "kind": "assign", "name": "digit", "value": { "kind": "unary", "op": "neg", "value": { "kind": "var", "name": "digit", "ty": "i64" }, "ty": "i64" } },
+        { "kind": "jump", "target": "after_negate" },
+        { "kind": "label", "name": "after_negate" },
+
+        { "kind": "assign", "name": "ascii", "value": { "kind": "binary", "op": "add", "lhs": { "kind": "var", "name": "digit", "ty": "i64" }, "rhs": { "kind": "int_lit", "value": 48, "ty": "i64" }, "ty": "i64" } },
+        { "kind": "assign", "name": "bchar", "value": { "kind": "cast", "value": { "kind": "var", "name": "ascii", "ty": "i64" }, "to": "byte", "ty": "byte" } },
+        { "kind": "store", "ptr": { "kind": "var", "name": "buf", "ty": "ptr" }, "offset": { "kind": "var", "name": "pos", "ty": "i64" }, "value": { "kind": "var", "name": "bchar", "ty": "byte" } },
+        { "kind": "assign", "name": "pos", "value": { "kind": "binary", "op": "sub", "lhs": { "kind": "var", "name": "pos", "ty": "i64" }, "rhs": { "kind": "int_lit", "value": 1, "ty": "i64" }, "ty": "i64" } },
+        { "kind": "assign", "name": "temp2", "value": { "kind": "binary", "op": "div", "lhs": { "kind": "var", "name": "temp2", "ty": "i64" }, "rhs": { "kind": "int_lit", "value": 10, "ty": "i64" }, "ty": "i64" } },
+        { "kind": "jump", "target": "digit_loop_head" },
+        { "kind": "label", "name": "digit_loop_end" },
+
+        { "kind": "store", "ptr": { "kind": "var", "name": "buf", "ty": "ptr" }, "offset": { "kind": "var", "name": "total_len", "ty": "i64" }, "value": { "kind": "int_lit", "value": 0, "ty": "byte" } },
+        { "kind": "return", "value": { "kind": "cast", "value": { "kind": "var", "name": "buf", "ty": "ptr" }, "to": "str", "ty": "str" } }
+      ]
+    }
+  ]
+}

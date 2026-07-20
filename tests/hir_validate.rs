@@ -648,6 +648,24 @@ fn lib_std_math_validates_on_its_own() {
 }
 
 #[test]
+fn lib_std_string_validates_on_its_own() {
+    // SPEC.md "Native Primitives, Part 4b": lib/std/string.nir, the
+    // real shipped library relocating to_str's implementation out of
+    // the compiler.
+    let json = std::fs::read_to_string("lib/std/string.nir")
+        .expect("lib/std/string.nir should exist");
+    let module = hir::parse_module(&json).expect("lib/std/string.nir should parse and validate");
+
+    assert_eq!(module.name, "string");
+    for name in ["int_to_str", "bool_to_str"] {
+        assert!(
+            module.exports.contains(&name.to_string()),
+            "string library should export `{name}`"
+        );
+    }
+}
+
+#[test]
 fn extern_with_wrong_arity_is_a_semantic_error() {
     let json = fixture("malformed_extern_wrong_arity.nir");
     let err = hir::parse_module(&json).expect_err("extern call with 0 args against a 1-param_tys signature should fail validation");

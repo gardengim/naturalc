@@ -4482,12 +4482,12 @@ all three for real use, but this task's own tests don't need them).
   7. `return` the buffer, `Cast` from `Ty::Ptr` to `Ty::Str` (Task 84).
 
 **Acceptance criteria:**
-- [ ] `bool_to_str(true)`/`bool_to_str(false)` fixture-tested (validate
+- [x] `bool_to_str(true)`/`bool_to_str(false)` fixture-tested (validate
       + e2e, asserting `"true"`/`"false"` stdout)
-- [ ] `int_to_str` fixture-tested for `0`, a positive multi-digit
+- [x] `int_to_str` fixture-tested for `0`, a positive multi-digit
       value, a negative multi-digit value, and `i64::MIN` specifically
       -- e2e asserting exact stdout for each
-- [ ] `cargo test` offline-green; clippy clean
+- [x] `cargo test` offline-green; clippy clean
 
 **Dependencies:** Task 84 (`Ptr -> Str` cast for both functions'
 returns).
