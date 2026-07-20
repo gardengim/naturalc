@@ -37,7 +37,7 @@ pub struct Args {
 
     /// Which LLM provider to use. If omitted, auto-detected from whichever
     /// provider's API key environment variable is set.
-    #[arg(long = "provider", value_enum)]
+    #[arg(short = 'p', long = "provider", value_enum)]
     pub provider: Option<Provider>,
 
     /// API key for the selected provider. Overrides the provider's usual
@@ -50,8 +50,10 @@ pub struct Args {
     /// Model name to use with the selected provider. Overrides the
     /// provider's usual model environment variable (e.g. CLAUDE_MODEL,
     /// GEMINI_MODEL, OPENAI_MODEL), which in turn overrides that provider's
-    /// hardcoded default.
-    #[arg(long = "model")]
+    /// hardcoded default. Also accepts a "<provider>/<name>" prefix (e.g.
+    /// "gemini/gemini-3-flash-preview") to set both `-p`/`--provider` and
+    /// the model name in one flag.
+    #[arg(short = 'm', long = "model")]
     pub model: Option<String>,
 
     /// Print known model(s) per provider (or the selected `--provider`) and
@@ -188,6 +190,13 @@ mod tests {
     fn model_flag_is_parsed() {
         let args = parse(&["input.txt", "--model=gemini-2.5-flash"]);
         assert_eq!(args.model, Some("gemini-2.5-flash".to_string()));
+    }
+
+    #[test]
+    fn short_model_and_provider_flags_are_parsed() {
+        let args = parse(&["input.txt", "-m", "gemini-2.5-flash", "-p", "gemini"]);
+        assert_eq!(args.model, Some("gemini-2.5-flash".to_string()));
+        assert_eq!(args.provider, Some(Provider::Gemini));
     }
 
     #[test]

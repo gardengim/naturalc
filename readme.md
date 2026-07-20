@@ -67,9 +67,9 @@ naturalc <INPUT>... [-o <OUTPUT>]     compile and link to an executable
   -c                      compile to object file(s), do not link
   --emit <hir|llvm>       dump the intermediate representation instead of linking
   -O <0-3>                optimization level (default: 0)
-  --provider <NAME>       claude | openai | gemini | xai | mistral (default: auto-detected from env vars)
+  -p, --provider <NAME>   claude | openai | gemini | xai | mistral (default: auto-detected from env vars)
   --api-key <KEY>         override the provider's env var (prefer the env var when possible)
-  --model <NAME>          override the provider's default model; also
+  -m, --model <NAME>      override the provider's default model; also
                           accepts "<provider>/<name>" (e.g.
                           "gemini/gemini-3-flash-preview") to set both
   --list-models           print known model(s) per provider and exit -- no key or <INPUT> needed
