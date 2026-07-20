@@ -53,6 +53,28 @@ if more than one happens to be set):
 `gemini/gemini-3-flash-preview`, `xai/grok-4`) to set both at once --
 useful with `--list-models` when no provider is picked yet.
 
+### Provider support status
+
+Every provider goes through the same offline-tested request/response
+code (`cargo test` covers all five with canned JSON, no live key
+needed). "Live-verified" means someone has actually run a real compile
+against that provider and confirmed correct output -- not every
+provider has had that happen yet.
+
+| Provider | Offline tests | Live-verified |
+|----------|:---:|:---:|
+| Gemini   | ✅ | ✅ confirmed working (gemini-2.5-flash, gemini-3.5-flash, gemini-3-flash-preview) |
+| Claude   | ✅ | ⚠️ implemented, not yet live-tested |
+| OpenAI   | ✅ | ⚠️ implemented, not yet live-tested |
+| xAI      | ✅ | ⚠️ implemented, not yet live-tested |
+| Mistral  | ✅ | ⚠️ implemented, not yet live-tested |
+
+If you try one of the ⚠️ providers and it works (or doesn't), that's
+useful signal -- the code path is identical in shape to Gemini's, but
+each provider's real API has its own quirks offline tests can't catch
+(exact error JSON shapes, rate limits, model-name validity, whether
+`reasoning.effort`/`cache_control` are actually honored as sent).
+
 A `.env` file in the current directory is picked up automatically (never
 overriding a real environment variable that's already set) -- convenient for
 per-project keys without polluting your shell profile. See
