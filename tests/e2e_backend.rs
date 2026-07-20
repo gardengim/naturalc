@@ -526,6 +526,21 @@ fn extern_math_fixture_calls_libm_sqrt_and_libc_labs_correctly() {
 }
 
 #[test]
+fn extern_variadic_snprintf_formats_an_f64_argument_correctly() {
+    // SPEC.md "Native Primitives, Part 1b": proves the empirical .ll
+    // finding (fixed-prototype-prefix + trailing "..." is the only
+    // correct declare/call shape for a truly variadic C function)
+    // generalizes through naturalc's own compile+link+run pipeline, not
+    // just hand-written IR -- a non-variadic or fully-variadic
+    // zero-fixed-param call would corrupt or crash instead.
+    let Some((stdout, code)) = compile_and_run("extern_variadic_snprintf.nir") else {
+        return;
+    };
+    assert_eq!(stdout, "3.141590");
+    assert_eq!(code, 0);
+}
+
+#[test]
 fn fizzbuzz_fixture_produces_correct_output_through_nested_cond_jumps_and_a_goto_loop() {
     let Some((stdout, code)) = compile_and_run("fizzbuzz.nir") else {
         return;

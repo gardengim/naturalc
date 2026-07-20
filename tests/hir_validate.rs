@@ -676,6 +676,25 @@ fn extern_with_an_array_param_type_is_a_semantic_error() {
 }
 
 #[test]
+fn extern_with_variadic_args_parses_and_validates() {
+    // SPEC.md "Native Primitives, Part 1b": a real variadic C call
+    // (snprintf with an f64 variadic argument), the actual unblock for
+    // Part 4b's float_to_str.
+    let json = fixture("extern_variadic_snprintf.nir");
+    hir::parse_module(&json).expect("a variadic extern call should validate");
+}
+
+#[test]
+fn extern_variadic_arg_with_an_unrepresentable_type_is_a_semantic_error() {
+    let json = fixture("malformed_extern_variadic_unrepresentable.nir");
+    let err = hir::parse_module(&json)
+        .expect_err("an array-typed variadic_args entry is not representable");
+
+    assert!(matches!(err, HirError::Semantic(_)));
+    assert!(err.to_string().contains("not representable across the extern boundary"));
+}
+
+#[test]
 fn extern_with_a_ptr_param_and_return_type_parses_and_validates() {
     // SPEC.md "Native Primitives, Part 1b": Ty::Ptr postdates
     // Expr::Extern -- it has the same C ABI clarity as Str (both are

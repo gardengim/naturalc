@@ -1009,6 +1009,7 @@ mod tests {
                 symbol: "sqrt".to_string(),
                 args: vec![Expr::FloatLit { value: 0.0, ty: Ty::F64 }],
                 param_tys: vec![Ty::F64],
+                variadic_args: vec![],
                 ty: Ty::F64,
             },
             Expr::Alloc { size: Box::new(Expr::IntLit { value: 8, ty: Ty::I64 }), ty: Ty::Ptr },

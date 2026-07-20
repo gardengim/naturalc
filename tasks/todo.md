@@ -377,7 +377,7 @@ acceptance criteria, and verification per task: `tasks/plan.md`.
       `Ty::Ptr` (S)
 - [x] Task 84: `hir.rs`/`lower.rs` -- widen `Expr::Cast` to accept
       `Ptr<->Str` (S)
-- [ ] Task 85: `hir.rs`/`lower.rs` -- `Expr::Extern` gains
+- [x] Task 85: `hir.rs`/`lower.rs` -- `Expr::Extern` gains
       `variadic_args` (M)
 - [ ] Task 86: `lib/std/string.nir` -- `int_to_str` + `bool_to_str` (L)
       -- depends on Task 84

@@ -237,10 +237,26 @@ pub enum Expr {
     /// checked against `check_identifier`'s reserved-name rules, since it
     /// names something outside this module entirely, not something being
     /// declared. `param_tys`/`ty` are restricted to types with an
-    /// unambiguous C ABI mapping (`I64`, `F64`, `Bool`, `Str`, and `Unit`
-    /// for `ty` only) -- `Array`/`Adt`/`Owned`/`Box` have naturalc-
-    /// specific layout a foreign function can't be assumed to understand.
-    Extern { symbol: String, args: Vec<Expr>, param_tys: Vec<Ty>, ty: Ty },
+    /// unambiguous C ABI mapping (`I64`, `F64`, `Bool`, `Str`, `Ptr`, and
+    /// `Unit` for `ty` only) -- `Array`/`Adt`/`Owned`/`Box` have
+    /// naturalc-specific layout a foreign function can't be assumed to
+    /// understand. `variadic_args` (SPEC.md "Native Primitives, Part
+    /// 1b") is a separate trailing list of arguments passed to a truly
+    /// variadic C function (e.g. `snprintf`) -- defaults to empty, in
+    /// which case lowering is identical to before this field existed.
+    /// Each entry must independently satisfy the same
+    /// `is_extern_representable` restriction as `param_tys`. A non-empty
+    /// `variadic_args` changes `lower.rs`'s emitted `declare`/`call`
+    /// shape to the fixed-prototype-prefix-plus-`...` form a variadic
+    /// call requires -- see `lower.rs`'s `declare_extern`.
+    Extern {
+        symbol: String,
+        args: Vec<Expr>,
+        param_tys: Vec<Ty>,
+        #[serde(default)]
+        variadic_args: Vec<Expr>,
+        ty: Ty,
+    },
     /// Raw-allocates `size` bytes on the heap and produces a `Ty::Ptr`
     /// pointer to it -- no header word, no live/freed sentinel (see
     /// `Expr::Box`, which does write one; SPEC.md "Native Primitives,
@@ -967,11 +983,14 @@ fn check_owned_moves<'a>(
             Ok(())
         }
         Expr::Unbox { value, .. } => check_owned_moves(value, moved, in_function, false),
-        Expr::Call { args, .. }
-        | Expr::ArrayLit { elements: args, .. }
-        | Expr::Extern { args, .. } => args
+        Expr::Call { args, .. } | Expr::ArrayLit { elements: args, .. } => args
             .iter()
             .try_for_each(|arg| check_owned_moves(arg, moved, in_function, true)),
+        Expr::Extern { args, variadic_args, .. } => {
+            args.iter()
+                .chain(variadic_args.iter())
+                .try_for_each(|arg| check_owned_moves(arg, moved, in_function, true))
+        }
         Expr::Binary { lhs, rhs, .. } => {
             check_owned_moves(lhs, moved, in_function, true)?;
             check_owned_moves(rhs, moved, in_function, true)
@@ -1613,9 +1632,18 @@ fn validate_expr(
             }
             Ok(())
         }
-        Expr::Extern { symbol: _, args, param_tys, ty } => {
+        Expr::Extern { symbol: _, args, param_tys, variadic_args, ty } => {
             for arg in args {
                 validate_expr(arg, scope, local_sigs, import_sigs, adt_sigs, in_function)?;
+            }
+            for arg in variadic_args {
+                validate_expr(arg, scope, local_sigs, import_sigs, adt_sigs, in_function)?;
+                if !is_extern_representable(&arg.ty()) {
+                    return Err(HirError::Semantic(format!(
+                        "in function `{in_function}`: extern call variadic argument type {:?} is not representable across the extern boundary (only i64, f64, bool, str, ptr are allowed)",
+                        arg.ty()
+                    )));
+                }
             }
             if args.len() != param_tys.len() {
                 return Err(HirError::Semantic(format!(

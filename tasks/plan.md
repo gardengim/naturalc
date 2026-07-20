@@ -4432,22 +4432,22 @@ call syntax (`call {ret} (fixed_types, ...) @symbol(fixed_args,
 variadic_args)`) only when `variadic_args` is non-empty.
 
 **Acceptance criteria:**
-- [ ] `variadic_args` defaults to empty; every pre-existing `extern`
+- [x] `variadic_args` defaults to empty; every pre-existing `extern`
       fixture/lib file parses, validates, and lowers identically (no
       `.ll` diff for a zero-variadic-arg call)
-- [ ] A non-empty `variadic_args` call validates each entry against
+- [x] A non-empty `variadic_args` call validates each entry against
       `is_extern_representable`
-- [ ] `lower.rs` emits the correct `declare`/`call` syntax for a
+- [x] `lower.rs` emits the correct `declare`/`call` syntax for a
       variadic call -- a lowering test asserting the exact `declare i32
       @snprintf(ptr, i64, ptr, ...)` / `call i32 (ptr, i64, ptr, ...)
       @snprintf(...)` shape
-- [ ] Calling the same symbol once with and once without
+- [x] Calling the same symbol once with and once without
       `variadic_args` (or with differing fixed `param_tys`/`ty`) is a
       distinct `LowerError`, extending the existing "two different
       signatures" test
-- [ ] An e2e fixture calls `snprintf` with a real `f64` variadic
+- [x] An e2e fixture calls `snprintf` with a real `f64` variadic
       argument and asserts correct (not corrupted, not crashed) output
-- [ ] `cargo test` offline-green; clippy clean
+- [x] `cargo test` offline-green; clippy clean
 
 **Dependencies:** None (independent of Tasks 83/84; Task 87 combines
 all three for real use, but this task's own tests don't need them).

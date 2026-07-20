@@ -180,12 +180,18 @@ pub fn lower_module(module: &Module) -> Result<String, LowerError> {
     // -- collected during body lowering above (see `LowerCtx::
     // declare_extern`), so every call to the same symbol shares one
     // declaration regardless of how many times it's called.
-    for (symbol, param_tys, ty) in &ctx.extern_decls {
-        let params = param_tys
+    for (symbol, param_tys, ty, is_variadic) in &ctx.extern_decls {
+        let mut params = param_tys
             .iter()
             .map(map_ty)
             .collect::<Result<Vec<_>, LowerError>>()?
             .join(", ");
+        if *is_variadic {
+            if !params.is_empty() {
+                params.push_str(", ");
+            }
+            params.push_str("...");
+        }
         out.push_str(&format!("declare {} @{symbol}({params})\n", map_ty(ty)?));
     }
 
@@ -225,12 +231,17 @@ struct LowerCtx {
     /// byte offset within the tagged union's payload buffer) by name.
     adt_defs: HashMap<String, AdtDef>,
     /// Distinct `Expr::Extern` symbols encountered so far, in first-
-    /// encounter order, each with the `(param_tys, ty)` signature it was
-    /// first called with -- populated during body lowering (see
-    /// `declare_extern`), emitted as one `declare` per entry in the module
-    /// preamble (see `lower_module`). Mirrors `string_constants`'s
-    /// "interned in encounter order, emitted once at the end" shape.
-    extern_decls: Vec<(String, Vec<Ty>, Ty)>,
+    /// encounter order, each with the `(param_tys, ty, is_variadic)`
+    /// signature it was first called with -- populated during body
+    /// lowering (see `declare_extern`), emitted as one `declare` per
+    /// entry in the module preamble (see `lower_module`). Mirrors
+    /// `string_constants`'s "interned in encounter order, emitted once
+    /// at the end" shape. `is_variadic` (SPEC.md "Native Primitives,
+    /// Part 1b") is true when this symbol was called with a non-empty
+    /// `Expr::Extern::variadic_args` -- the `declare`/`call` shape for a
+    /// truly variadic C function (fixed-prototype-prefix + trailing
+    /// `...`) differs from a plain fixed-arity call.
+    extern_decls: Vec<(String, Vec<Ty>, Ty, bool)>,
 }
 
 impl LowerCtx {
@@ -244,21 +255,29 @@ impl LowerCtx {
 
     /// Records `symbol` as needing a `declare` with the given signature,
     /// the first time it's seen. A later call to the same `symbol` with a
-    /// different `(param_tys, ty)` is a [`LowerError`] -- naturalc has no
-    /// way to declare one native symbol under two conflicting signatures
-    /// in the same module (LLVM wouldn't accept it either).
-    fn declare_extern(&mut self, symbol: &str, param_tys: &[Ty], ty: &Ty) -> Result<(), LowerError> {
-        if let Some((_, existing_params, existing_ty)) =
-            self.extern_decls.iter().find(|(s, _, _)| s == symbol)
+    /// different `(param_tys, ty, is_variadic)` is a [`LowerError`] --
+    /// naturalc has no way to declare one native symbol under two
+    /// conflicting signatures in the same module (LLVM wouldn't accept
+    /// it either).
+    fn declare_extern(
+        &mut self,
+        symbol: &str,
+        param_tys: &[Ty],
+        ty: &Ty,
+        is_variadic: bool,
+    ) -> Result<(), LowerError> {
+        if let Some((_, existing_params, existing_ty, existing_variadic)) =
+            self.extern_decls.iter().find(|(s, _, _, _)| s == symbol)
         {
-            if existing_params != param_tys || existing_ty != ty {
+            if existing_params != param_tys || existing_ty != ty || *existing_variadic != is_variadic {
                 return Err(LowerError::Unsupported(format!(
                     "extern `{symbol}` is called with two different signatures in the same module"
                 )));
             }
             return Ok(());
         }
-        self.extern_decls.push((symbol.to_string(), param_tys.to_vec(), ty.clone()));
+        self.extern_decls
+            .push((symbol.to_string(), param_tys.to_vec(), ty.clone(), is_variadic));
         Ok(())
     }
 }
@@ -757,17 +776,19 @@ fn lower_stmt_expr(
         // (same "no legal void sub-expression value" limitation as an
         // ordinary `Call`), so this is that arm's statement-position
         // counterpart, mirroring the generic `Expr::Call` arm just above.
-        Expr::Extern { symbol, args, param_tys, ty } if *ty == Ty::Unit => {
-            ctx.declare_extern(symbol, param_tys, ty)?;
-            let mut arg_operands = Vec::with_capacity(args.len());
-            for (arg, param_ty) in args.iter().zip(param_tys) {
-                let operand = lower_expr(arg, ctx, instructions, reg, locals)?;
-                arg_operands.push(format!("{} {operand}", map_ty(param_ty)?));
-            }
-            instructions.push(format!(
-                "  call void @{symbol}({})",
-                arg_operands.join(", ")
-            ));
+        Expr::Extern { symbol, args, param_tys, variadic_args, ty } if *ty == Ty::Unit => {
+            let (call_prefix, joined_args) = lower_extern_call_args(
+                symbol,
+                args,
+                param_tys,
+                variadic_args,
+                ty,
+                ctx,
+                instructions,
+                reg,
+                locals,
+            )?;
+            instructions.push(format!("  call void {call_prefix}@{symbol}({joined_args})"));
             Ok(false)
         }
         other => Err(LowerError::Unsupported(format!(
@@ -1193,7 +1214,7 @@ fn lower_expr(
             ));
             Ok(dest)
         }
-        Expr::Extern { symbol, args, param_tys, ty } => {
+        Expr::Extern { symbol, args, param_tys, variadic_args, ty } => {
             if *ty == Ty::Unit {
                 // Same limitation as an ordinary Call returning unit (see
                 // this file's module doc comment): there is no legal way
@@ -1202,17 +1223,21 @@ fn lower_expr(
                     "calling extern `{symbol}`, which returns unit, as a sub-expression is not yet supported"
                 )));
             }
-            ctx.declare_extern(symbol, param_tys, ty)?;
-            let mut arg_operands = Vec::with_capacity(args.len());
-            for (arg, param_ty) in args.iter().zip(param_tys) {
-                let operand = lower_expr(arg, ctx, instructions, reg, locals)?;
-                arg_operands.push(format!("{} {operand}", map_ty(param_ty)?));
-            }
+            let (call_prefix, joined_args) = lower_extern_call_args(
+                symbol,
+                args,
+                param_tys,
+                variadic_args,
+                ty,
+                ctx,
+                instructions,
+                reg,
+                locals,
+            )?;
             let llvm_ret_ty = map_ty(ty)?;
-            let joined_args = arg_operands.join(", ");
             let dest = next_reg(reg);
             instructions.push(format!(
-                "  {dest} = call {llvm_ret_ty} @{symbol}({joined_args})"
+                "  {dest} = call {llvm_ret_ty} {call_prefix}@{symbol}({joined_args})"
             ));
             Ok(dest)
         }
@@ -1266,6 +1291,58 @@ fn lower_expr(
             Ok(dest)
         }
     }
+}
+
+/// Lowers `Expr::Extern`'s arguments (fixed `args` plus an optional
+/// `variadic_args` tail) and declares its symbol -- shared by
+/// `lower_expr`'s and `lower_stmt`'s `Expr::Extern` arms (SPEC.md
+/// "Native Primitives, Part 1b"). Returns `(call_prefix, joined_args)`:
+/// `call_prefix` is empty for a plain (non-variadic) call, matching
+/// today's exact `call {ret} @symbol(...)` text; when `variadic_args`
+/// is non-empty it's LLVM's explicit function-type call syntax
+/// (`"(fixed_types, ...) "`, trailing space included) -- required so a
+/// truly variadic C function's calling convention (which registers
+/// floating variadic args land in) is generated correctly. Confirmed
+/// empirically that omitting this (either a non-variadic declare/call,
+/// or a fully-variadic zero-fixed-param one) silently corrupts or
+/// crashes -- see SPEC.md's "Native Primitives, Part 1b" section.
+#[allow(clippy::too_many_arguments)]
+fn lower_extern_call_args(
+    symbol: &str,
+    args: &[Expr],
+    param_tys: &[Ty],
+    variadic_args: &[Expr],
+    ty: &Ty,
+    ctx: &mut LowerCtx,
+    instructions: &mut Vec<String>,
+    reg: &mut usize,
+    locals: &Locals,
+) -> Result<(String, String), LowerError> {
+    ctx.declare_extern(symbol, param_tys, ty, !variadic_args.is_empty())?;
+    let mut arg_operands = Vec::with_capacity(args.len() + variadic_args.len());
+    for (arg, param_ty) in args.iter().zip(param_tys) {
+        let operand = lower_expr(arg, ctx, instructions, reg, locals)?;
+        arg_operands.push(format!("{} {operand}", map_ty(param_ty)?));
+    }
+    for arg in variadic_args {
+        let operand = lower_expr(arg, ctx, instructions, reg, locals)?;
+        arg_operands.push(format!("{} {operand}", map_ty(&arg.ty())?));
+    }
+    let call_prefix = if variadic_args.is_empty() {
+        String::new()
+    } else {
+        let mut fixed = param_tys
+            .iter()
+            .map(map_ty)
+            .collect::<Result<Vec<_>, LowerError>>()?
+            .join(", ");
+        if !fixed.is_empty() {
+            fixed.push_str(", ");
+        }
+        fixed.push_str("...");
+        format!("({fixed}) ")
+    };
+    Ok((call_prefix, arg_operands.join(", ")))
 }
 
 /// Computes `ptr + offset` (bytes) as a single `getelementptr i8` --
@@ -1523,8 +1600,11 @@ fn expr_uses_alloc(expr: &Expr) -> bool {
         | Expr::BoolLit { .. }
         | Expr::StrLit { .. }
         | Expr::Var { .. } => false,
-        Expr::Call { args, .. } | Expr::ArrayLit { elements: args, .. } | Expr::Extern { args, .. } => {
+        Expr::Call { args, .. } | Expr::ArrayLit { elements: args, .. } => {
             args.iter().any(expr_uses_alloc)
+        }
+        Expr::Extern { args, variadic_args, .. } => {
+            args.iter().chain(variadic_args.iter()).any(expr_uses_alloc)
         }
         Expr::Binary { lhs, rhs, .. } => expr_uses_alloc(lhs) || expr_uses_alloc(rhs),
         Expr::Unary { value, .. } => expr_uses_alloc(value),
@@ -1583,8 +1663,9 @@ fn expr_uses_dealloc(expr: &Expr) -> bool {
         | Expr::BoolLit { .. }
         | Expr::StrLit { .. }
         | Expr::Var { .. } => false,
-        Expr::ArrayLit { elements: args, .. } | Expr::Extern { args, .. } => {
-            args.iter().any(expr_uses_dealloc)
+        Expr::ArrayLit { elements: args, .. } => args.iter().any(expr_uses_dealloc),
+        Expr::Extern { args, variadic_args, .. } => {
+            args.iter().chain(variadic_args.iter()).any(expr_uses_dealloc)
         }
         Expr::Binary { lhs, rhs, .. } => expr_uses_dealloc(lhs) || expr_uses_dealloc(rhs),
         Expr::Unary { value, .. } => expr_uses_dealloc(value),
@@ -1638,8 +1719,9 @@ fn expr_uses_to_str(expr: &Expr) -> bool {
         | Expr::BoolLit { .. }
         | Expr::StrLit { .. }
         | Expr::Var { .. } => false,
-        Expr::ArrayLit { elements: args, .. } | Expr::Extern { args, .. } => {
-            args.iter().any(expr_uses_to_str)
+        Expr::ArrayLit { elements: args, .. } => args.iter().any(expr_uses_to_str),
+        Expr::Extern { args, variadic_args, .. } => {
+            args.iter().chain(variadic_args.iter()).any(expr_uses_to_str)
         }
         Expr::Binary { lhs, rhs, .. } => expr_uses_to_str(lhs) || expr_uses_to_str(rhs),
         Expr::Unary { value, .. } => expr_uses_to_str(value),
@@ -1688,8 +1770,9 @@ fn expr_uses_concat(expr: &Expr) -> bool {
         | Expr::BoolLit { .. }
         | Expr::StrLit { .. }
         | Expr::Var { .. } => false,
-        Expr::ArrayLit { elements: args, .. } | Expr::Extern { args, .. } => {
-            args.iter().any(expr_uses_concat)
+        Expr::ArrayLit { elements: args, .. } => args.iter().any(expr_uses_concat),
+        Expr::Extern { args, variadic_args, .. } => {
+            args.iter().chain(variadic_args.iter()).any(expr_uses_concat)
         }
         Expr::Binary { op, lhs, rhs, .. } => {
             *op == BinOp::Concat || expr_uses_concat(lhs) || expr_uses_concat(rhs)
@@ -1730,8 +1813,11 @@ fn expr_uses_box(expr: &Expr) -> bool {
         | Expr::BoolLit { .. }
         | Expr::StrLit { .. }
         | Expr::Var { .. } => false,
-        Expr::Call { args, .. } | Expr::ArrayLit { elements: args, .. } | Expr::Extern { args, .. } => {
+        Expr::Call { args, .. } | Expr::ArrayLit { elements: args, .. } => {
             args.iter().any(expr_uses_box)
+        }
+        Expr::Extern { args, variadic_args, .. } => {
+            args.iter().chain(variadic_args.iter()).any(expr_uses_box)
         }
         Expr::Binary { lhs, rhs, .. } => expr_uses_box(lhs) || expr_uses_box(rhs),
         Expr::Unary { value, .. } => expr_uses_box(value),
@@ -2077,6 +2163,21 @@ mod tests {
     }
 
     #[test]
+    fn extern_variadic_call_lowers_to_the_fixed_prefix_plus_ellipsis_shape() {
+        // SPEC.md "Native Primitives, Part 1b": the empirically-verified
+        // correct shape -- fixed-prototype-prefix + trailing `...`, both
+        // in the `declare` and at the `call` site. A non-variadic or
+        // fully-variadic zero-fixed-param declare/call both silently
+        // corrupt or crash (see SPEC.md for the confirming `.ll` runs).
+        let module = fixture_module("extern_variadic_snprintf.nir");
+        let ir = lower_module(&module).expect("should lower");
+
+        assert!(ir.contains("declare i64 @snprintf(ptr, i64, ptr, ...)"));
+        assert!(ir.contains("call i64 (ptr, i64, ptr, ...) @snprintf("));
+        assert!(ir.contains("double 3.14159"));
+    }
+
+    #[test]
     fn extern_call_returning_bool_lowers_correctly() {
         let module = Module {
             name: "m".to_string(),
@@ -2095,6 +2196,7 @@ mod tests {
                             symbol: "is_ready".to_string(),
                             args: vec![],
                             param_tys: vec![],
+                            variadic_args: vec![],
                             ty: Ty::Bool,
                         },
                     },
@@ -2127,6 +2229,7 @@ mod tests {
                             symbol: "shout".to_string(),
                             args: vec![Expr::StrLit { value: "hi".to_string(), ty: Ty::Str }],
                             param_tys: vec![Ty::Str],
+                            variadic_args: vec![],
                             ty: Ty::Str,
                         },
                     },
@@ -2159,6 +2262,7 @@ mod tests {
                             symbol: "log_it".to_string(),
                             args: vec![],
                             param_tys: vec![],
+                            variadic_args: vec![],
                             ty: Ty::Unit,
                         },
                     },
@@ -2178,6 +2282,7 @@ mod tests {
             symbol: "labs".to_string(),
             args: vec![Expr::IntLit { value: arg, ty: Ty::I64 }],
             param_tys: vec![Ty::I64],
+            variadic_args: vec![],
             ty: Ty::I64,
         };
         let module = Module {
@@ -2221,6 +2326,7 @@ mod tests {
                             symbol: "same_name".to_string(),
                             args: vec![Expr::IntLit { value: 1, ty: Ty::I64 }],
                             param_tys: vec![Ty::I64],
+                            variadic_args: vec![],
                             ty: Ty::I64,
                         },
                     },
@@ -2231,6 +2337,7 @@ mod tests {
                             symbol: "same_name".to_string(),
                             args: vec![Expr::FloatLit { value: 1.0, ty: Ty::F64 }],
                             param_tys: vec![Ty::F64],
+                            variadic_args: vec![],
                             ty: Ty::F64,
                         },
                     },
@@ -2240,6 +2347,51 @@ mod tests {
         };
 
         let err = lower_module(&module).expect_err("conflicting signatures for one symbol should be a lower error");
+        assert!(matches!(err, LowerError::Unsupported(_)));
+        assert!(err.to_string().contains("same_name"));
+    }
+
+    #[test]
+    fn calling_the_same_extern_symbol_once_variadic_and_once_not_is_a_lower_error() {
+        let module = Module {
+            name: "m".to_string(),
+            exports: vec![],
+            imports: vec![],
+            adts: vec![],
+            functions: vec![Function {
+                name: "main".to_string(),
+                params: vec![],
+                ret_ty: Ty::I64,
+                body: vec![
+                    Stmt::Let {
+                        name: "a".to_string(),
+                        ty: Ty::I64,
+                        value: Expr::Extern {
+                            symbol: "same_name".to_string(),
+                            args: vec![Expr::IntLit { value: 1, ty: Ty::I64 }],
+                            param_tys: vec![Ty::I64],
+                            variadic_args: vec![],
+                            ty: Ty::I64,
+                        },
+                    },
+                    Stmt::Let {
+                        name: "b".to_string(),
+                        ty: Ty::I64,
+                        value: Expr::Extern {
+                            symbol: "same_name".to_string(),
+                            args: vec![Expr::IntLit { value: 1, ty: Ty::I64 }],
+                            param_tys: vec![Ty::I64],
+                            variadic_args: vec![Expr::FloatLit { value: 2.0, ty: Ty::F64 }],
+                            ty: Ty::I64,
+                        },
+                    },
+                    Stmt::Return { value: Some(Expr::Var { name: "a".to_string(), ty: Ty::I64 }) },
+                ],
+            }],
+        };
+
+        let err = lower_module(&module)
+            .expect_err("calling the same symbol once variadic and once not should be a lower error");
         assert!(matches!(err, LowerError::Unsupported(_)));
         assert!(err.to_string().contains("same_name"));
     }
@@ -2317,6 +2469,7 @@ mod tests {
                             symbol: "puts".to_string(),
                             args: vec![Expr::Var { name: "s".to_string(), ty: Ty::Str }],
                             param_tys: vec![Ty::Str],
+                            variadic_args: vec![],
                             ty: Ty::Unit,
                         },
                     }],

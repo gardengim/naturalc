@@ -1,0 +1,34 @@
+{
+  "name": "main",
+  "exports": [],
+  "imports": [],
+  "functions": [
+    {
+      "name": "main",
+      "params": [],
+      "ret_ty": "i64",
+      "body": [
+        {
+          "kind": "let",
+          "name": "n",
+          "ty": "i64",
+          "value": {
+            "kind": "extern",
+            "symbol": "some_variadic_fn",
+            "args": [],
+            "param_tys": [],
+            "variadic_args": [
+              {
+                "kind": "array_lit",
+                "elements": [ { "kind": "int_lit", "value": 1, "ty": "i64" } ],
+                "ty": { "array": { "elem": "i64", "len": 1 } }
+              }
+            ],
+            "ty": "i64"
+          }
+        },
+        { "kind": "return", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } }
+      ]
+    }
+  ]
+}
