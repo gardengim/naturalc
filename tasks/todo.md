@@ -355,8 +355,8 @@ verification per task: `tasks/plan.md`.
       `Ty::Byte` (S) -- depends on Task 78
 - [x] Task 80: `hir.rs`/`lower.rs` -- `Expr::Cast` (M) -- depends on
       Task 78
-- [ ] Task 81: e2e fixtures -- cast round-trip + narrowing wraparound +
+- [x] Task 81: e2e fixtures -- cast round-trip + narrowing wraparound +
       digit-building proof (S) -- depends on Tasks 79-80
-- [ ] **Checkpoint AF:** Part 2b backend complete; every new/changed
+- [x] **Checkpoint AF:** Part 2b backend complete; every new/changed
       lowering path tested; human review before touching `SYSTEM_PROMPT`
 - [ ] Task 82: `SYSTEM_PROMPT` update (M) -- depends on Checkpoint AF

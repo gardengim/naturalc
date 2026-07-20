@@ -731,6 +731,44 @@ fn alloc_store_load_dealloc_round_trips_a_structured_adt_value() {
 }
 
 #[test]
+fn cast_round_trip_preserves_value_through_byte_and_through_float() {
+    // SPEC.md "Native Primitives, Part 2b": i64 -> byte -> i64 and
+    // i64 -> f64 -> i64 both round-trip a value that fits in i8/f64's
+    // exact-integer range without loss.
+    let Some((stdout, code)) = compile_and_run("cast_round_trip_e2e.nir") else {
+        return;
+    };
+    assert_eq!(stdout, "42\n42");
+    assert_eq!(code, 0);
+}
+
+#[test]
+fn cast_narrowing_i64_to_byte_wraps_rather_than_crashing() {
+    // 300 doesn't fit in i8 (-128..=127) -- truncating cast wraps around
+    // (300 & 0xFF = 44), matching Rust's `as i8`/C's own narrowing
+    // conversion, not a runtime check or a crash.
+    let Some((stdout, code)) = compile_and_run("cast_narrow_wraparound_e2e.nir") else {
+        return;
+    };
+    assert_eq!(stdout, "44");
+    assert_eq!(code, 0);
+}
+
+#[test]
+fn digit_building_via_alloc_cast_store_load_reconstructs_a_multi_digit_number() {
+    // The actual unblock this phase exists for (Part 4b's to_str
+    // relocation): each decimal digit of 429 is computed in i64, offset
+    // by ASCII '0' (48), cast down to byte, and stored into a raw
+    // buffer one byte at a time; reading the bytes back, casting up to
+    // i64, and subtracting 48 recovers the original digits.
+    let Some((stdout, code)) = compile_and_run("cast_digit_building_e2e.nir") else {
+        return;
+    };
+    assert_eq!(stdout, "429");
+    assert_eq!(code, 0);
+}
+
+#[test]
 fn raw_ll_input_paired_with_a_skeleton_compiles_links_and_runs_correctly() {
     // SPEC.md "Native Primitives, Part 5": `raw_ir_helper.ll` is
     // already-lowered IR (never parsed as HIR, never passed through

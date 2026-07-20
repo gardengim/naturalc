@@ -1,0 +1,54 @@
+{
+  "name": "cast_narrow_wraparound_e2e",
+  "imports": [
+    { "name": "print", "params": ["str"], "ret_ty": "unit" }
+  ],
+  "functions": [
+    {
+      "name": "main",
+      "params": [],
+      "ret_ty": "i64",
+      "body": [
+        {
+          "kind": "let",
+          "name": "narrowed",
+          "ty": "byte",
+          "value": {
+            "kind": "cast",
+            "value": { "kind": "int_lit", "value": 300, "ty": "i64" },
+            "to": "byte",
+            "ty": "byte"
+          }
+        },
+        {
+          "kind": "let",
+          "name": "widened_back",
+          "ty": "i64",
+          "value": {
+            "kind": "cast",
+            "value": { "kind": "var", "name": "narrowed", "ty": "byte" },
+            "to": "i64",
+            "ty": "i64"
+          }
+        },
+        {
+          "kind": "expr",
+          "expr": {
+            "kind": "call",
+            "callee": "print",
+            "args": [
+              {
+                "kind": "call",
+                "callee": "to_str",
+                "args": [ { "kind": "var", "name": "widened_back", "ty": "i64" } ],
+                "ty": "str"
+              }
+            ],
+            "ty": "unit"
+          }
+        },
+        { "kind": "return", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } }
+      ]
+    }
+  ]
+}
