@@ -4380,10 +4380,10 @@ clarity as `Str` (both are LLVM `ptr`), just never added because
 `Ty::Ptr` (Part 2) postdates `Expr::Extern` (Part 1).
 
 **Acceptance criteria:**
-- [ ] `Ty::Ptr` is accepted as an `Expr::Extern` param type and return
+- [x] `Ty::Ptr` is accepted as an `Expr::Extern` param type and return
       type -- a test extending the existing extern-type-restriction
       coverage with a `Ptr` case
-- [ ] `cargo test` offline-green; clippy clean
+- [x] `cargo test` offline-green; clippy clean
 
 **Dependencies:** None.
 **Files likely touched:** `src/hir.rs`, `tests/hir_validate.rs`.

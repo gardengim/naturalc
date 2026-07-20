@@ -373,7 +373,7 @@ compiler into `lib/std/string.nir` (`int_to_str`/`float_to_str`/
 `bool_to_str`), removing `TO_STR_INTRINSIC` entirely. Details,
 acceptance criteria, and verification per task: `tasks/plan.md`.
 
-- [ ] Task 83: `hir.rs` -- widen `is_extern_representable` to include
+- [x] Task 83: `hir.rs` -- widen `is_extern_representable` to include
       `Ty::Ptr` (S)
 - [ ] Task 84: `hir.rs`/`lower.rs` -- widen `Expr::Cast` to accept
       `Ptr<->Str` (S)

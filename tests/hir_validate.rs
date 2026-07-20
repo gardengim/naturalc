@@ -676,6 +676,16 @@ fn extern_with_an_array_param_type_is_a_semantic_error() {
 }
 
 #[test]
+fn extern_with_a_ptr_param_and_return_type_parses_and_validates() {
+    // SPEC.md "Native Primitives, Part 1b": Ty::Ptr postdates
+    // Expr::Extern -- it has the same C ABI clarity as Str (both are
+    // LLVM `ptr`) and was simply never added to the representable-type
+    // list until now.
+    let json = fixture("extern_ptr_representable.nir");
+    hir::parse_module(&json).expect("a ptr param/return extern call should validate");
+}
+
+#[test]
 fn neg_on_a_bool_operand_is_a_semantic_error() {
     let json = fixture("malformed_neg_on_bool.nir");
     let err = hir::parse_module(&json).expect_err("neg on a bool operand should fail validation");

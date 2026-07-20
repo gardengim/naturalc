@@ -1637,13 +1637,13 @@ fn validate_expr(
             for param_ty in param_tys {
                 if !is_extern_representable(param_ty) || *param_ty == Ty::Unit {
                     return Err(HirError::Semantic(format!(
-                        "in function `{in_function}`: extern call parameter type {param_ty:?} is not representable across the extern boundary (only i64, f64, bool, str are allowed)"
+                        "in function `{in_function}`: extern call parameter type {param_ty:?} is not representable across the extern boundary (only i64, f64, bool, str, ptr are allowed)"
                     )));
                 }
             }
             if !is_extern_representable(ty) {
                 return Err(HirError::Semantic(format!(
-                    "in function `{in_function}`: extern call return type {ty:?} is not representable across the extern boundary (only i64, f64, bool, str, unit are allowed)"
+                    "in function `{in_function}`: extern call return type {ty:?} is not representable across the extern boundary (only i64, f64, bool, str, unit, ptr are allowed)"
                 )));
             }
             Ok(())
@@ -1735,6 +1735,6 @@ fn is_load_store_representable(ty: &Ty) -> bool {
 /// (checked separately by the `Expr::Extern` validation arm above, which
 /// rejects it inside `param_tys`).
 fn is_extern_representable(ty: &Ty) -> bool {
-    matches!(ty, Ty::I64 | Ty::F64 | Ty::Bool | Ty::Str | Ty::Unit)
+    matches!(ty, Ty::I64 | Ty::F64 | Ty::Bool | Ty::Str | Ty::Unit | Ty::Ptr)
 }
 

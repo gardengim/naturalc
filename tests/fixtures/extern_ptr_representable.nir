@@ -1,0 +1,37 @@
+{
+  "name": "main",
+  "exports": [],
+  "imports": [],
+  "functions": [
+    {
+      "name": "main",
+      "params": [],
+      "ret_ty": "i64",
+      "body": [
+        {
+          "kind": "let",
+          "name": "p",
+          "ty": "ptr",
+          "value": { "kind": "alloc", "size": { "kind": "int_lit", "value": 8, "ty": "i64" }, "ty": "ptr" }
+        },
+        {
+          "kind": "let",
+          "name": "q",
+          "ty": "ptr",
+          "value": {
+            "kind": "extern",
+            "symbol": "identity_ptr",
+            "args": [ { "kind": "var", "name": "p", "ty": "ptr" } ],
+            "param_tys": ["ptr"],
+            "ty": "ptr"
+          }
+        },
+        {
+          "kind": "expr",
+          "expr": { "kind": "call", "callee": "dealloc", "args": [ { "kind": "var", "name": "q", "ty": "ptr" } ], "ty": "unit" }
+        },
+        { "kind": "return", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } }
+      ]
+    }
+  ]
+}
