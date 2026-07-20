@@ -578,11 +578,33 @@ const ANTHROPIC_MAX_TOKENS: u32 = 16000;
 struct MessagesRequest<'a> {
     model: &'a str,
     max_tokens: u32,
-    system: &'a str,
+    system: Vec<SystemBlock<'a>>,
     thinking: ThinkingConfig<'a>,
     #[serde(skip_serializing_if = "Option::is_none")]
     output_config: Option<OutputConfig<'a>>,
     messages: Vec<MessageParam<'a>>,
+}
+
+/// `system` as a one-element content-block array (rather than a plain
+/// string) specifically to attach `cache_control` -- `SYSTEM_PROMPT` is
+/// identical on every call this frontend ever makes (skeleton, body,
+/// every semantic-repair retry), so marking it `"ephemeral"` lets
+/// Anthropic serve it from cache instead of re-processing it as fresh
+/// input tokens each time. Unlike OpenAI/Gemini (both cache an identical
+/// prompt prefix automatically, no request change needed), Anthropic's
+/// prompt caching is opt-in via this field.
+#[derive(Serialize)]
+struct SystemBlock<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    text: &'a str,
+    cache_control: CacheControl,
+}
+
+#[derive(Serialize)]
+struct CacheControl {
+    #[serde(rename = "type")]
+    kind: &'static str,
 }
 
 #[derive(Serialize)]
@@ -685,7 +707,11 @@ impl GenericFrontend {
         let request = MessagesRequest {
             model: &self.model,
             max_tokens: ANTHROPIC_MAX_TOKENS,
-            system: SYSTEM_PROMPT,
+            system: vec![SystemBlock {
+                kind: "text",
+                text: SYSTEM_PROMPT,
+                cache_control: CacheControl { kind: "ephemeral" },
+            }],
             thinking,
             output_config,
             messages: vec![MessageParam { role: "user", content: user_message }],
@@ -1259,7 +1285,11 @@ mod tests {
         let request = MessagesRequest {
             model: "claude-opus-4-5",
             max_tokens: ANTHROPIC_MAX_TOKENS,
-            system: "system prompt",
+            system: vec![SystemBlock {
+                kind: "text",
+                text: "system prompt",
+                cache_control: CacheControl { kind: "ephemeral" },
+            }],
             thinking,
             output_config,
             messages: vec![MessageParam { role: "user", content: "hello" }],
@@ -1279,7 +1309,11 @@ mod tests {
         let request = MessagesRequest {
             model: "claude-opus-4-8",
             max_tokens: ANTHROPIC_MAX_TOKENS,
-            system: "system prompt",
+            system: vec![SystemBlock {
+                kind: "text",
+                text: "system prompt",
+                cache_control: CacheControl { kind: "ephemeral" },
+            }],
             thinking,
             output_config,
             messages: vec![MessageParam { role: "user", content: "hello" }],
@@ -1305,7 +1339,11 @@ mod tests {
         let request = MessagesRequest {
             model: "claude-opus-4-8",
             max_tokens: ANTHROPIC_MAX_TOKENS,
-            system: "system prompt",
+            system: vec![SystemBlock {
+                kind: "text",
+                text: "system prompt",
+                cache_control: CacheControl { kind: "ephemeral" },
+            }],
             thinking: ThinkingConfig { kind: "adaptive", budget_tokens: None },
             output_config: None,
             messages: vec![MessageParam { role: "user", content: "hello" }],
@@ -1324,7 +1362,11 @@ mod tests {
         let request = MessagesRequest {
             model: "claude-opus-4-8",
             max_tokens: ANTHROPIC_MAX_TOKENS,
-            system: "system prompt",
+            system: vec![SystemBlock {
+                kind: "text",
+                text: "system prompt",
+                cache_control: CacheControl { kind: "ephemeral" },
+            }],
             thinking: ThinkingConfig { kind: "adaptive", budget_tokens: None },
             output_config: None,
             messages: vec![MessageParam { role: "user", content: "hello" }],
@@ -1334,11 +1376,38 @@ mod tests {
     }
 
     #[test]
+    fn anthropic_system_prompt_carries_ephemeral_cache_control() {
+        // SYSTEM_PROMPT is identical on every call this frontend ever
+        // makes -- marking it "ephemeral" lets Anthropic serve it from
+        // cache instead of reprocessing it as fresh input tokens each time.
+        let request = MessagesRequest {
+            model: "claude-opus-4-8",
+            max_tokens: ANTHROPIC_MAX_TOKENS,
+            system: vec![SystemBlock {
+                kind: "text",
+                text: "system prompt",
+                cache_control: CacheControl { kind: "ephemeral" },
+            }],
+            thinking: ThinkingConfig { kind: "adaptive", budget_tokens: None },
+            output_config: None,
+            messages: vec![MessageParam { role: "user", content: "hello" }],
+        };
+        let json: serde_json::Value = serde_json::to_value(&request).unwrap();
+        assert_eq!(json["system"][0]["type"], "text");
+        assert_eq!(json["system"][0]["text"], "system prompt");
+        assert_eq!(json["system"][0]["cache_control"]["type"], "ephemeral");
+    }
+
+    #[test]
     fn anthropic_output_config_effort_is_included_in_the_request_when_set() {
         let request = MessagesRequest {
             model: "claude-opus-4-8",
             max_tokens: ANTHROPIC_MAX_TOKENS,
-            system: "system prompt",
+            system: vec![SystemBlock {
+                kind: "text",
+                text: "system prompt",
+                cache_control: CacheControl { kind: "ephemeral" },
+            }],
             thinking: ThinkingConfig { kind: "adaptive", budget_tokens: None },
             output_config: Some(OutputConfig { effort: Effort::Low.as_str() }),
             messages: vec![MessageParam { role: "user", content: "hello" }],
@@ -1648,7 +1717,11 @@ mod tests {
         let request = MessagesRequest {
             model: &frontend.model,
             max_tokens: ANTHROPIC_MAX_TOKENS,
-            system: "system prompt",
+            system: vec![SystemBlock {
+                kind: "text",
+                text: "system prompt",
+                cache_control: CacheControl { kind: "ephemeral" },
+            }],
             thinking,
             output_config,
             messages: vec![MessageParam { role: "user", content: "hello" }],

@@ -1036,6 +1036,75 @@ functions), `src/frontend/openai.rs` (delegates to the shared functions),
 `build_frontend`, `list_models`), `src/main.rs` (provider-prefix aliases),
 `src/cli.rs` (test coverage for the new `--provider` values).
 
+## Prompt Caching: cut compile time and token usage (Post-MVP, confirmed 2026-07-19)
+
+**Objective:** `SYSTEM_PROMPT` (several KB -- every HIR node kind's schema
+plus dozens of few-shot examples) is sent, byte-identical, on *every*
+frontend call this compiler ever makes -- Pass 1 skeleton, Pass 2 body,
+and every semantic-repair retry. Each provider handles a repeated,
+identical prompt prefix differently; using each one's own mechanism cuts
+both latency and input-token cost on every call after the first, with no
+change to what gets generated.
+
+- **Claude (Anthropic): explicit, opt-in.** Anthropic's prompt caching is
+  not automatic -- it requires marking the cacheable prefix with
+  `cache_control: {"type": "ephemeral"}`. `MessagesRequest.system` changed
+  from a plain string to a one-element content-block array
+  (`[{"type": "text", "text": SYSTEM_PROMPT, "cache_control":
+  {"type": "ephemeral"}}]`) -- the shape Anthropic's Messages API accepts
+  either way, so this is not a breaking wire change, just a more specific
+  one. No `anthropic-beta` header -- prompt caching is GA on the Messages
+  API this project targets, not gated behind a beta flag (unverified
+  against a live call, same "re-verify against live docs" caveat every
+  other wire-shape choice in this codebase already carries).
+- **OpenAI, xAI, Mistral (all `ApiStyle::OpenAiCompatible`): automatic,
+  no request change.** OpenAI's platform (and xAI's/Mistral's, both
+  documented as OpenAI-compatible including this behavior) caches an
+  identical prompt prefix ≥1024 tokens automatically, server-side, keyed
+  on exact prefix match from the start of the request. `SYSTEM_PROMPT` is
+  already the first message (`role: "system"`) and already byte-identical
+  every call, so this already qualifies -- nothing to change here.
+- **Gemini: implicit caching, no request change** for the same reason
+  (Gemini 2.5+ caches a shared, unchanged prefix automatically within a
+  short TTL). Explicit context caching (a separate `CachedContent`
+  resource, created via its own API call, referenced by name, with its
+  own storage/TTL management) is real but meaningfully more complex for
+  a marginal gain over implicit caching for this compiler's call
+  pattern -- not pursued this pass.
+- **Net effect:** only Claude needed an actual code change. The other
+  four providers' caching is already active by construction (an
+  unavoidable side effect of `SYSTEM_PROMPT` already being sent
+  identically, first, every time) -- confirmed by reading each
+  provider's own caching docs, not verified via a live call showing
+  reduced billed input tokens (see Boundaries).
+
+**Acceptance criteria:**
+- [x] Claude's request sends `system` as a content-block array with
+      `cache_control: {"type": "ephemeral"}` on the `SYSTEM_PROMPT` block
+- [x] Every existing Anthropic-compatible request-shape test still passes
+      (skeleton, body, repair, effort variants) -- this is a wire-shape
+      change, not a behavior change
+- [x] `cargo test` offline-green; clippy clean
+
+**Boundaries:**
+- **Always:** keep `SYSTEM_PROMPT` itself byte-identical across every
+  call within a run -- any per-call variation in the cached prefix
+  (e.g. interpolating `file` or other per-call data into it) would
+  defeat every provider's caching, explicit or automatic, by breaking
+  the exact-match requirement.
+- **Ask first:** Gemini explicit `CachedContent` (extra API surface,
+  its own lifecycle to manage) -- out of scope this pass, revisit only
+  if implicit caching proves insufficient in practice.
+- **Never:** claim this section's savings are *measured* -- they follow
+  from each provider's own documented caching behavior, not from a live
+  call comparing billed tokens before/after (per this project's
+  boundary: live LLM calls are never made from a tool call; a user-run
+  live check with `-v`'s per-call token usage, comparing a cached vs.
+  uncached run, is the way to actually confirm this on a given account).
+
+**Dependencies:** none. **Files likely touched:** `src/frontend/generic.rs`
+(`MessagesRequest.system`, new `SystemBlock`/`CacheControl` structs).
+
 ## Turing-Complete Core: Primitive Control Flow + Algebraic Data Types (Post-MVP, confirmed 2026-07-17)
 
 **Objective:** two coupled changes, decided together because they share one
