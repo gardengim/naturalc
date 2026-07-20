@@ -342,3 +342,21 @@ Details, acceptance criteria, and verification per task: `tasks/plan.md`.
 - [x] **Checkpoint AE:** all SPEC.md "Native Primitives, Part 2"
       acceptance criteria met; `cargo test` offline-green; clippy clean;
       live check confirmed 2026-07-19 (gemini-2.5-flash)
+
+## Phase 22: Native Primitives, Part 2b -- `Ty::Byte` + general numeric casts (post-MVP; SPEC "Native Primitives, Part 2b", proposed 2026-07-20)
+
+Resolves Open Question 8; unblocks Part 4b. Adds `Ty::Byte` (i8),
+widens `Expr::IntLit`/`BinOp` to accept it, and adds `Expr::Cast` over
+all `I64`/`F64`/`Byte` pairs. Details, acceptance criteria, and
+verification per task: `tasks/plan.md`.
+
+- [ ] Task 78: `hir.rs` -- `Ty::Byte` (S)
+- [ ] Task 79: `hir.rs` -- `Expr::IntLit` + `BinOp` widen to accept
+      `Ty::Byte` (S) -- depends on Task 78
+- [ ] Task 80: `hir.rs`/`lower.rs` -- `Expr::Cast` (M) -- depends on
+      Task 78
+- [ ] Task 81: e2e fixtures -- cast round-trip + narrowing wraparound +
+      digit-building proof (S) -- depends on Tasks 79-80
+- [ ] **Checkpoint AF:** Part 2b backend complete; every new/changed
+      lowering path tested; human review before touching `SYSTEM_PROMPT`
+- [ ] Task 82: `SYSTEM_PROMPT` update (M) -- depends on Checkpoint AF

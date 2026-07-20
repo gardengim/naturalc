@@ -2348,8 +2348,8 @@ phase's acceptance criteria.
 
 **Dependencies:** none new (builds on existing `dealloc`/`Expr::Extern`-
 style validation patterns). Blocks Part 3 (`unique`/`shared` reference
-kinds) and, together with a still-undesigned byte-access follow-up, Part
-4b. **Files likely touched:** `src/hir.rs` (`Ty::Ptr`, `Expr::Alloc`,
+kinds) and, via Part 2b (`Ty::Byte` + casts, below), Part 4b. **Files
+likely touched:** `src/hir.rs` (`Ty::Ptr`, `Expr::Alloc`,
 `Expr::Load`, `Stmt::Store`, `dealloc`'s widened validation),
 `src/lower.rs` (byte-size-of-`Ty` helper, `Alloc`/`Load`/`Store`
 codegen, `dealloc`'s raw-pointer path), `src/frontend/prompt.rs` (new
@@ -2396,7 +2396,7 @@ today. Smallest of the print/exit/to_str migration -- both are already
   own spec is written.
 
 **Boundaries:** does *not* relocate `to_str`/`concat` out of the compiler
-(Part 4b, blocked on Part 2) -- `to_str` stays a hand-lowered intrinsic
+(Part 4b, blocked on Part 2b) -- `to_str` stays a hand-lowered intrinsic
 this phase, only its result-materialization and call-site restriction
 change. Does *not* touch `free`/`Box`/`Owned` (never migrates -- see
 "`core` vs `std`" above). Does not touch `Expr::Extern`'s type-restriction
@@ -2418,7 +2418,113 @@ instead), `lib/std/io.nir`, `lib/std/process.nir` (new), every
 mechanical surface -- roughly half the fixture corpus at time of
 writing).
 
-## Native Primitives, Part 4b: relocate `to_str`/string ops into `std` (Proposed, blocked on Part 2)
+## Native Primitives, Part 2b: `Ty::Byte` + general numeric casts (Proposed, unblocked -- Part 2 shipped as of Checkpoint AE)
+
+**Objective:** resolve Open Question 8 — Part 2 shipped `alloc`/`load`/
+`store` without a byte-sized scalar type, leaving Part 4b's `to_str`
+(building a decimal string one ASCII digit at a time) unimplementable in
+naturalc source. This phase adds the smallest scalar-type + conversion
+surface that unblocks it: an `i8`-width `Ty::Byte`, and a general
+`Expr::Cast` covering all `I64`/`F64`/`Byte` pairs (not just the
+`I64<->Byte` pair `to_str` strictly needs — since a cast primitive is
+being added at all, the natural numeric-type lattice is `I64`/`F64`/
+`Byte`, all three, not one arbitrarily privileged pair; see Boundaries
+for what stays out anyway).
+
+- **New `Ty::Byte`** — an `i8`-width signed integer, same tier as
+  `I64`/`F64`/`Bool` (serializes as bare `"byte"`). Representable
+  anywhere those are: function params/return, `let`, array/ADT fields,
+  and — the actual unblock — `Expr::Load`/`Stmt::Store`'s value type and
+  `Expr::IntLit`'s declared type.
+- **`Expr::IntLit` widens** to accept `ty: Ty::Byte` (today it hard-
+  requires `Ty::I64`, see `validate_expr`'s `*ty != Ty::I64` check). A
+  `Byte`-typed literal's `value` must fit `i8`'s range (`-128..=127`) —
+  checked at validate time, same "malformed input fails loudly" posture
+  as every other HIR check, not deferred to a wrapping/UB runtime
+  truncation.
+- **`BinOp` widens to accept `Byte` operands** for `Add`/`Sub`/`Mul`/
+  `Div`/`Rem` and the comparison operators (`Eq`..`Ge`) — same rule
+  already in force for `I64`/`F64` (`validate_expr`'s
+  `matches!(lhs_ty, Ty::I64 | Ty::F64)` check widens to also match
+  `Ty::Byte`; operands must still be the *same* type, no implicit
+  promotion — adding an `I64` and a `Byte` is a type error, cast one
+  side explicitly first).
+- **New `Expr::Cast { value: Box<Expr>, to: Ty, ty: Ty }`** — converts
+  `value` to type `to`; the expression's own type (`ty`) must equal
+  `to`. Restricted this phase to the 6 directed pairs among `{I64, F64,
+  Byte}` (`I64->F64`, `F64->I64`, `I64->Byte`, `Byte->I64`, `F64->Byte`,
+  `Byte->F64`) plus the identity pairs are rejected as a semantic error
+  (casting a type to itself is pointless — write the value directly).
+  Any other `value`/`to` pair (e.g. `Bool`, `Str`, `Ptr`, `Adt`) is a
+  semantic error naming both types, same pattern as `Expr::Extern`'s
+  restricted-type errors. Lowering:
+  - `I64<->F64`: LLVM `sitofp`/`fptosi` (matches existing signed-integer
+    convention, no unsigned path introduced).
+  - `I64->Byte`/`F64->Byte`: `trunc`/`fptosi` directly to `i8` — this is
+    a **narrowing, truncating** cast (values outside `i8`'s range wrap,
+    same as Rust's `as i8` and C's implicit narrowing conversion; not
+    checked at runtime, matching this project's existing "unchecked
+    where the target language itself is unchecked" posture for native-
+    primitive-tier operations, contrast with `hir::validate`'s
+    compile-time checks on literals).
+  - `Byte->I64`/`Byte->F64`: LLVM `sext`/`sitofp` (sign-extending, since
+    `Byte` is signed).
+
+**Acceptance criteria:**
+- `Ty::Byte` parses/round-trips as `"byte"`; representable everywhere
+  `I64`/`F64`/`Bool` already are.
+- `Expr::IntLit` with `ty: Ty::Byte` validates when `value` fits
+  `-128..=127`; an out-of-range value is a distinct semantic error.
+- `BinOp`'s arithmetic and comparison operators accept `Byte` operands
+  under the same same-type rule as `I64`/`F64`; a lowering test per
+  operator for `Byte`.
+- `Expr::Cast` validates all 6 supported directed pairs, rejects same-
+  type casts and any pair involving `Bool`/`Str`/`Ptr`/`Array`/`Adt`/
+  `Unit`/`Box`/`Owned`, each with its own error-message test.
+- `lower.rs` emits correct IR for all 6 supported casts — a round-trip
+  fixture (`I64` -> `Byte` -> `I64`, and `I64` -> `F64` -> `I64`) proves
+  the non-narrowing directions preserve value; a narrowing-cast fixture
+  (e.g. `300i64 -> Byte`) proves the documented wraparound, not a crash.
+- `Expr::Load`/`Stmt::Store` accept `Ty::Byte` as a value type (already
+  generic over "any representable type except `Unit`/`Box`/`Owned`" —
+  this is mostly a byte-size-of-`Ty` table entry in `lower.rs`, not new
+  codegen shape).
+- `SYSTEM_PROMPT` documents `Ty::Byte`, `Expr::Cast`, and the widened
+  `IntLit`/`BinOp` acceptance, with few-shot examples; prompt/schema
+  sync tests extended (no-wildcard-match pattern).
+- An e2e fixture builds a decimal string for a multi-digit `I64` one
+  ASCII byte at a time via `alloc`/`Cast`/`store`, proving Part 4b's
+  actual blocking need is satisfiable — this fixture is the acceptance
+  proof for this phase, not Part 4b's own (Part 4b still separately
+  relocates `to_str`'s *implementation* to use it).
+- `cargo test` offline-green; clippy clean.
+
+**Boundaries specific to this feature:**
+- **Always:** validate `Cast`/`IntLit`'s type and range before
+  lowering, same "never let a type mismatch reach LLVM IR generation"
+  posture as every other node kind.
+- **Ask first:** widening `Expr::Cast` to any pair involving `Bool`
+  (e.g. `Bool<->I64`, a common convenience in other languages) or `Ptr`
+  (pointer-integer casts) — real, separate design questions, not
+  silently bundled here since they touch different safety
+  considerations (`Bool`'s two-state invariant; `Ptr`'s already-
+  unchecked-but-opaque status). `Byte` arithmetic overflow behavior
+  (wrap vs. trap) if it ever needs to diverge from `I64`/`F64`'s
+  current (unspecified-at-HIR-level, LLVM-default) behavior.
+- **Never:** let `Cast` become a silent reinterpret/bitcast escape hatch
+  between unrelated types (e.g. `Str<->Ptr`) — every supported pair is
+  a genuine numeric conversion with defined semantics, not a type-
+  system bypass.
+
+**Dependencies:** Part 2 (`Ty::Ptr`/`alloc`/`load`/`store`, for the
+e2e fixture's `Load`/`Store` use and for the byte-size-of-`Ty` table
+this phase's `Byte` entry extends). Unblocks Part 4b. **Files likely
+touched:** `src/hir.rs` (`Ty::Byte`, `Expr::Cast`, `IntLit`/`BinOp`
+widening), `src/lower.rs` (byte-size table entry, cast codegen),
+`src/frontend/prompt.rs`, `tests/fixtures/*`, `tests/hir_validate.rs`,
+`tests/e2e_backend.rs`.
+
+## Native Primitives, Part 4b: relocate `to_str`/string ops into `std` (Proposed, blocked on Part 2b)
 
 **Objective:** move `to_str`'s *implementation* (real as of Part 4a, but
 still hand-lowered Rust codegen inside `lower.rs`, same tier as `Box`'s
@@ -2427,16 +2533,14 @@ still hand-lowered Rust codegen inside `lower.rs`, same tier as `Box`'s
 naturalc, not compiler-hardcoded, per the project's direction that string
 handling is a native language capability rather than a libc pass-through.
 This is a *relocation* of already-working logic, not inventing string
-ops from scratch (Part 4a did that part). Blocked on **Part 2** landing
-first, and, as of Part 2's own spec, on more than that: a
-naturalc-source implementation needs byte-level (sub-`i64`) writes to
-build a decimal string one ASCII digit at a time, which Part 2
-explicitly does not add (see Part 2's "Scope note" -- it ships raw
-`alloc`/`load`/`store` for `I64`/`F64`/`Bool`/`Ptr`/`Str`/`Array`/`Adt`,
-not a byte-sized type). This phase is blocked on Part 2 **and** a
-still-undesigned byte-access follow-up on top of it. Once both exist,
-`std`'s `to_str` calls them internally (and calls `dealloc` where it
-needs to) exactly like any user file could, without redefining either;
+ops from scratch (Part 4a did that part). Blocked on **Part 2b**
+(`Ty::Byte` + `Expr::Cast`, above) -- a naturalc-source implementation
+needs byte-level (sub-`i64`) writes to build a decimal string one ASCII
+digit at a time, which Part 2 alone doesn't provide (see Part 2's "Scope
+note" -- it ships raw `alloc`/`load`/`store` for `I64`/`F64`/`Bool`/
+`Ptr`/`Str`/`Array`/`Adt`, not a byte-sized type). Once Part 2b lands,
+`std`'s `to_str` calls `alloc`/`Cast`/`store`/`dealloc` internally
+exactly like any user file could, without redefining any of them;
 `TO_STR_INTRINSIC` is removed from `hir.rs`/`lower.rs` once the `std`
 replacement is proven equivalent.
 
@@ -2653,12 +2757,10 @@ all remain post-MVP — none are part of the MVP Success Criteria below.
    5" precompiled `.ll`'s paired `ModuleSkeleton` file get its own
    distinct extension, or share plain `.nir` with a full `Module`? Left
    open until Part 5's own spec is written.
-8. **Byte-level memory access:** "Native Primitives, Part 2" deliberately
-   ships without a byte-sized scalar type, leaving Part 4b
-   (`to_str`/string ops as real `std` functions) still blocked after
-   Part 2 lands. A `Ty::Byte`/i8-access extension (or equivalent) is
-   needed on top of Part 2 before Part 4b is unblockable. Left open
-   until that follow-up gets its own spec.
+8. ~~**Byte-level memory access:**~~ -- **resolved 2026-07-20:** see
+   "Native Primitives, Part 2b" above -- `Ty::Byte` (i8) plus a general
+   `Expr::Cast` over `{I64, F64, Byte}`. Unblocks Part 4b once Part 2b
+   lands.
 9. **`sizeof(Ty)` as an HIR-level primitive:** Part 2's raw `alloc(size)`
    takes an explicit byte count picked by the caller -- there is no way
    for naturalc source to ask the compiler "how many bytes is one

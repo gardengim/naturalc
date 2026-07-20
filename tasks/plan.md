@@ -4150,6 +4150,204 @@ vectors already extended in Tasks 72-74.
 
 ---
 
+## Phase 22: Native Primitives, Part 2b -- `Ty::Byte` + general numeric casts (post-MVP; SPEC "Native Primitives, Part 2b", proposed 2026-07-20)
+
+Resolves Open Question 8, unblocking Part 4b. Adds `Ty::Byte` (i8-width
+signed integer), widens `Expr::IntLit` (range-checked literals) and
+`BinOp` (arithmetic + comparison) to accept it, and adds a new
+`Expr::Cast` node covering all 6 directed pairs among `{I64, F64,
+Byte}`. Not in scope: `UnaryOp::Neg` on `Byte` (SPEC doesn't call for
+it), `Cast` pairs involving `Bool`/`Ptr`, and Part 4b itself (separate
+phase, unblocked by this one but not done by it). Back-end-before-
+front-end, same discipline as every prior phase. Details, acceptance
+criteria, and boundaries per task: `SPEC.md`'s "Native Primitives, Part
+2b" section.
+
+## Task 78: `hir.rs` -- `Ty::Byte`
+
+**Description:** New `Ty::Byte` variant, `i8`-width signed integer,
+serializing as the bare string `"byte"` (unit-variant convention, same
+tier as `I64`/`F64`/`Bool`). Representable everywhere any other scalar
+`Ty` already is (function params/return, `let`, array element, ADT
+field) -- adding the variant is enough, since every existing
+`Ty`-generic check works structurally, same as `Ty::Ptr` in Task 72.
+
+**Known forced fan-out (per Task 72's precedent -- `prompt.rs`/
+`lower.rs` have no-wildcard matches over `Ty`):** this task will not
+compile clean until `lower.rs`'s `map_ty` (LLVM `i8`) and byte-size
+table (1 byte) and `prompt.rs`'s `ty_kind_name`/doc-string list also add
+`Ty::Byte` -- do this in the same commit, not deferred to Task 82,
+matching how Task 72 actually landed.
+
+**Acceptance criteria:**
+- [ ] `Ty::Byte` parses/round-trips as the bare string `"byte"`
+- [ ] A function param/return, `let` binding, array element, and ADT
+      field typed `Ty::Byte` all parse and validate successfully
+- [ ] `lower.rs` maps `Ty::Byte` to LLVM `i8` with byte-size 1 (used by
+      the existing ADT-packing/`Load`/`Store` size logic -- no new
+      codegen shape, just a new entry in existing tables)
+- [ ] `cargo test` offline-green; clippy clean
+
+**Dependencies:** None.
+**Files likely touched:** `src/hir.rs`, `src/lower.rs`,
+`src/frontend/prompt.rs`, `tests/hir_validate.rs`.
+**Estimated scope:** S
+
+---
+
+## Task 79: `hir.rs` -- `Expr::IntLit` + `BinOp` widen to accept `Ty::Byte`
+
+**Description:** Two small, mechanical widenings bundled as one
+vertical slice ("`Byte` values can be created and computed with"), same
+pairing rationale Task 74 used for `Load`+`Store`:
+- `Expr::IntLit`'s existing `*ty != Ty::I64` hard check (`validate_expr`)
+  widens to also accept `ty: Ty::Byte`, with a **range check**: a
+  `Byte`-typed literal's `value` must fit `-128..=127`, checked at
+  validate time (own semantic error, not a runtime truncation).
+- `BinOp`'s arithmetic (`Add`/`Sub`/`Mul`/`Div`/`Rem`) and comparison
+  (`Eq`/`Ne`/`Lt`/`Le`/`Gt`/`Ge`) groups' `matches!(lhs_ty, Ty::I64 |
+  Ty::F64)` checks widen to also match `Ty::Byte`. The existing
+  same-type-operand rule (`lhs_ty != rhs_ty` rejected before the op-kind
+  match even runs) is untouched -- no implicit `I64`/`Byte` promotion,
+  cast one side explicitly first (Task 80).
+
+**Acceptance criteria:**
+- [ ] `Expr::IntLit { ty: Ty::Byte, value }` validates when `value` fits
+      `-128..=127`; an out-of-range value is a distinct semantic error
+      with its own malformed-fixture test
+- [ ] Each arithmetic `BinOp` and each comparison `BinOp` validates for
+      two `Byte`-typed operands, producing `Byte` (arithmetic) or `Bool`
+      (comparison) -- a lowering test per operator group for `Byte`
+      (mirrors the existing `I64`/`F64` operator tests, not one test per
+      individual operator)
+- [ ] Mismatched-type `Byte`/`I64` operands still rejected (existing
+      check, prove it still fires for this new type combination)
+- [ ] `cargo test` offline-green; clippy clean
+
+**Dependencies:** Task 78.
+**Files likely touched:** `src/hir.rs`, `src/lower.rs`,
+`tests/hir_validate.rs`, `tests/fixtures/*`.
+**Estimated scope:** S
+
+---
+
+## Task 80: `hir.rs`/`lower.rs` -- `Expr::Cast`
+
+**Description:** New `Expr::Cast { value: Box<Expr>, to: Ty, ty: Ty }`
+node (the `ty` field always validated to equal `to`, same redundant-but-
+checked pattern `IntLit`/`Alloc` already use, per Task 73's precedent).
+Validates exactly the 6 directed pairs among `{I64, F64, Byte}`:
+`I64->F64`, `F64->I64`, `I64->Byte`, `Byte->I64`, `F64->Byte`,
+`Byte->F64`. Same-type casts (`I64->I64` etc.) and any pair touching
+`Bool`/`Str`/`Ptr`/`Array`/`Adt`/`Unit`/`Box`/`Owned` are semantic
+errors naming both types, same pattern as `Expr::Extern`'s restricted-
+type errors.
+
+Lowering, per SPEC.md's table:
+- `I64<->F64`: LLVM `sitofp`/`fptosi`.
+- `I64->Byte`/`F64->Byte`: `trunc`/`fptosi` to `i8` (narrowing,
+  truncating -- documented wraparound, not a runtime check).
+- `Byte->I64`/`Byte->F64`: `sext`/`sitofp` (sign-extending).
+
+**Acceptance criteria:**
+- [ ] `Expr::Cast` validates all 6 supported directed pairs
+- [ ] Same-type cast is a semantic error, with its own malformed-fixture
+      test
+- [ ] Each rejected type (`Bool`, `Str`, `Ptr`, `Array`, `Adt`, `Unit`,
+      `Box`, `Owned`) as either `value`'s type or `to` produces its own
+      distinct semantic error -- at least one concrete test per excluded
+      type is required
+- [ ] `lower.rs` emits correct IR for all 6 supported casts -- at least
+      one lowering test per pair (asserting on `.ll` text for the
+      correct LLVM instruction: `sitofp`/`fptosi`/`trunc`/`sext`)
+- [ ] `cargo test` offline-green; clippy clean
+
+**Dependencies:** Task 78 (needs `Ty::Byte` to exist for 4 of the 6
+pairs; `I64<->F64` doesn't strictly need it, but splitting the node
+kind across two tasks isn't worth it for 2 of 6 pairs).
+**Files likely touched:** `src/hir.rs`, `src/lower.rs`,
+`tests/hir_validate.rs`, `tests/fixtures/*`.
+**Estimated scope:** M
+
+---
+
+## Task 81: e2e fixtures -- cast round-trip + narrowing wraparound + digit-building proof
+
+**Description:** Three offline hand-written HIR fixtures proving the
+whole feature works together, same "vertical-slice gate before
+`SYSTEM_PROMPT`" role Task 76's alloc/store/load/dealloc fixture played
+for Part 2:
+1. **Round-trip, non-narrowing:** `I64 -> Byte -> I64` and
+   `I64 -> F64 -> I64` each preserve the original value (printed,
+   compared).
+2. **Narrowing wraparound:** an `I64` value outside `i8`'s range (e.g.
+   `300`) cast to `Byte` produces the documented wraparound result, not
+   a crash -- proves Task 80's "unchecked, matches Rust's `as i8`"
+   boundary is real, not just documented.
+3. **Digit-building proof (the actual unblock):** builds a multi-digit
+   decimal string for an `I64` value one ASCII byte at a time via
+   `alloc`/`Cast`/`store` (compute digit via `%`/`/` in `I64`, `+ 48`,
+   `Cast` to `Byte`, `store` at an offset), then reads it back and
+   prints it -- this is the acceptance proof that Part 4b's actual
+   blocking need is satisfiable; Part 4b's own phase still separately
+   relocates `to_str`'s implementation to use this pattern for real.
+
+**Acceptance criteria:**
+- [ ] Round-trip fixture(s) pass for both non-narrowing pairs
+- [ ] Narrowing-wraparound fixture passes with the documented (not
+      crashing) result
+- [ ] Digit-building fixture builds and prints a known multi-digit
+      number's correct decimal string via `alloc`/`Cast`/`store`/`load`
+- [ ] `cargo test` offline-green; clippy clean
+
+**Dependencies:** Tasks 79, 80 (needs Byte literals/arithmetic and
+Cast); Part 2's `alloc`/`load`/`store` (already shipped, Checkpoint AE).
+**Files likely touched:** `tests/fixtures/*.nir` (new),
+`tests/e2e_backend.rs`.
+**Estimated scope:** S
+
+---
+
+## Checkpoint AF: Native Primitives Part 2b backend complete
+
+- [ ] All of Tasks 78-81's acceptance criteria checked off
+- [ ] `cargo test` offline-green; clippy clean
+- [ ] Every new/changed lowering path (`Ty::Byte`'s codegen mapping,
+      `Byte`-typed `BinOp`s, all 6 `Cast` pairs) has a dedicated test --
+      no lowering path ships untested, same bar as Checkpoint AD
+- [ ] Human review before touching `SYSTEM_PROMPT`
+
+---
+
+## Task 82: `SYSTEM_PROMPT` update for `Ty::Byte`/`Expr::Cast`/widened `IntLit`/`BinOp`
+
+**Description:** Document `Ty::Byte`'s shape and range, `Expr::Cast`'s 6
+supported pairs (and that other pairs are rejected), and the widened
+`IntLit`/`BinOp` acceptance, in `src/frontend/prompt.rs`'s
+`SYSTEM_PROMPT` -- same depth as Part 2's `Ty::Ptr`/`Expr::Alloc`
+documentation. `prompt.rs`'s no-wildcard matches over `Ty`/`Expr` force
+this to compile-fail until `Ty::Byte` and `Expr::Cast` are both covered
+-- most of that forcing was already satisfied by Tasks 78/80's own
+no-wildcard-match fan-out (per Task 72's precedent, expect the core doc
+lines to already exist going into this task); this task's real
+remaining work is the fuller few-shot-example pass, same role Task 77
+played for Part 2.
+
+**Acceptance criteria:**
+- [ ] `SYSTEM_PROMPT` documents `Ty::Byte`, `Expr::Cast`'s full pair
+      table, and the widened `IntLit`/`BinOp` acceptance
+- [ ] At least one few-shot example exercises `alloc`/`Cast`/`store`
+      together (the digit-building pattern from Task 81)
+- [ ] `prompt.rs`'s no-wildcard-match tests pass for `Ty::Byte` and
+      `Expr::Cast`
+- [ ] `cargo test` offline-green; clippy clean
+
+**Dependencies:** Checkpoint AF.
+**Files likely touched:** `src/frontend/prompt.rs`.
+**Estimated scope:** M
+
+---
+
 ## Risks and Mitigations
 
 **Biggest open risk: prompt engineering and LLM usage optimization.** Every
