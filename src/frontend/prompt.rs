@@ -576,6 +576,35 @@ Example -- input: "Manually allocate 8 raw bytes, write the number 99 into them,
   }
 }
 
+Example -- input: "Write the single digit 7 into one raw allocated byte as its ASCII character code, then read it back, convert it back to the digit 7, and print it." (shows "alloc"/"cast"/"store"/"load"/"dealloc" together -- computing an ASCII byte value in "i64" math, narrowing it to "byte" with "cast" right before the "store", then widening the loaded "byte" back to "i64" with "cast" to keep computing with it; this is exactly the pattern for building a decimal string one digit at a time)
+{
+  "diagnostics": [],
+  "hir": {
+    "name": "main",
+    "exports": [],
+    "imports": [ { "name": "print", "params": [ "str" ], "ret_ty": "unit" } ],
+    "functions": [
+      {
+        "name": "main",
+        "params": [],
+        "ret_ty": "i64",
+        "body": [
+          { "kind": "let", "name": "digit", "ty": "i64", "value": { "kind": "int_lit", "value": 7, "ty": "i64" } },
+          { "kind": "let", "name": "ascii", "ty": "i64", "value": { "kind": "binary", "op": "add", "lhs": { "kind": "var", "name": "digit", "ty": "i64" }, "rhs": { "kind": "int_lit", "value": 48, "ty": "i64" }, "ty": "i64" } },
+          { "kind": "let", "name": "buf", "ty": "ptr", "value": { "kind": "alloc", "size": { "kind": "int_lit", "value": 1, "ty": "i64" }, "ty": "ptr" } },
+          { "kind": "store", "ptr": { "kind": "var", "name": "buf", "ty": "ptr" }, "offset": { "kind": "int_lit", "value": 0, "ty": "i64" }, "value": { "kind": "cast", "value": { "kind": "var", "name": "ascii", "ty": "i64" }, "to": "byte", "ty": "byte" } },
+          { "kind": "let", "name": "loaded", "ty": "byte", "value": { "kind": "load", "ptr": { "kind": "var", "name": "buf", "ty": "ptr" }, "offset": { "kind": "int_lit", "value": 0, "ty": "i64" }, "ty": "byte" } },
+          { "kind": "let", "name": "back", "ty": "i64", "value": { "kind": "cast", "value": { "kind": "var", "name": "loaded", "ty": "byte" }, "to": "i64", "ty": "i64" } },
+          { "kind": "let", "name": "recovered", "ty": "i64", "value": { "kind": "binary", "op": "sub", "lhs": { "kind": "var", "name": "back", "ty": "i64" }, "rhs": { "kind": "int_lit", "value": 48, "ty": "i64" }, "ty": "i64" } },
+          { "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [ { "kind": "call", "callee": "to_str", "args": [ { "kind": "var", "name": "recovered", "ty": "i64" } ], "ty": "str" } ], "ty": "unit" } },
+          { "kind": "expr", "expr": { "kind": "call", "callee": "dealloc", "args": [ { "kind": "var", "name": "buf", "ty": "ptr" } ], "ty": "unit" } },
+          { "kind": "return", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } }
+        ]
+      }
+    ]
+  }
+}
+
 Example -- input: "A module `math` exports a function `double` that doubles a number." (Pass 1, skeleton-only response for this module -- note "functions" has no "body")
 {
   "diagnostics": [],

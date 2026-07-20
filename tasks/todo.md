@@ -359,4 +359,4 @@ verification per task: `tasks/plan.md`.
       digit-building proof (S) -- depends on Tasks 79-80
 - [x] **Checkpoint AF:** Part 2b backend complete; every new/changed
       lowering path tested; human review before touching `SYSTEM_PROMPT`
-- [ ] Task 82: `SYSTEM_PROMPT` update (M) -- depends on Checkpoint AF
+- [x] Task 82: `SYSTEM_PROMPT` update (M) -- depends on Checkpoint AF

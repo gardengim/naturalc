@@ -4335,13 +4335,22 @@ remaining work is the fuller few-shot-example pass, same role Task 77
 played for Part 2.
 
 **Acceptance criteria:**
-- [ ] `SYSTEM_PROMPT` documents `Ty::Byte`, `Expr::Cast`'s full pair
+- [x] `SYSTEM_PROMPT` documents `Ty::Byte`, `Expr::Cast`'s full pair
       table, and the widened `IntLit`/`BinOp` acceptance
-- [ ] At least one few-shot example exercises `alloc`/`Cast`/`store`
+- [x] At least one few-shot example exercises `alloc`/`Cast`/`store`
       together (the digit-building pattern from Task 81)
-- [ ] `prompt.rs`'s no-wildcard-match tests pass for `Ty::Byte` and
+- [x] `prompt.rs`'s no-wildcard-match tests pass for `Ty::Byte` and
       `Expr::Cast`
-- [ ] `cargo test` offline-green; clippy clean
+- [x] `cargo test` offline-green; clippy clean
+
+**Implementation note:** the core doc lines (`Ty::Byte` in the Ty-string
+list + its own sentence, `"cast"`'s shape/pair table/truncation note)
+already landed in Tasks 78/80, forced by the no-wildcard matches. This
+task's actual remaining work was the few-shot example: a compact
+single-digit alloc/cast/store/load/cast/dealloc walkthrough (write digit
+7's ASCII byte, store it narrowed to `byte`, load it back, widen back to
+`i64`, recover the digit, print it) -- the same round-trip shape as
+Task 81's e2e fixture, small enough to read as a few-shot example.
 
 **Dependencies:** Checkpoint AF.
 **Files likely touched:** `src/frontend/prompt.rs`.
