@@ -3,6 +3,11 @@ name = "naturalc"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
+description = "Natural-language-to-native-binary compiler: an LLM front end lowers plain-English/pseudocode input to typed HIR, a deterministic Rust back end lowers HIR through LLVM into a native executable."
+repository = "https://github.com/gardengim/naturalc"
+readme = "readme.md"
+keywords = ["compiler", "llvm", "llm", "codegen"]
+categories = ["compilers"]
 
 [dependencies]
 clap = { version = "4.6.1", features = ["derive"] }
