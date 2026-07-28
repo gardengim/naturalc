@@ -25,12 +25,6 @@ pub enum LinkError {
     ClangFailed(String),
 }
 
-/// Compile a single module's LLVM IR text to a native executable at
-/// `output` by invoking clang, at optimization level 0.
-pub fn link_ir(ir: &str, output: &Path) -> Result<(), LinkError> {
-    link_modules(&[ir], output)
-}
-
 /// Compile and link several modules' LLVM IR text into one native
 /// executable at `output`, at optimization level 0. Resolves cross-module
 /// symbol references (declared via `declare`/exported via non-`internal`

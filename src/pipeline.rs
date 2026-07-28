@@ -934,7 +934,7 @@ mod tests {
     }
 
     /// Tests asserting a *successful* compile go all the way through
-    /// `link::link_ir`, which shells out to clang. Skip gracefully if it
+    /// `link::link_modules`, which shells out to clang. Skip gracefully if it
     /// isn't on PATH, matching `tests/e2e_backend.rs`'s convention; tests
     /// that only exercise error paths never reach clang and don't need
     /// this gate.
