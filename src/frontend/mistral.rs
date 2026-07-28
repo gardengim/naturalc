@@ -60,8 +60,15 @@ impl MistralFrontend {
         verbose: bool,
         system_prompt: String,
     ) -> Result<Self, FrontendError> {
-        GenericFrontend::from_env(&MISTRAL_SPEC, explicit_key, explicit_model, effort, verbose, system_prompt)
-            .map(Self)
+        GenericFrontend::from_env(
+            &MISTRAL_SPEC,
+            explicit_key,
+            explicit_model,
+            effort,
+            verbose,
+            system_prompt,
+        )
+        .map(Self)
     }
 
     #[cfg(test)]
@@ -85,7 +92,11 @@ impl MistralFrontend {
     /// Dev/test hook: point at a different base URL (e.g. a local stub).
     #[cfg(test)]
     fn with_base_url(api_key: impl Into<String>, base_url: impl Into<String>) -> Self {
-        Self(GenericFrontend::with_base_url(&MISTRAL_SPEC, api_key, base_url))
+        Self(GenericFrontend::with_base_url(
+            &MISTRAL_SPEC,
+            api_key,
+            base_url,
+        ))
     }
 }
 
@@ -116,7 +127,8 @@ impl Frontend for MistralFrontend {
         diagnostics: &[String],
         other_skeletons: &[ModuleSkeleton],
     ) -> Result<SkeletonOutput, FrontendError> {
-        self.0.repair_skeleton(source, file, prior_reply, diagnostics, other_skeletons)
+        self.0
+            .repair_skeleton(source, file, prior_reply, diagnostics, other_skeletons)
     }
 
     fn repair_hir(
@@ -127,7 +139,8 @@ impl Frontend for MistralFrontend {
         prior_reply: &str,
         diagnostics: &[String],
     ) -> Result<FrontendOutput, FrontendError> {
-        self.0.repair_hir(source, file, other_skeletons, prior_reply, diagnostics)
+        self.0
+            .repair_hir(source, file, other_skeletons, prior_reply, diagnostics)
     }
 }
 
@@ -164,9 +177,12 @@ mod tests {
 
     #[test]
     fn effort_override_is_honored() {
-        let frontend =
-            MistralFrontend::from_config(Some("mistral-test".to_string()), None, Some(Effort::High))
-                .expect("should construct");
+        let frontend = MistralFrontend::from_config(
+            Some("mistral-test".to_string()),
+            None,
+            Some(Effort::High),
+        )
+        .expect("should construct");
         assert_eq!(frontend.0.effort, Some(Effort::High));
     }
 

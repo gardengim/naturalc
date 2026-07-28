@@ -177,7 +177,10 @@ mod tests {
     #[test]
     fn repeated_include_dir_flags_parse_in_order() {
         let args = parse(&["input.txt", "-I", "dir1", "-I", "dir2"]);
-        assert_eq!(args.include_dirs, vec![PathBuf::from("dir1"), PathBuf::from("dir2")]);
+        assert_eq!(
+            args.include_dirs,
+            vec![PathBuf::from("dir1"), PathBuf::from("dir2")]
+        );
     }
 
     #[test]
@@ -215,11 +218,26 @@ mod tests {
 
     #[test]
     fn provider_flag_is_parsed() {
-        assert_eq!(parse(&["input.txt", "--provider=claude"]).provider, Some(Provider::Claude));
-        assert_eq!(parse(&["input.txt", "--provider=openai"]).provider, Some(Provider::OpenAI));
-        assert_eq!(parse(&["input.txt", "--provider=gemini"]).provider, Some(Provider::Gemini));
-        assert_eq!(parse(&["input.txt", "--provider=xai"]).provider, Some(Provider::XAI));
-        assert_eq!(parse(&["input.txt", "--provider=mistral"]).provider, Some(Provider::Mistral));
+        assert_eq!(
+            parse(&["input.txt", "--provider=claude"]).provider,
+            Some(Provider::Claude)
+        );
+        assert_eq!(
+            parse(&["input.txt", "--provider=openai"]).provider,
+            Some(Provider::OpenAI)
+        );
+        assert_eq!(
+            parse(&["input.txt", "--provider=gemini"]).provider,
+            Some(Provider::Gemini)
+        );
+        assert_eq!(
+            parse(&["input.txt", "--provider=xai"]).provider,
+            Some(Provider::XAI)
+        );
+        assert_eq!(
+            parse(&["input.txt", "--provider=mistral"]).provider,
+            Some(Provider::Mistral)
+        );
     }
 
     #[test]
@@ -291,17 +309,26 @@ mod tests {
 
     #[test]
     fn list_models_flag_is_parsed_and_needs_no_input_file() {
-        let args =
-            Args::try_parse_from(["naturalc", "--list-models"]).expect("should parse without <INPUT>");
+        let args = Args::try_parse_from(["naturalc", "--list-models"])
+            .expect("should parse without <INPUT>");
         assert!(args.list_models);
         assert!(args.inputs.is_empty());
     }
 
     #[test]
     fn effort_flag_is_parsed() {
-        assert_eq!(parse(&["input.txt", "--effort=low"]).effort, Some(Effort::Low));
-        assert_eq!(parse(&["input.txt", "--effort=medium"]).effort, Some(Effort::Medium));
-        assert_eq!(parse(&["input.txt", "--effort=high"]).effort, Some(Effort::High));
+        assert_eq!(
+            parse(&["input.txt", "--effort=low"]).effort,
+            Some(Effort::Low)
+        );
+        assert_eq!(
+            parse(&["input.txt", "--effort=medium"]).effort,
+            Some(Effort::Medium)
+        );
+        assert_eq!(
+            parse(&["input.txt", "--effort=high"]).effort,
+            Some(Effort::High)
+        );
     }
 
     #[test]

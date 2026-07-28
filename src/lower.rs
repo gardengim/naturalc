@@ -18,9 +18,7 @@ use std::collections::HashMap;
 
 use thiserror::Error;
 
-use crate::hir::{
-    AdtDef, BinOp, DEALLOC_INTRINSIC, Expr, Function, Module, Stmt, Ty, UnaryOp,
-};
+use crate::hir::{AdtDef, BinOp, DEALLOC_INTRINSIC, Expr, Function, Module, Stmt, Ty, UnaryOp};
 
 /// Errors produced while lowering HIR to LLVM IR text.
 #[derive(Debug, Error)]
@@ -256,15 +254,22 @@ impl LowerCtx {
         if let Some((_, existing_params, existing_ty, existing_variadic)) =
             self.extern_decls.iter().find(|(s, _, _, _)| s == symbol)
         {
-            if existing_params != param_tys || existing_ty != ty || *existing_variadic != is_variadic {
+            if existing_params != param_tys
+                || existing_ty != ty
+                || *existing_variadic != is_variadic
+            {
                 return Err(LowerError::Unsupported(format!(
                     "extern `{symbol}` is called with two different signatures in the same module"
                 )));
             }
             return Ok(());
         }
-        self.extern_decls
-            .push((symbol.to_string(), param_tys.to_vec(), ty.clone(), is_variadic));
+        self.extern_decls.push((
+            symbol.to_string(),
+            param_tys.to_vec(),
+            ty.clone(),
+            is_variadic,
+        ));
         Ok(())
     }
 }
@@ -763,7 +768,13 @@ fn lower_stmt_expr(
         // (same "no legal void sub-expression value" limitation as an
         // ordinary `Call`), so this is that arm's statement-position
         // counterpart, mirroring the generic `Expr::Call` arm just above.
-        Expr::Extern { symbol, args, param_tys, variadic_args, ty } if *ty == Ty::Unit => {
+        Expr::Extern {
+            symbol,
+            args,
+            param_tys,
+            variadic_args,
+            ty,
+        } if *ty == Ty::Unit => {
             let (call_prefix, joined_args) = lower_extern_call_args(
                 symbol,
                 args,
@@ -1143,7 +1154,13 @@ fn lower_expr(
             ));
             Ok(dest)
         }
-        Expr::Extern { symbol, args, param_tys, variadic_args, ty } => {
+        Expr::Extern {
+            symbol,
+            args,
+            param_tys,
+            variadic_args,
+            ty,
+        } => {
             if *ty == Ty::Unit {
                 // Same limitation as an ordinary Call returning unit (see
                 // this file's module doc comment): there is no legal way
@@ -1192,10 +1209,7 @@ fn lower_expr(
             // `Ptr`/`Str` share the identical LLVM representation
             // (`ptr`) -- a zero-cost bitcast, no instruction needed at
             // all, just reuse the operand register directly.
-            if matches!(
-                (&from_ty, to),
-                (Ty::Ptr, Ty::Str) | (Ty::Str, Ty::Ptr)
-            ) {
+            if matches!((&from_ty, to), (Ty::Ptr, Ty::Str) | (Ty::Str, Ty::Ptr)) {
                 return Ok(operand);
             }
             let from_llvm = map_ty(&from_ty)?;
@@ -1300,7 +1314,11 @@ fn lower_ptr_offset(
 /// the same "runtime trap, not undefined behavior" posture as the
 /// ADT-field-mismatch/array-bounds traps elsewhere in this file. Used by
 /// both `Unbox` and `free`'s lowering (`lower_stmt_expr`).
-fn emit_liveness_check(ptr_operand: &str, instructions: &mut Vec<String>, reg: &mut usize) -> String {
+fn emit_liveness_check(
+    ptr_operand: &str,
+    instructions: &mut Vec<String>,
+    reg: &mut usize,
+) -> String {
     let header_ptr = next_reg(reg);
     instructions.push(format!(
         "  {header_ptr} = getelementptr i8, ptr {ptr_operand}, i64 -8"
@@ -1532,16 +1550,19 @@ fn expr_uses_alloc(expr: &Expr) -> bool {
         Expr::Call { args, .. } | Expr::ArrayLit { elements: args, .. } => {
             args.iter().any(expr_uses_alloc)
         }
-        Expr::Extern { args, variadic_args, .. } => {
-            args.iter().chain(variadic_args.iter()).any(expr_uses_alloc)
-        }
+        Expr::Extern {
+            args,
+            variadic_args,
+            ..
+        } => args.iter().chain(variadic_args.iter()).any(expr_uses_alloc),
         Expr::Binary { lhs, rhs, .. } => expr_uses_alloc(lhs) || expr_uses_alloc(rhs),
         Expr::Unary { value, .. } => expr_uses_alloc(value),
         Expr::Index { array, index, .. } => expr_uses_alloc(array) || expr_uses_alloc(index),
         Expr::AdtLit { fields, .. } => fields.iter().any(|f| expr_uses_alloc(&f.value)),
-        Expr::AdtTag { value, .. } | Expr::AdtField { value, .. } | Expr::Unbox { value, .. } | Expr::Box { value, .. } => {
-            expr_uses_alloc(value)
-        }
+        Expr::AdtTag { value, .. }
+        | Expr::AdtField { value, .. }
+        | Expr::Unbox { value, .. }
+        | Expr::Box { value, .. } => expr_uses_alloc(value),
         Expr::Load { ptr, offset, .. } => expr_uses_alloc(ptr) || expr_uses_alloc(offset),
         Expr::Cast { value, .. } => expr_uses_alloc(value),
     }
@@ -1593,9 +1614,14 @@ fn expr_uses_dealloc(expr: &Expr) -> bool {
         | Expr::StrLit { .. }
         | Expr::Var { .. } => false,
         Expr::ArrayLit { elements: args, .. } => args.iter().any(expr_uses_dealloc),
-        Expr::Extern { args, variadic_args, .. } => {
-            args.iter().chain(variadic_args.iter()).any(expr_uses_dealloc)
-        }
+        Expr::Extern {
+            args,
+            variadic_args,
+            ..
+        } => args
+            .iter()
+            .chain(variadic_args.iter())
+            .any(expr_uses_dealloc),
         Expr::Binary { lhs, rhs, .. } => expr_uses_dealloc(lhs) || expr_uses_dealloc(rhs),
         Expr::Unary { value, .. } => expr_uses_dealloc(value),
         Expr::Index { array, index, .. } => expr_uses_dealloc(array) || expr_uses_dealloc(index),
@@ -1644,9 +1670,14 @@ fn expr_uses_concat(expr: &Expr) -> bool {
         | Expr::StrLit { .. }
         | Expr::Var { .. } => false,
         Expr::ArrayLit { elements: args, .. } => args.iter().any(expr_uses_concat),
-        Expr::Extern { args, variadic_args, .. } => {
-            args.iter().chain(variadic_args.iter()).any(expr_uses_concat)
-        }
+        Expr::Extern {
+            args,
+            variadic_args,
+            ..
+        } => args
+            .iter()
+            .chain(variadic_args.iter())
+            .any(expr_uses_concat),
         Expr::Binary { op, lhs, rhs, .. } => {
             *op == BinOp::Concat || expr_uses_concat(lhs) || expr_uses_concat(rhs)
         }
@@ -1689,9 +1720,11 @@ fn expr_uses_box(expr: &Expr) -> bool {
         Expr::Call { args, .. } | Expr::ArrayLit { elements: args, .. } => {
             args.iter().any(expr_uses_box)
         }
-        Expr::Extern { args, variadic_args, .. } => {
-            args.iter().chain(variadic_args.iter()).any(expr_uses_box)
-        }
+        Expr::Extern {
+            args,
+            variadic_args,
+            ..
+        } => args.iter().chain(variadic_args.iter()).any(expr_uses_box),
         Expr::Binary { lhs, rhs, .. } => expr_uses_box(lhs) || expr_uses_box(rhs),
         Expr::Unary { value, .. } => expr_uses_box(value),
         Expr::Index { array, index, .. } => expr_uses_box(array) || expr_uses_box(index),
@@ -2006,7 +2039,10 @@ mod tests {
         // past it for the returned pointer.
         assert!(ir.contains("call ptr @malloc(i64 16)"));
         assert!(ir.contains("store i64 1, ptr"));
-        assert!(ir.contains("getelementptr i8, ptr %t"), "expected an offset-past-header getelementptr");
+        assert!(
+            ir.contains("getelementptr i8, ptr %t"),
+            "expected an offset-past-header getelementptr"
+        );
         // free: liveness check (getelementptr -8, load, icmp, trap), then
         // poison the header and call the real libc free.
         assert!(ir.contains("getelementptr i8, ptr %t") && ir.contains("i64 -8"));
@@ -2075,7 +2111,12 @@ mod tests {
                             ty: Ty::Bool,
                         },
                     },
-                    Stmt::Return { value: Some(Expr::IntLit { value: 0, ty: Ty::I64 }) },
+                    Stmt::Return {
+                        value: Some(Expr::IntLit {
+                            value: 0,
+                            ty: Ty::I64,
+                        }),
+                    },
                 ],
             }],
         };
@@ -2104,13 +2145,21 @@ mod tests {
                         ty: Ty::Str,
                         value: Expr::Extern {
                             symbol: "shout".to_string(),
-                            args: vec![Expr::StrLit { value: "hi".to_string(), ty: Ty::Str }],
+                            args: vec![Expr::StrLit {
+                                value: "hi".to_string(),
+                                ty: Ty::Str,
+                            }],
                             param_tys: vec![Ty::Str],
                             variadic_args: vec![],
                             ty: Ty::Str,
                         },
                     },
-                    Stmt::Return { value: Some(Expr::IntLit { value: 0, ty: Ty::I64 }) },
+                    Stmt::Return {
+                        value: Some(Expr::IntLit {
+                            value: 0,
+                            ty: Ty::I64,
+                        }),
+                    },
                 ],
             }],
         };
@@ -2145,12 +2194,18 @@ mod tests {
                             ty: Ty::Unit,
                         },
                     },
-                    Stmt::Return { value: Some(Expr::IntLit { value: 0, ty: Ty::I64 }) },
+                    Stmt::Return {
+                        value: Some(Expr::IntLit {
+                            value: 0,
+                            ty: Ty::I64,
+                        }),
+                    },
                 ],
             }],
         };
 
-        let err = lower_module(&module).expect_err("a unit-returning extern used as a sub-expression should be rejected");
+        let err = lower_module(&module)
+            .expect_err("a unit-returning extern used as a sub-expression should be rejected");
         assert!(matches!(err, LowerError::Unsupported(_)));
         assert!(err.to_string().contains("log_it"));
     }
@@ -2159,7 +2214,10 @@ mod tests {
     fn calling_the_same_extern_symbol_twice_emits_only_one_declare() {
         let call = |arg: i64| Expr::Extern {
             symbol: "labs".to_string(),
-            args: vec![Expr::IntLit { value: arg, ty: Ty::I64 }],
+            args: vec![Expr::IntLit {
+                value: arg,
+                ty: Ty::I64,
+            }],
             param_tys: vec![Ty::I64],
             variadic_args: vec![],
             ty: Ty::I64,
@@ -2176,9 +2234,22 @@ mod tests {
                 params: vec![],
                 ret_ty: Ty::I64,
                 body: vec![
-                    Stmt::Let { name: "a".to_string(), ty: Ty::I64, value: call(-1) },
-                    Stmt::Let { name: "b".to_string(), ty: Ty::I64, value: call(-2) },
-                    Stmt::Return { value: Some(Expr::Var { name: "a".to_string(), ty: Ty::I64 }) },
+                    Stmt::Let {
+                        name: "a".to_string(),
+                        ty: Ty::I64,
+                        value: call(-1),
+                    },
+                    Stmt::Let {
+                        name: "b".to_string(),
+                        ty: Ty::I64,
+                        value: call(-2),
+                    },
+                    Stmt::Return {
+                        value: Some(Expr::Var {
+                            name: "a".to_string(),
+                            ty: Ty::I64,
+                        }),
+                    },
                 ],
             }],
         };
@@ -2207,7 +2278,10 @@ mod tests {
                         ty: Ty::I64,
                         value: Expr::Extern {
                             symbol: "same_name".to_string(),
-                            args: vec![Expr::IntLit { value: 1, ty: Ty::I64 }],
+                            args: vec![Expr::IntLit {
+                                value: 1,
+                                ty: Ty::I64,
+                            }],
                             param_tys: vec![Ty::I64],
                             variadic_args: vec![],
                             ty: Ty::I64,
@@ -2218,18 +2292,27 @@ mod tests {
                         ty: Ty::F64,
                         value: Expr::Extern {
                             symbol: "same_name".to_string(),
-                            args: vec![Expr::FloatLit { value: 1.0, ty: Ty::F64 }],
+                            args: vec![Expr::FloatLit {
+                                value: 1.0,
+                                ty: Ty::F64,
+                            }],
                             param_tys: vec![Ty::F64],
                             variadic_args: vec![],
                             ty: Ty::F64,
                         },
                     },
-                    Stmt::Return { value: Some(Expr::Var { name: "a".to_string(), ty: Ty::I64 }) },
+                    Stmt::Return {
+                        value: Some(Expr::Var {
+                            name: "a".to_string(),
+                            ty: Ty::I64,
+                        }),
+                    },
                 ],
             }],
         };
 
-        let err = lower_module(&module).expect_err("conflicting signatures for one symbol should be a lower error");
+        let err = lower_module(&module)
+            .expect_err("conflicting signatures for one symbol should be a lower error");
         assert!(matches!(err, LowerError::Unsupported(_)));
         assert!(err.to_string().contains("same_name"));
     }
@@ -2253,7 +2336,10 @@ mod tests {
                         ty: Ty::I64,
                         value: Expr::Extern {
                             symbol: "same_name".to_string(),
-                            args: vec![Expr::IntLit { value: 1, ty: Ty::I64 }],
+                            args: vec![Expr::IntLit {
+                                value: 1,
+                                ty: Ty::I64,
+                            }],
                             param_tys: vec![Ty::I64],
                             variadic_args: vec![],
                             ty: Ty::I64,
@@ -2264,19 +2350,31 @@ mod tests {
                         ty: Ty::I64,
                         value: Expr::Extern {
                             symbol: "same_name".to_string(),
-                            args: vec![Expr::IntLit { value: 1, ty: Ty::I64 }],
+                            args: vec![Expr::IntLit {
+                                value: 1,
+                                ty: Ty::I64,
+                            }],
                             param_tys: vec![Ty::I64],
-                            variadic_args: vec![Expr::FloatLit { value: 2.0, ty: Ty::F64 }],
+                            variadic_args: vec![Expr::FloatLit {
+                                value: 2.0,
+                                ty: Ty::F64,
+                            }],
                             ty: Ty::I64,
                         },
                     },
-                    Stmt::Return { value: Some(Expr::Var { name: "a".to_string(), ty: Ty::I64 }) },
+                    Stmt::Return {
+                        value: Some(Expr::Var {
+                            name: "a".to_string(),
+                            ty: Ty::I64,
+                        }),
+                    },
                 ],
             }],
         };
 
-        let err = lower_module(&module)
-            .expect_err("calling the same symbol once variadic and once not should be a lower error");
+        let err = lower_module(&module).expect_err(
+            "calling the same symbol once variadic and once not should be a lower error",
+        );
         assert!(matches!(err, LowerError::Unsupported(_)));
         assert!(err.to_string().contains("same_name"));
     }

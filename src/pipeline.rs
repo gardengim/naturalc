@@ -77,7 +77,12 @@ pub fn compile<F: Frontend + ?Sized>(
     file: &str,
     output_path: &Path,
 ) -> Result<Vec<Diagnostic>, PipelineError> {
-    compile_modules(frontend, &[(file.to_string(), source.to_string())], output_path, 0)
+    compile_modules(
+        frontend,
+        &[(file.to_string(), source.to_string())],
+        output_path,
+        0,
+    )
 }
 
 /// Compile every `(file, source)` pair through `frontend`, then lower and
@@ -107,7 +112,12 @@ pub fn compile_modules<F: Frontend + ?Sized>(
 /// [`compile_modules_to_ir`] to reconstruct each module's `other_skeletons`
 /// for a post-lowering repair without re-running Pass 1), every diagnostic
 /// produced, and the split token usage total -- see [`compile_modules_to_hir`].
-type ModulesToHirResult = (Vec<(String, Module)>, Vec<ModuleSkeleton>, Vec<Diagnostic>, UsageTotals);
+type ModulesToHirResult = (
+    Vec<(String, Module)>,
+    Vec<ModuleSkeleton>,
+    Vec<Diagnostic>,
+    UsageTotals,
+);
 
 /// `(file, ir)` pairs in input order, every diagnostic produced, and the
 /// split token usage total -- see [`compile_modules_to_ir`].
@@ -160,7 +170,8 @@ fn retry_frontend_call<T>(
                 last_failure = message;
                 if attempt < MAX_FRONTEND_RETRIES {
                     std::thread::sleep(retry_delay);
-                    retry_delay = std::cmp::min(retry_delay * 2, std::time::Duration::from_secs(16));
+                    retry_delay =
+                        std::cmp::min(retry_delay * 2, std::time::Duration::from_secs(16));
                 }
             }
             Err(FrontendError::Failed(message)) => {
@@ -183,7 +194,10 @@ fn retry_frontend_call<T>(
 /// [`UsageTotals`] field.
 fn accumulate_usage(total: &mut Option<TokenUsage>, usage: Option<TokenUsage>) {
     if let Some(usage) = usage {
-        let running = total.unwrap_or(TokenUsage { input_tokens: 0, output_tokens: 0 });
+        let running = total.unwrap_or(TokenUsage {
+            input_tokens: 0,
+            output_tokens: 0,
+        });
         *total = Some(TokenUsage {
             input_tokens: running.input_tokens + usage.input_tokens,
             output_tokens: running.output_tokens + usage.output_tokens,
@@ -212,15 +226,16 @@ fn compile_skeleton_with_repair<F: Frontend + ?Sized>(
     other_skeletons: &[ModuleSkeleton],
     usage: &mut UsageTotals,
 ) -> Result<(ModuleSkeleton, Vec<Diagnostic>), PipelineError> {
-    let (mut raw_reply, mut diagnostics) =
-        match retry_frontend_call(file, || frontend.compile_to_skeleton(source, file, other_skeletons)) {
-            Ok(output) => {
-                accumulate_usage(&mut usage.initial, output.usage);
-                return Ok((output.skeleton, output.diagnostics));
-            }
-            Err(TerminalFailure::Frontend(message)) => return Err(PipelineError::Frontend(message)),
-            Err(TerminalFailure::InvalidHir { message, raw_reply }) => (raw_reply, vec![message]),
-        };
+    let (mut raw_reply, mut diagnostics) = match retry_frontend_call(file, || {
+        frontend.compile_to_skeleton(source, file, other_skeletons)
+    }) {
+        Ok(output) => {
+            accumulate_usage(&mut usage.initial, output.usage);
+            return Ok((output.skeleton, output.diagnostics));
+        }
+        Err(TerminalFailure::Frontend(message)) => return Err(PipelineError::Frontend(message)),
+        Err(TerminalFailure::InvalidHir { message, raw_reply }) => (raw_reply, vec![message]),
+    };
 
     for _ in 0..MAX_SEMANTIC_REPAIR_ATTEMPTS {
         let deduped = dedupe_diagnostics(diagnostics.clone());
@@ -231,8 +246,13 @@ fn compile_skeleton_with_repair<F: Frontend + ?Sized>(
                 accumulate_usage(&mut usage.repair, output.usage);
                 return Ok((output.skeleton, output.diagnostics));
             }
-            Err(TerminalFailure::Frontend(message)) => return Err(PipelineError::Frontend(message)),
-            Err(TerminalFailure::InvalidHir { message, raw_reply: next_raw }) => {
+            Err(TerminalFailure::Frontend(message)) => {
+                return Err(PipelineError::Frontend(message));
+            }
+            Err(TerminalFailure::InvalidHir {
+                message,
+                raw_reply: next_raw,
+            }) => {
                 raw_reply = next_raw;
                 diagnostics = vec![message];
             }
@@ -302,18 +322,22 @@ fn compile_hir_with_repair<F: Frontend + ?Sized>(
     confirmed_skeleton: &ModuleSkeleton,
     usage: &mut UsageTotals,
 ) -> Result<(Module, Vec<Diagnostic>), PipelineError> {
-    let (mut raw_reply, mut diagnostics) =
-        match retry_frontend_call(file, || frontend.compile_to_hir(source, file, other_skeletons)) {
-            Ok(output) => {
-                accumulate_usage(&mut usage.initial, output.usage);
-                match own_skeleton_mismatch(confirmed_skeleton, &output.hir) {
-                    None => return Ok((output.hir, output.diagnostics)),
-                    Some(message) => (serde_json::to_string(&output.hir).unwrap_or_default(), vec![message]),
-                }
+    let (mut raw_reply, mut diagnostics) = match retry_frontend_call(file, || {
+        frontend.compile_to_hir(source, file, other_skeletons)
+    }) {
+        Ok(output) => {
+            accumulate_usage(&mut usage.initial, output.usage);
+            match own_skeleton_mismatch(confirmed_skeleton, &output.hir) {
+                None => return Ok((output.hir, output.diagnostics)),
+                Some(message) => (
+                    serde_json::to_string(&output.hir).unwrap_or_default(),
+                    vec![message],
+                ),
             }
-            Err(TerminalFailure::Frontend(message)) => return Err(PipelineError::Frontend(message)),
-            Err(TerminalFailure::InvalidHir { message, raw_reply }) => (raw_reply, vec![message]),
-        };
+        }
+        Err(TerminalFailure::Frontend(message)) => return Err(PipelineError::Frontend(message)),
+        Err(TerminalFailure::InvalidHir { message, raw_reply }) => (raw_reply, vec![message]),
+    };
 
     for _ in 0..MAX_SEMANTIC_REPAIR_ATTEMPTS {
         let deduped = dedupe_diagnostics(diagnostics.clone());
@@ -330,8 +354,13 @@ fn compile_hir_with_repair<F: Frontend + ?Sized>(
                     }
                 }
             }
-            Err(TerminalFailure::Frontend(message)) => return Err(PipelineError::Frontend(message)),
-            Err(TerminalFailure::InvalidHir { message, raw_reply: next_raw }) => {
+            Err(TerminalFailure::Frontend(message)) => {
+                return Err(PipelineError::Frontend(message));
+            }
+            Err(TerminalFailure::InvalidHir {
+                message,
+                raw_reply: next_raw,
+            }) => {
                 raw_reply = next_raw;
                 diagnostics = vec![message];
             }
@@ -372,7 +401,9 @@ fn lower_with_repair<F: Frontend + ?Sized>(
             frontend.repair_hir(source, file, other_skeletons, &raw_reply, &diagnostics)
         }) {
             Ok(output) => output,
-            Err(TerminalFailure::Frontend(message)) => return Err(PipelineError::Frontend(message)),
+            Err(TerminalFailure::Frontend(message)) => {
+                return Err(PipelineError::Frontend(message));
+            }
             Err(TerminalFailure::InvalidHir { message, .. }) => {
                 return Err(PipelineError::Frontend(format!(
                     "{file}: error: repair reply for a lowering failure was itself invalid: {message}"
@@ -438,8 +469,11 @@ pub fn compile_modules_to_hir_with_extra_skeletons<F: Frontend + ?Sized>(
     // (below) before any body-generation call is ever made.
     let mut skeletons: Vec<ModuleSkeleton> = Vec::with_capacity(sources.len());
     for (file, source) in sources {
-        let other_skeletons: Vec<ModuleSkeleton> =
-            skeletons.iter().cloned().chain(extra_skeletons.iter().cloned()).collect();
+        let other_skeletons: Vec<ModuleSkeleton> = skeletons
+            .iter()
+            .cloned()
+            .chain(extra_skeletons.iter().cloned())
+            .collect();
         let (skeleton, skeleton_diagnostics) =
             compile_skeleton_with_repair(frontend, file, source, &other_skeletons, &mut usage)?;
         diagnostics.extend(skeleton_diagnostics);
@@ -466,8 +500,14 @@ pub fn compile_modules_to_hir_with_extra_skeletons<F: Frontend + ?Sized>(
             .filter(|(j, _)| *j != i)
             .map(|(_, s)| s.clone())
             .collect();
-        let (module, module_diagnostics) =
-            compile_hir_with_repair(frontend, file, source, &other_skeletons, &skeletons[i], &mut usage)?;
+        let (module, module_diagnostics) = compile_hir_with_repair(
+            frontend,
+            file,
+            source,
+            &other_skeletons,
+            &skeletons[i],
+            &mut usage,
+        )?;
         diagnostics.extend(module_diagnostics);
         modules.push(module);
     }
@@ -497,7 +537,11 @@ pub fn compile_modules_to_hir_with_extra_skeletons<F: Frontend + ?Sized>(
     let modules_for_linkage: Vec<Module> = modules
         .iter()
         .cloned()
-        .chain(extra_skeletons.iter().map(ModuleSkeleton::to_synthetic_module))
+        .chain(
+            extra_skeletons
+                .iter()
+                .map(ModuleSkeleton::to_synthetic_module),
+        )
         .collect();
     if let Err(e) = hir::validate_linkage(&modules_for_linkage) {
         diagnostics.push(Diagnostic::error("link", e.to_string()));
@@ -552,7 +596,14 @@ pub fn compile_modules_to_ir_with_extra_skeletons<F: Frontend + ?Sized>(
             .map(|(_, s)| s.clone())
             .collect();
         let source = &sources[i].1;
-        let ir = lower_with_repair(frontend, &file, source, &other_skeletons, module, &mut usage)?;
+        let ir = lower_with_repair(
+            frontend,
+            &file,
+            source,
+            &other_skeletons,
+            module,
+            &mut usage,
+        )?;
         irs.push((file, ir));
     }
 
@@ -589,14 +640,19 @@ mod tests {
                 name: "main".to_string(),
                 params: vec![],
                 ret_ty: Ty::I64,
-                body: vec![Stmt::Return { value: Some(Expr::IntLit { value: 0, ty: Ty::I64 }) }],
+                body: vec![Stmt::Return {
+                    value: Some(Expr::IntLit {
+                        value: 0,
+                        ty: Ty::I64,
+                    }),
+                }],
             }],
         }
     }
 
     fn fixture_module(name: &str) -> crate::hir::Module {
-        let json =
-            std::fs::read_to_string(format!("tests/fixtures/{name}")).expect("fixture should exist");
+        let json = std::fs::read_to_string(format!("tests/fixtures/{name}"))
+            .expect("fixture should exist");
         hir::parse_module(&json).expect("fixture should validate")
     }
 
@@ -615,7 +671,11 @@ mod tests {
             file: &str,
             _other_skeletons: &[crate::hir::ModuleSkeleton],
         ) -> Result<crate::frontend::SkeletonOutput, FrontendError> {
-            let hir = if file.contains("helper") { self.helper.clone() } else { self.app.clone() };
+            let hir = if file.contains("helper") {
+                self.helper.clone()
+            } else {
+                self.app.clone()
+            };
             Ok(crate::frontend::SkeletonOutput {
                 skeleton: hir.to_skeleton(),
                 diagnostics: Vec::new(),
@@ -629,8 +689,16 @@ mod tests {
             file: &str,
             _other_skeletons: &[crate::hir::ModuleSkeleton],
         ) -> Result<crate::frontend::FrontendOutput, FrontendError> {
-            let hir = if file.contains("helper") { self.helper.clone() } else { self.app.clone() };
-            Ok(crate::frontend::FrontendOutput { hir, diagnostics: Vec::new(), usage: None })
+            let hir = if file.contains("helper") {
+                self.helper.clone()
+            } else {
+                self.app.clone()
+            };
+            Ok(crate::frontend::FrontendOutput {
+                hir,
+                diagnostics: Vec::new(),
+                usage: None,
+            })
         }
 
         // No test using this double exercises repair -- delegate straight
@@ -666,13 +734,17 @@ mod tests {
     struct RecordingFrontend {
         modules: std::collections::HashMap<String, crate::hir::Module>,
         calls: std::cell::RefCell<Vec<String>>,
-        other_skeletons_seen: std::cell::RefCell<std::collections::HashMap<String, Vec<crate::hir::ModuleSkeleton>>>,
+        other_skeletons_seen:
+            std::cell::RefCell<std::collections::HashMap<String, Vec<crate::hir::ModuleSkeleton>>>,
     }
 
     impl RecordingFrontend {
         fn new(modules: Vec<(&str, crate::hir::Module)>) -> Self {
             Self {
-                modules: modules.into_iter().map(|(f, m)| (f.to_string(), m)).collect(),
+                modules: modules
+                    .into_iter()
+                    .map(|(f, m)| (f.to_string(), m))
+                    .collect(),
                 calls: std::cell::RefCell::new(Vec::new()),
                 other_skeletons_seen: std::cell::RefCell::new(std::collections::HashMap::new()),
             }
@@ -690,7 +762,10 @@ mod tests {
             self.other_skeletons_seen
                 .borrow_mut()
                 .insert(format!("skeleton:{file}"), other_skeletons.to_vec());
-            let module = self.modules.get(file).expect("test should only ask for configured files");
+            let module = self
+                .modules
+                .get(file)
+                .expect("test should only ask for configured files");
             Ok(crate::frontend::SkeletonOutput {
                 skeleton: module.to_skeleton(),
                 diagnostics: Vec::new(),
@@ -708,8 +783,15 @@ mod tests {
             self.other_skeletons_seen
                 .borrow_mut()
                 .insert(file.to_string(), other_skeletons.to_vec());
-            let module = self.modules.get(file).expect("test should only ask for configured files");
-            Ok(crate::frontend::FrontendOutput { hir: module.clone(), diagnostics: Vec::new(), usage: None })
+            let module = self
+                .modules
+                .get(file)
+                .expect("test should only ask for configured files");
+            Ok(crate::frontend::FrontendOutput {
+                hir: module.clone(),
+                diagnostics: Vec::new(),
+                usage: None,
+            })
         }
 
         // No test using this double exercises repair -- delegate straight
@@ -748,10 +830,14 @@ mod tests {
             ("helper.json".to_string(), String::new()),
         ];
 
-        compile_modules_to_hir(&frontend, &sources).expect("well-formed two-module compile should succeed");
+        compile_modules_to_hir(&frontend, &sources)
+            .expect("well-formed two-module compile should succeed");
 
         let calls = frontend.calls.borrow();
-        let last_skeleton_call = calls.iter().rposition(|c| c.starts_with("skeleton:")).unwrap();
+        let last_skeleton_call = calls
+            .iter()
+            .rposition(|c| c.starts_with("skeleton:"))
+            .unwrap();
         let first_body_call = calls.iter().position(|c| c.starts_with("body:")).unwrap();
         assert!(
             last_skeleton_call < first_body_call,
@@ -771,10 +857,13 @@ mod tests {
             ("helper.json".to_string(), String::new()),
         ];
 
-        compile_modules_to_hir(&frontend, &sources).expect("well-formed two-module compile should succeed");
+        compile_modules_to_hir(&frontend, &sources)
+            .expect("well-formed two-module compile should succeed");
 
         let seen = frontend.other_skeletons_seen.borrow();
-        let app_saw = seen.get("app.json").expect("app.json's body call should have been recorded");
+        let app_saw = seen
+            .get("app.json")
+            .expect("app.json's body call should have been recorded");
         assert_eq!(
             app_saw,
             &vec![helper_module.to_skeleton()],
@@ -794,7 +883,8 @@ mod tests {
             ("helper.json".to_string(), String::new()),
         ];
 
-        compile_modules_to_hir(&frontend, &sources).expect("well-formed two-module compile should succeed");
+        compile_modules_to_hir(&frontend, &sources)
+            .expect("well-formed two-module compile should succeed");
 
         let seen = frontend.other_skeletons_seen.borrow();
         assert_eq!(
@@ -824,12 +914,23 @@ mod tests {
             .expect_err("an unresolved import at the skeleton stage should fail the compile");
 
         assert!(matches!(err, PipelineError::Diagnostics(_)));
-        let body_calls = frontend.calls.borrow().iter().filter(|c| c.starts_with("body:")).count();
-        assert_eq!(body_calls, 0, "no body-generation call should ever be made after a skeleton-linkage failure");
+        let body_calls = frontend
+            .calls
+            .borrow()
+            .iter()
+            .filter(|c| c.starts_with("body:"))
+            .count();
+        assert_eq!(
+            body_calls, 0,
+            "no body-generation call should ever be made after a skeleton-linkage failure"
+        );
     }
 
     fn temp_output(name: &str) -> std::path::PathBuf {
-        std::env::temp_dir().join(format!("naturalc-pipeline-test-{name}-{}", std::process::id()))
+        std::env::temp_dir().join(format!(
+            "naturalc-pipeline-test-{name}-{}",
+            std::process::id()
+        ))
     }
 
     /// Tests asserting a *successful* compile go all the way through
@@ -860,7 +961,10 @@ mod tests {
             Ok(_) => {}
             Err(e) => panic!("expected the pipeline to succeed, got: {e}"),
         }
-        assert!(cleanup.is_ok(), "pipeline should have produced a binary at {output:?}");
+        assert!(
+            cleanup.is_ok(),
+            "pipeline should have produced a binary at {output:?}"
+        );
     }
 
     #[test]
@@ -875,7 +979,10 @@ mod tests {
         let result = compile(&frontend, "irrelevant source", "main.txt", &output);
         let _ = std::fs::remove_file(&output);
 
-        assert!(result.is_ok(), "two failures then a success should still compile: {result:?}");
+        assert!(
+            result.is_ok(),
+            "two failures then a success should still compile: {result:?}"
+        );
     }
 
     #[test]
@@ -905,7 +1012,10 @@ mod tests {
         let result = compile(&frontend, "irrelevant source", "main.txt", &output);
 
         assert!(matches!(result, Err(PipelineError::Diagnostics(_))));
-        assert!(!output.exists(), "no binary should be produced when there's an error diagnostic");
+        assert!(
+            !output.exists(),
+            "no binary should be produced when there's an error diagnostic"
+        );
     }
 
     #[test]
@@ -916,7 +1026,10 @@ mod tests {
         }
         let frontend = MockFrontend::succeeding_with_diagnostics(
             hello_world_module(),
-            vec![Diagnostic::warning("main.txt", "slightly ambiguous phrasing")],
+            vec![Diagnostic::warning(
+                "main.txt",
+                "slightly ambiguous phrasing",
+            )],
         );
         let output = temp_output("warning-diagnostic");
 
@@ -926,7 +1039,10 @@ mod tests {
         let diagnostics = result.expect("a warning should not block compilation");
         assert_eq!(diagnostics.len(), 1);
         assert!(!diagnostics[0].is_error());
-        assert!(cleanup.is_ok(), "binary should have been produced despite the warning");
+        assert!(
+            cleanup.is_ok(),
+            "binary should have been produced despite the warning"
+        );
     }
 
     #[test]
@@ -954,9 +1070,11 @@ mod tests {
     fn compile_modules_to_hir_returns_validated_modules_without_lowering() {
         let frontend = MockFrontend::succeeding(hello_world_module());
 
-        let (modules, _skeletons, diagnostics, usage) =
-            compile_modules_to_hir(&frontend, &[("main.txt".to_string(), "irrelevant".to_string())])
-                .expect("a single well-formed module should validate");
+        let (modules, _skeletons, diagnostics, usage) = compile_modules_to_hir(
+            &frontend,
+            &[("main.txt".to_string(), "irrelevant".to_string())],
+        )
+        .expect("a single well-formed module should validate");
 
         assert_eq!(modules.len(), 1);
         assert_eq!(modules[0].0, "main.txt");
@@ -988,8 +1106,14 @@ mod tests {
         );
         let cleanup = std::fs::remove_file(&output);
 
-        assert!(result.is_ok(), "two matching modules should link: {result:?}");
-        assert!(cleanup.is_ok(), "a binary should have been produced at {output:?}");
+        assert!(
+            result.is_ok(),
+            "two matching modules should link: {result:?}"
+        );
+        assert!(
+            cleanup.is_ok(),
+            "a binary should have been produced at {output:?}"
+        );
     }
 
     #[test]
@@ -1012,7 +1136,9 @@ mod tests {
             Err(PipelineError::Diagnostics(message)) => {
                 assert!(message.contains("add_one"), "message: {message}");
             }
-            other => panic!("expected a Diagnostics error for the unresolved import, got: {other:?}"),
+            other => {
+                panic!("expected a Diagnostics error for the unresolved import, got: {other:?}")
+            }
         }
         assert!(!output.exists());
     }
@@ -1044,7 +1170,10 @@ mod tests {
                         ty: Ty::I64,
                         value: Expr::Extern {
                             symbol: "same_name".to_string(),
-                            args: vec![Expr::IntLit { value: 1, ty: Ty::I64 }],
+                            args: vec![Expr::IntLit {
+                                value: 1,
+                                ty: Ty::I64,
+                            }],
                             param_tys: vec![Ty::I64],
                             variadic_args: vec![],
                             ty: Ty::I64,
@@ -1055,13 +1184,21 @@ mod tests {
                         ty: Ty::F64,
                         value: Expr::Extern {
                             symbol: "same_name".to_string(),
-                            args: vec![Expr::FloatLit { value: 1.0, ty: Ty::F64 }],
+                            args: vec![Expr::FloatLit {
+                                value: 1.0,
+                                ty: Ty::F64,
+                            }],
                             param_tys: vec![Ty::F64],
                             variadic_args: vec![],
                             ty: Ty::F64,
                         },
                     },
-                    Stmt::Return { value: Some(Expr::Var { name: "a".to_string(), ty: Ty::I64 }) },
+                    Stmt::Return {
+                        value: Some(Expr::Var {
+                            name: "a".to_string(),
+                            ty: Ty::I64,
+                        }),
+                    },
                 ],
             }],
         }
@@ -1069,8 +1206,10 @@ mod tests {
 
     #[test]
     fn a_pass_2_schema_failure_is_repaired_and_the_compile_succeeds() {
-        let frontend =
-            crate::frontend::MockFrontend::invalid_then_repaired("not valid json", hello_world_module());
+        let frontend = crate::frontend::MockFrontend::invalid_then_repaired(
+            "not valid json",
+            hello_world_module(),
+        );
 
         let (modules, _skeletons, diagnostics, usage) = compile_modules_to_hir(
             &frontend,
@@ -1081,8 +1220,14 @@ mod tests {
         assert_eq!(modules.len(), 1);
         assert_eq!(modules[0].1.name, "main");
         assert!(diagnostics.is_empty());
-        assert_eq!(usage.initial, None, "MockFrontend reports no usage on its initial call");
-        assert_eq!(usage.repair, None, "MockFrontend reports no usage on its repair call either");
+        assert_eq!(
+            usage.initial, None,
+            "MockFrontend reports no usage on its initial call"
+        );
+        assert_eq!(
+            usage.repair, None,
+            "MockFrontend reports no usage on its repair call either"
+        );
     }
 
     #[test]
@@ -1094,14 +1239,24 @@ mod tests {
             name: "main".to_string(),
             params: vec![],
             ret_ty: Ty::I64,
-            body: vec![Stmt::Return { value: Some(Expr::IntLit { value: 0, ty: Ty::I64 }) }],
+            body: vec![Stmt::Return {
+                value: Some(Expr::IntLit {
+                    value: 0,
+                    ty: Ty::I64,
+                }),
+            }],
         };
         let helper_fn = Function {
             doc: String::new(),
             name: "helper".to_string(),
             params: vec![],
             ret_ty: Ty::I64,
-            body: vec![Stmt::Return { value: Some(Expr::IntLit { value: 1, ty: Ty::I64 }) }],
+            body: vec![Stmt::Return {
+                value: Some(Expr::IntLit {
+                    value: 1,
+                    ty: Ty::I64,
+                }),
+            }],
         };
 
         // Pass 1's confirmed skeleton promises `helper` is exported.

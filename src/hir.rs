@@ -51,7 +51,10 @@ pub enum Ty {
     /// A fixed-size array: `len` is part of the type, known at compile
     /// time (like Rust's `[T; N]`, not a growable `Vec`). This is the
     /// design choice that keeps lowering simple -- see `lower.rs`.
-    Array { elem: Box<Ty>, len: u32 },
+    Array {
+        elem: Box<Ty>,
+        len: u32,
+    },
     /// Names an [`AdtDef`] declared in [`Module::adts`] -- always resolved
     /// within the *same* module (no cross-module ADT sharing; see
     /// `validate`'s ADT-name resolution). A plain product type (what used
@@ -174,34 +177,77 @@ pub struct FieldInit {
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Expr {
-    IntLit { value: i64, ty: Ty },
-    FloatLit { value: f64, ty: Ty },
-    BoolLit { value: bool, ty: Ty },
-    StrLit { value: String, ty: Ty },
-    Var { name: String, ty: Ty },
-    Call { callee: String, args: Vec<Expr>, ty: Ty },
-    Binary { op: BinOp, lhs: Box<Expr>, rhs: Box<Expr>, ty: Ty },
+    IntLit {
+        value: i64,
+        ty: Ty,
+    },
+    FloatLit {
+        value: f64,
+        ty: Ty,
+    },
+    BoolLit {
+        value: bool,
+        ty: Ty,
+    },
+    StrLit {
+        value: String,
+        ty: Ty,
+    },
+    Var {
+        name: String,
+        ty: Ty,
+    },
+    Call {
+        callee: String,
+        args: Vec<Expr>,
+        ty: Ty,
+    },
+    Binary {
+        op: BinOp,
+        lhs: Box<Expr>,
+        rhs: Box<Expr>,
+        ty: Ty,
+    },
     /// A unary operator applied to `value` -- see [`UnaryOp`]. Legal
     /// anywhere an ordinary `Expr` is (no placement restriction).
-    Unary { op: UnaryOp, value: Box<Expr>, ty: Ty },
+    Unary {
+        op: UnaryOp,
+        value: Box<Expr>,
+        ty: Ty,
+    },
     /// A fixed-size array literal. `elements.len()` must equal `ty`'s
     /// declared `len`, and every element's type must equal `ty`'s `elem`.
-    ArrayLit { elements: Vec<Expr>, ty: Ty },
+    ArrayLit {
+        elements: Vec<Expr>,
+        ty: Ty,
+    },
     /// `array[index]`. `index` must be `i64`; `ty` is the array's element
     /// type. A runtime out-of-range index traps rather than reading
     /// out-of-bounds memory -- see `lower.rs` (Task 18).
-    Index { array: Box<Expr>, index: Box<Expr>, ty: Ty },
+    Index {
+        array: Box<Expr>,
+        index: Box<Expr>,
+        ty: Ty,
+    },
     /// Constructs one variant's value of an ADT. `variant` must be
     /// declared on the `adt` named [`AdtDef`]; `fields` must supply every
     /// field of that variant exactly once, each with a matching type;
     /// `ty` must equal `Ty::Adt(adt)`.
-    AdtLit { adt: String, variant: String, fields: Vec<FieldInit>, ty: Ty },
+    AdtLit {
+        adt: String,
+        variant: String,
+        fields: Vec<FieldInit>,
+        ty: Ty,
+    },
     /// Extracts `value`'s runtime variant discriminant as `Ty::I64`
     /// (0-based, declaration order). This is how a program implements
     /// "pattern matching": compare the tag with an int literal, then
     /// `CondJump` on the comparison. `value` must be ADT-typed; `ty` must
     /// be [`Ty::I64`].
-    AdtTag { value: Box<Expr>, ty: Ty },
+    AdtTag {
+        value: Box<Expr>,
+        ty: Ty,
+    },
     /// Reads a field out of `value`, assuming its runtime tag equals
     /// `variant`. `value` must be `Ty::Adt`-typed; `variant` must be
     /// declared on that ADT; `field` must exist on that variant; `ty` must
@@ -212,13 +258,24 @@ pub enum Expr {
     /// out-of-bounds indexing. There is no syntax for writing through a
     /// field -- ADT values are read-only after construction, same stance
     /// as arrays and (formerly) structs.
-    AdtField { value: Box<Expr>, variant: String, field: String, ty: Ty },
+    AdtField {
+        value: Box<Expr>,
+        variant: String,
+        field: String,
+        ty: Ty,
+    },
     /// Heap-allocates space for `value`'s type, stores it, and produces a
     /// `Ty::Box(value.ty())` pointer. `ty` must equal that.
-    Box { value: Box<Expr>, ty: Ty },
+    Box {
+        value: Box<Expr>,
+        ty: Ty,
+    },
     /// Dereferences a `Ty::Box(inner)` pointer, loading the pointee. `ty`
     /// must equal `inner`.
-    Unbox { value: Box<Expr>, ty: Ty },
+    Unbox {
+        value: Box<Expr>,
+        ty: Ty,
+    },
     /// Calls a named native (C ABI) function with a declared signature --
     /// see SPEC.md's "Native Primitives, Part 1". `symbol` is plain data
     /// (the external function's name), not a HIR identifier -- it is not
@@ -249,20 +306,31 @@ pub enum Expr {
     /// pointer to it -- no header word, no live/freed sentinel (see
     /// `Expr::Box`, which does write one; SPEC.md "Native Primitives,
     /// Part 2"). `size` must be `Ty::I64`; `ty` must be `Ty::Ptr`.
-    Alloc { size: Box<Expr>, ty: Ty },
+    Alloc {
+        size: Box<Expr>,
+        ty: Ty,
+    },
     /// Reads a `ty`-typed value from `ptr + offset` bytes (SPEC.md
     /// "Native Primitives, Part 2"). `ptr` must be `Ty::Ptr`; `offset`
     /// must be `Ty::I64`; `ty` may be any representable type except
     /// `Unit`, `Ty::Box`, or `Ty::Owned` (excluded so this can never
     /// bypass `Unbox`'s header-word check -- see
     /// `is_load_store_representable`).
-    Load { ptr: Box<Expr>, offset: Box<Expr>, ty: Ty },
+    Load {
+        ptr: Box<Expr>,
+        offset: Box<Expr>,
+        ty: Ty,
+    },
     /// Converts `value` to type `to` (SPEC.md "Native Primitives, Part
     /// 2b"). `ty` must equal `to`. Restricted to the 6 directed pairs
     /// among `{I64, F64, Byte}` -- see `validate_expr`'s `Expr::Cast` arm
     /// for the exact table. Same-type casts and any pair touching
     /// `Bool`/`Str`/`Ptr`/`Array`/`Adt`/`Unit`/`Box`/`Owned` are rejected.
-    Cast { value: Box<Expr>, to: Ty, ty: Ty },
+    Cast {
+        value: Box<Expr>,
+        to: Ty,
+        ty: Ty,
+    },
 }
 
 impl Expr {
@@ -521,8 +589,7 @@ impl ModuleSkeleton {
 
 /// Parse and semantically validate a HIR module from its JSON text.
 pub fn parse_module(json: &str) -> Result<Module, HirError> {
-    let module: Module =
-        serde_json::from_str(json).map_err(|e| HirError::Parse(e.to_string()))?;
+    let module: Module = serde_json::from_str(json).map_err(|e| HirError::Parse(e.to_string()))?;
     validate(&module)?;
     Ok(module)
 }
@@ -677,7 +744,9 @@ pub fn validate_skeleton_linkage(skeletons: &[ModuleSkeleton]) -> Result<(), Hir
 /// makes the HIR's textual LLVM lowering and diagnostics unambiguous.
 fn check_identifier(name: &str, context: &str) -> Result<(), HirError> {
     if name.is_empty() {
-        return Err(HirError::Semantic(format!("{context} `{name}` is not a valid identifier")));
+        return Err(HirError::Semantic(format!(
+            "{context} `{name}` is not a valid identifier"
+        )));
     }
     let mut chars = name.chars();
     let first = chars.next().unwrap();
@@ -693,24 +762,46 @@ fn check_identifier(name: &str, context: &str) -> Result<(), HirError> {
             )));
         }
     }
-    if matches!(name, DEALLOC_INTRINSIC | "printf" | "abort" | "malloc" | "strtoll" | "strtod" | "dprintf" | "strcmp" | "snprintf" | "strlen" | "strcpy" | "strcat" | "_exit" | "_Exit") {
-        return Err(HirError::Semantic(format!("{context} `{name}` conflicts with a built-in intrinsic or runtime symbol")));
+    if matches!(
+        name,
+        DEALLOC_INTRINSIC
+            | "printf"
+            | "abort"
+            | "malloc"
+            | "strtoll"
+            | "strtod"
+            | "dprintf"
+            | "strcmp"
+            | "snprintf"
+            | "strlen"
+            | "strcpy"
+            | "strcat"
+            | "_exit"
+            | "_Exit"
+    ) {
+        return Err(HirError::Semantic(format!(
+            "{context} `{name}` conflicts with a built-in intrinsic or runtime symbol"
+        )));
     }
     // Reserved label name
     if name == "entry" {
-        return Err(HirError::Semantic(format!("{context} `{name}` is a reserved compiler symbol")));
+        return Err(HirError::Semantic(format!(
+            "{context} `{name}` is a reserved compiler symbol"
+        )));
     }
     Ok(())
 }
 
 fn check_value_ty(ty: &Ty, context: &str) -> Result<(), HirError> {
     if *ty == Ty::Unit {
-        return Err(HirError::Semantic(format!("{context} cannot have type unit")));
+        return Err(HirError::Semantic(format!(
+            "{context} cannot have type unit"
+        )));
     }
     match ty {
         Ty::Array { elem, .. } => check_value_ty(elem, context),
         Ty::Box(inner) | Ty::Owned(inner) => check_value_ty(inner, context),
-        _ => Ok(())
+        _ => Ok(()),
     }
 }
 
@@ -745,8 +836,17 @@ pub fn validate(module: &Module) -> Result<(), HirError> {
             }
             let mut field_names: HashSet<&str> = HashSet::new();
             for field in &variant.fields {
-                check_identifier(&field.name, &format!("ADT `{}` variant `{}` field name", def.name, variant.name))?;
-                check_value_ty(&field.ty, &format!("ADT `{}` variant `{}` field `{}`", def.name, variant.name, field.name))?;
+                check_identifier(
+                    &field.name,
+                    &format!("ADT `{}` variant `{}` field name", def.name, variant.name),
+                )?;
+                check_value_ty(
+                    &field.ty,
+                    &format!(
+                        "ADT `{}` variant `{}` field `{}`",
+                        def.name, variant.name, field.name
+                    ),
+                )?;
                 if !field_names.insert(field.name.as_str()) {
                     return Err(HirError::Semantic(format!(
                         "ADT `{}` variant `{}`: duplicate field `{}`",
@@ -763,7 +863,10 @@ pub fn validate(module: &Module) -> Result<(), HirError> {
                 check_ty_resolves(
                     &field.ty,
                     &adt_sigs,
-                    &format!("ADT `{}` variant `{}` field `{}`", def.name, variant.name, field.name),
+                    &format!(
+                        "ADT `{}` variant `{}` field `{}`",
+                        def.name, variant.name, field.name
+                    ),
                 )?;
             }
         }
@@ -786,14 +889,28 @@ pub fn validate(module: &Module) -> Result<(), HirError> {
         check_identifier(&import.name, "import name")?;
         for param_ty in &import.params {
             check_value_ty(param_ty, &format!("import `{}` parameter", import.name))?;
-            check_ty_resolves(param_ty, &adt_sigs, &format!("import `{}` parameter", import.name))?;
+            check_ty_resolves(
+                param_ty,
+                &adt_sigs,
+                &format!("import `{}` parameter", import.name),
+            )?;
         }
-        check_ty_resolves(&import.ret_ty, &adt_sigs, &format!("import `{}` return type", import.name))?;
-        
+        check_ty_resolves(
+            &import.ret_ty,
+            &adt_sigs,
+            &format!("import `{}` return type", import.name),
+        )?;
+
         if import_names.insert(import.name.as_str()) {
-            import_sigs.insert(import.name.as_str(), (import.params.clone(), import.ret_ty.clone()));
+            import_sigs.insert(
+                import.name.as_str(),
+                (import.params.clone(), import.ret_ty.clone()),
+            );
         } else {
-            return Err(HirError::Semantic(format!("duplicate import `{}`", import.name)));
+            return Err(HirError::Semantic(format!(
+                "duplicate import `{}`",
+                import.name
+            )));
         }
     }
 
@@ -804,25 +921,43 @@ pub fn validate(module: &Module) -> Result<(), HirError> {
             check_identifier(&f.name, "function name")?;
         }
         if !function_names.insert(f.name.as_str()) {
-            return Err(HirError::Semantic(format!("duplicate function `{}`", f.name)));
+            return Err(HirError::Semantic(format!(
+                "duplicate function `{}`",
+                f.name
+            )));
         }
         if import_names.contains(f.name.as_str()) {
-            return Err(HirError::Semantic(format!("function `{}` collides with an import of the same name", f.name)));
+            return Err(HirError::Semantic(format!(
+                "function `{}` collides with an import of the same name",
+                f.name
+            )));
         }
-        local_sigs.insert(f.name.as_str(), (f.params.iter().map(|p| p.ty.clone()).collect(), f.ret_ty.clone()));
+        local_sigs.insert(
+            f.name.as_str(),
+            (
+                f.params.iter().map(|p| p.ty.clone()).collect(),
+                f.ret_ty.clone(),
+            ),
+        );
     }
 
     for function in &module.functions {
         let mut parameter_names: HashSet<&str> = HashSet::new();
         for param in &function.params {
-            check_identifier(&param.name, &format!("function `{}` parameter name", function.name))?;
+            check_identifier(
+                &param.name,
+                &format!("function `{}` parameter name", function.name),
+            )?;
             if !parameter_names.insert(param.name.as_str()) {
                 return Err(HirError::Semantic(format!(
                     "function `{}`: duplicate parameter `{}`",
                     function.name, param.name
                 )));
             }
-            check_value_ty(&param.ty, &format!("function `{}` param `{}`", function.name, param.name))?;
+            check_value_ty(
+                &param.ty,
+                &format!("function `{}` param `{}`", function.name, param.name),
+            )?;
             check_ty_resolves(
                 &param.ty,
                 &adt_sigs,
@@ -887,9 +1022,9 @@ fn check_ty_resolves(
     context: &str,
 ) -> Result<(), HirError> {
     match ty {
-        Ty::Adt(name) if !adt_sigs.contains_key(name.as_str()) => Err(HirError::Semantic(
-            format!("{context}: unresolved ADT type `{name}`"),
-        )),
+        Ty::Adt(name) if !adt_sigs.contains_key(name.as_str()) => Err(HirError::Semantic(format!(
+            "{context}: unresolved ADT type `{name}`"
+        ))),
         Ty::Array { elem, .. } => check_ty_resolves(elem, adt_sigs, context),
         Ty::Box(inner) | Ty::Owned(inner) => check_ty_resolves(inner, adt_sigs, context),
         _ => Ok(()),
@@ -921,10 +1056,7 @@ fn referenced_adt(ty: &Ty) -> Option<&str> {
 /// field never contributes an edge here (see `referenced_adt`) -- that's
 /// the mechanism that legalizes a recursive type like `Cons(i64,
 /// Box<List>)`.
-fn check_no_self_reference(
-    start: &str,
-    adt_sigs: &HashMap<&str, &AdtDef>,
-) -> Result<(), HirError> {
+fn check_no_self_reference(start: &str, adt_sigs: &HashMap<&str, &AdtDef>) -> Result<(), HirError> {
     fn visit<'a>(
         name: &'a str,
         start: &str,
@@ -996,18 +1128,22 @@ fn check_owned_moves<'a>(
             }
             Ok(())
         }
-        Expr::IntLit { .. } | Expr::FloatLit { .. } | Expr::BoolLit { .. } | Expr::StrLit { .. } => {
-            Ok(())
-        }
+        Expr::IntLit { .. }
+        | Expr::FloatLit { .. }
+        | Expr::BoolLit { .. }
+        | Expr::StrLit { .. } => Ok(()),
         Expr::Unbox { value, .. } => check_owned_moves(value, moved, in_function, false),
         Expr::Call { args, .. } | Expr::ArrayLit { elements: args, .. } => args
             .iter()
             .try_for_each(|arg| check_owned_moves(arg, moved, in_function, true)),
-        Expr::Extern { args, variadic_args, .. } => {
-            args.iter()
-                .chain(variadic_args.iter())
-                .try_for_each(|arg| check_owned_moves(arg, moved, in_function, true))
-        }
+        Expr::Extern {
+            args,
+            variadic_args,
+            ..
+        } => args
+            .iter()
+            .chain(variadic_args.iter())
+            .try_for_each(|arg| check_owned_moves(arg, moved, in_function, true)),
         Expr::Binary { lhs, rhs, .. } => {
             check_owned_moves(lhs, moved, in_function, true)?;
             check_owned_moves(rhs, moved, in_function, true)
@@ -1039,7 +1175,10 @@ fn check_owned_moves<'a>(
 /// calling it still needs its own explicit `return`/`jump`/`cond_jump`
 /// afterward, same as calling any other function.
 fn is_terminator_stmt(stmt: &Stmt) -> bool {
-    matches!(stmt, Stmt::Return { .. } | Stmt::Jump { .. } | Stmt::CondJump { .. })
+    matches!(
+        stmt,
+        Stmt::Return { .. } | Stmt::Jump { .. } | Stmt::CondJump { .. }
+    )
 }
 
 /// Validates a function's flat statement body. Two passes, since a
@@ -1096,7 +1235,11 @@ fn validate_function_body<'a>(
                     )));
                 }
             }
-            Stmt::CondJump { cond, if_true, if_false } => {
+            Stmt::CondJump {
+                cond,
+                if_true,
+                if_false,
+            } => {
                 validate_expr(cond, scope, local_sigs, import_sigs, adt_sigs, in_function)?;
                 check_owned_moves(cond, &mut moved, in_function, true)?;
                 if cond.ty() != Ty::Bool {
@@ -1148,7 +1291,8 @@ fn validate_function_body<'a>(
                 if expr.ty() != *ret_ty_ctx {
                     return Err(HirError::Semantic(format!(
                         "in function `{in_function}`: returned value of type {:?} does not match function return type {:?}",
-                        expr.ty(), ret_ty_ctx
+                        expr.ty(),
+                        ret_ty_ctx
                     )));
                 }
             }
@@ -1168,7 +1312,11 @@ fn validate_function_body<'a>(
                     )));
                 }
                 check_value_ty(ty, &format!("in function `{in_function}`: let `{name}`"))?;
-                check_ty_resolves(ty, adt_sigs, &format!("in function `{in_function}`: let `{name}`"))?;
+                check_ty_resolves(
+                    ty,
+                    adt_sigs,
+                    &format!("in function `{in_function}`: let `{name}`"),
+                )?;
                 validate_expr(value, scope, local_sigs, import_sigs, adt_sigs, in_function)?;
                 check_owned_moves(value, &mut moved, in_function, true)?;
                 if *ty == Ty::Unit {
@@ -1208,7 +1356,14 @@ fn validate_function_body<'a>(
             }
             Stmt::Store { ptr, offset, value } => {
                 validate_expr(ptr, scope, local_sigs, import_sigs, adt_sigs, in_function)?;
-                validate_expr(offset, scope, local_sigs, import_sigs, adt_sigs, in_function)?;
+                validate_expr(
+                    offset,
+                    scope,
+                    local_sigs,
+                    import_sigs,
+                    adt_sigs,
+                    in_function,
+                )?;
                 validate_expr(value, scope, local_sigs, import_sigs, adt_sigs, in_function)?;
                 check_owned_moves(ptr, &mut moved, in_function, true)?;
                 check_owned_moves(offset, &mut moved, in_function, true)?;
@@ -1304,7 +1459,14 @@ fn validate_expr(
                         args.len()
                     )));
                 }
-                validate_expr(&args[0], scope, local_sigs, import_sigs, adt_sigs, in_function)?;
+                validate_expr(
+                    &args[0],
+                    scope,
+                    local_sigs,
+                    import_sigs,
+                    adt_sigs,
+                    in_function,
+                )?;
                 if !matches!(args[0].ty(), Ty::Box(_) | Ty::Owned(_) | Ty::Ptr) {
                     return Err(HirError::Semantic(format!(
                         "in function `{in_function}`: `{DEALLOC_INTRINSIC}` does not support arguments of type {:?}",
@@ -1320,7 +1482,10 @@ fn validate_expr(
             }
 
             for arg in args {
-                check_value_ty(&arg.ty(), &format!("in function `{in_function}`: call argument"))?;
+                check_value_ty(
+                    &arg.ty(),
+                    &format!("in function `{in_function}`: call argument"),
+                )?;
                 validate_expr(arg, scope, local_sigs, import_sigs, adt_sigs, in_function)?;
             }
 
@@ -1452,7 +1617,14 @@ fn validate_expr(
                 )));
             }
             for (i, element) in elements.iter().enumerate() {
-                validate_expr(element, scope, local_sigs, import_sigs, adt_sigs, in_function)?;
+                validate_expr(
+                    element,
+                    scope,
+                    local_sigs,
+                    import_sigs,
+                    adt_sigs,
+                    in_function,
+                )?;
                 if element.ty() != **elem {
                     return Err(HirError::Semantic(format!(
                         "in function `{in_function}`: array element {} has type {:?}, expected {elem:?}",
@@ -1493,17 +1665,26 @@ fn validate_expr(
             }
             Ok(())
         }
-        Expr::AdtLit { adt, variant, fields, ty } => {
+        Expr::AdtLit {
+            adt,
+            variant,
+            fields,
+            ty,
+        } => {
             let def = adt_sigs.get(adt.as_str()).ok_or_else(|| {
                 HirError::Semantic(format!(
                     "in function `{in_function}`: ADT literal references unresolved ADT `{adt}`"
                 ))
             })?;
-            let variant_def = def.variants.iter().find(|v| &v.name == variant).ok_or_else(|| {
-                HirError::Semantic(format!(
-                    "in function `{in_function}`: ADT `{adt}` has no variant `{variant}`"
-                ))
-            })?;
+            let variant_def = def
+                .variants
+                .iter()
+                .find(|v| &v.name == variant)
+                .ok_or_else(|| {
+                    HirError::Semantic(format!(
+                        "in function `{in_function}`: ADT `{adt}` has no variant `{variant}`"
+                    ))
+                })?;
             if *ty != Ty::Adt(adt.clone()) {
                 return Err(HirError::Semantic(format!(
                     "in function `{in_function}`: ADT literal for `{adt}`::`{variant}` declared as {ty:?}, expected {:?}",
@@ -1513,7 +1694,14 @@ fn validate_expr(
 
             let mut seen: HashSet<&str> = HashSet::new();
             for field_init in fields {
-                validate_expr(&field_init.value, scope, local_sigs, import_sigs, adt_sigs, in_function)?;
+                validate_expr(
+                    &field_init.value,
+                    scope,
+                    local_sigs,
+                    import_sigs,
+                    adt_sigs,
+                    in_function,
+                )?;
                 let field_def =
                     variant_def.fields.iter().find(|f| f.name == field_init.name).ok_or_else(|| {
                         HirError::Semantic(format!(
@@ -1565,7 +1753,12 @@ fn validate_expr(
             }
             Ok(())
         }
-        Expr::AdtField { value, variant, field, ty } => {
+        Expr::AdtField {
+            value,
+            variant,
+            field,
+            ty,
+        } => {
             validate_expr(value, scope, local_sigs, import_sigs, adt_sigs, in_function)?;
 
             let Ty::Adt(adt_name) = value.ty() else {
@@ -1599,7 +1792,10 @@ fn validate_expr(
         }
         Expr::Box { value, ty } => {
             validate_expr(value, scope, local_sigs, import_sigs, adt_sigs, in_function)?;
-            check_value_ty(&value.ty(), &format!("in function `{in_function}`: boxed value"))?;
+            check_value_ty(
+                &value.ty(),
+                &format!("in function `{in_function}`: boxed value"),
+            )?;
             let raw = Ty::Box(Box::new(value.ty()));
             let owned = Ty::Owned(Box::new(value.ty()));
             if *ty != raw && *ty != owned {
@@ -1627,7 +1823,13 @@ fn validate_expr(
             }
             Ok(())
         }
-        Expr::Extern { symbol: _, args, param_tys, variadic_args, ty } => {
+        Expr::Extern {
+            symbol: _,
+            args,
+            param_tys,
+            variadic_args,
+            ty,
+        } => {
             for arg in args {
                 validate_expr(arg, scope, local_sigs, import_sigs, adt_sigs, in_function)?;
             }
@@ -1688,7 +1890,14 @@ fn validate_expr(
         }
         Expr::Load { ptr, offset, ty } => {
             validate_expr(ptr, scope, local_sigs, import_sigs, adt_sigs, in_function)?;
-            validate_expr(offset, scope, local_sigs, import_sigs, adt_sigs, in_function)?;
+            validate_expr(
+                offset,
+                scope,
+                local_sigs,
+                import_sigs,
+                adt_sigs,
+                in_function,
+            )?;
             if ptr.ty() != Ty::Ptr {
                 return Err(HirError::Semantic(format!(
                     "in function `{in_function}`: load pointer has type {:?}, expected ptr",
@@ -1764,6 +1973,8 @@ fn is_load_store_representable(ty: &Ty) -> bool {
 /// (checked separately by the `Expr::Extern` validation arm above, which
 /// rejects it inside `param_tys`).
 fn is_extern_representable(ty: &Ty) -> bool {
-    matches!(ty, Ty::I64 | Ty::F64 | Ty::Bool | Ty::Str | Ty::Unit | Ty::Ptr)
+    matches!(
+        ty,
+        Ty::I64 | Ty::F64 | Ty::Bool | Ty::Str | Ty::Unit | Ty::Ptr
+    )
 }
-

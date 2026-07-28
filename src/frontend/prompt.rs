@@ -818,14 +818,18 @@ fn strip_markdown_fence(text: &str) -> &str {
 /// [`Diagnostic`]s it carried. Pure and network-independent, like the
 /// `handle_response` functions that call it -- unit-tested with canned
 /// text, no live API key needed.
-pub(crate) fn parse_envelope(text: &str, file: &str) -> Result<(Module, Vec<Diagnostic>), FrontendError> {
+pub(crate) fn parse_envelope(
+    text: &str,
+    file: &str,
+) -> Result<(Module, Vec<Diagnostic>), FrontendError> {
     let text = strip_markdown_fence(text);
-    let envelope: ResponseEnvelope = serde_json::from_str(text).map_err(|e| FrontendError::InvalidHir {
-        message: format!(
-            "{file}: error: model reply was not a valid {{diagnostics, hir}} envelope: {e}"
-        ),
-        raw_reply: text.to_string(),
-    })?;
+    let envelope: ResponseEnvelope =
+        serde_json::from_str(text).map_err(|e| FrontendError::InvalidHir {
+            message: format!(
+                "{file}: error: model reply was not a valid {{diagnostics, hir}} envelope: {e}"
+            ),
+            raw_reply: text.to_string(),
+        })?;
 
     let diagnostics = parse_envelope_diagnostics(envelope.diagnostics, file)?;
 
@@ -852,19 +856,21 @@ pub(crate) fn parse_skeleton_envelope(
     file: &str,
 ) -> Result<(ModuleSkeleton, Vec<Diagnostic>), FrontendError> {
     let text = strip_markdown_fence(text);
-    let envelope: SkeletonResponseEnvelope = serde_json::from_str(text).map_err(|e| FrontendError::InvalidHir {
-        message: format!(
-            "{file}: error: model reply was not a valid {{diagnostics, skeleton}} envelope: {e}"
-        ),
-        raw_reply: text.to_string(),
-    })?;
+    let envelope: SkeletonResponseEnvelope =
+        serde_json::from_str(text).map_err(|e| FrontendError::InvalidHir {
+            message: format!(
+                "{file}: error: model reply was not a valid {{diagnostics, skeleton}} envelope: {e}"
+            ),
+            raw_reply: text.to_string(),
+        })?;
 
     let diagnostics = parse_envelope_diagnostics(envelope.diagnostics, file)?;
 
-    let skeleton: ModuleSkeleton = serde_json::from_value(envelope.skeleton).map_err(|e| FrontendError::InvalidHir {
-        message: format!("{file}: error: failed to parse HIR JSON: {e}"),
-        raw_reply: text.to_string(),
-    })?;
+    let skeleton: ModuleSkeleton =
+        serde_json::from_value(envelope.skeleton).map_err(|e| FrontendError::InvalidHir {
+            message: format!("{file}: error: failed to parse HIR JSON: {e}"),
+            raw_reply: text.to_string(),
+        })?;
 
     Ok((skeleton, diagnostics))
 }
@@ -968,8 +974,15 @@ mod tests {
     /// stay the single source of truth enforced by the compiler.
     fn every_ty() -> Vec<Ty> {
         vec![
-            Ty::I64, Ty::F64, Ty::Bool, Ty::Str, Ty::Unit,
-            Ty::Array { elem: Box::new(Ty::I64), len: 1 },
+            Ty::I64,
+            Ty::F64,
+            Ty::Bool,
+            Ty::Str,
+            Ty::Unit,
+            Ty::Array {
+                elem: Box::new(Ty::I64),
+                len: 1,
+            },
             Ty::Adt("Point".to_string()),
             Ty::Box(Box::new(Ty::Adt("Point".to_string()))),
             Ty::Owned(Box::new(Ty::Adt("Point".to_string()))),
@@ -980,9 +993,20 @@ mod tests {
 
     fn every_bin_op() -> Vec<BinOp> {
         vec![
-            BinOp::Add, BinOp::Sub, BinOp::Mul, BinOp::Div, BinOp::Rem,
-            BinOp::Eq, BinOp::Ne, BinOp::Lt, BinOp::Le, BinOp::Gt, BinOp::Ge,
-            BinOp::And, BinOp::Or, BinOp::Concat,
+            BinOp::Add,
+            BinOp::Sub,
+            BinOp::Mul,
+            BinOp::Div,
+            BinOp::Rem,
+            BinOp::Eq,
+            BinOp::Ne,
+            BinOp::Lt,
+            BinOp::Le,
+            BinOp::Gt,
+            BinOp::Ge,
+            BinOp::And,
+            BinOp::Or,
+            BinOp::Concat,
         ]
     }
 
@@ -992,33 +1016,76 @@ mod tests {
 
     fn every_expr() -> Vec<Expr> {
         vec![
-            Expr::IntLit { value: 0, ty: Ty::I64 },
-            Expr::FloatLit { value: 0.0, ty: Ty::F64 },
-            Expr::BoolLit { value: true, ty: Ty::Bool },
-            Expr::StrLit { value: String::new(), ty: Ty::Str },
-            Expr::Var { name: "x".to_string(), ty: Ty::I64 },
-            Expr::Call { callee: "f".to_string(), args: vec![], ty: Ty::Unit },
+            Expr::IntLit {
+                value: 0,
+                ty: Ty::I64,
+            },
+            Expr::FloatLit {
+                value: 0.0,
+                ty: Ty::F64,
+            },
+            Expr::BoolLit {
+                value: true,
+                ty: Ty::Bool,
+            },
+            Expr::StrLit {
+                value: String::new(),
+                ty: Ty::Str,
+            },
+            Expr::Var {
+                name: "x".to_string(),
+                ty: Ty::I64,
+            },
+            Expr::Call {
+                callee: "f".to_string(),
+                args: vec![],
+                ty: Ty::Unit,
+            },
             Expr::Binary {
                 op: BinOp::Add,
-                lhs: Box::new(Expr::IntLit { value: 0, ty: Ty::I64 }),
-                rhs: Box::new(Expr::IntLit { value: 0, ty: Ty::I64 }),
+                lhs: Box::new(Expr::IntLit {
+                    value: 0,
+                    ty: Ty::I64,
+                }),
+                rhs: Box::new(Expr::IntLit {
+                    value: 0,
+                    ty: Ty::I64,
+                }),
                 ty: Ty::I64,
             },
             Expr::Unary {
                 op: UnaryOp::Neg,
-                value: Box::new(Expr::IntLit { value: 0, ty: Ty::I64 }),
+                value: Box::new(Expr::IntLit {
+                    value: 0,
+                    ty: Ty::I64,
+                }),
                 ty: Ty::I64,
             },
             Expr::ArrayLit {
-                elements: vec![Expr::IntLit { value: 0, ty: Ty::I64 }],
-                ty: Ty::Array { elem: Box::new(Ty::I64), len: 1 },
+                elements: vec![Expr::IntLit {
+                    value: 0,
+                    ty: Ty::I64,
+                }],
+                ty: Ty::Array {
+                    elem: Box::new(Ty::I64),
+                    len: 1,
+                },
             },
             Expr::Index {
                 array: Box::new(Expr::ArrayLit {
-                    elements: vec![Expr::IntLit { value: 0, ty: Ty::I64 }],
-                    ty: Ty::Array { elem: Box::new(Ty::I64), len: 1 },
+                    elements: vec![Expr::IntLit {
+                        value: 0,
+                        ty: Ty::I64,
+                    }],
+                    ty: Ty::Array {
+                        elem: Box::new(Ty::I64),
+                        len: 1,
+                    },
                 }),
-                index: Box::new(Expr::IntLit { value: 0, ty: Ty::I64 }),
+                index: Box::new(Expr::IntLit {
+                    value: 0,
+                    ty: Ty::I64,
+                }),
                 ty: Ty::I64,
             },
             Expr::AdtLit {
@@ -1026,22 +1093,34 @@ mod tests {
                 variant: "Point".to_string(),
                 fields: vec![FieldInit {
                     name: "x".to_string(),
-                    value: Expr::IntLit { value: 0, ty: Ty::I64 },
+                    value: Expr::IntLit {
+                        value: 0,
+                        ty: Ty::I64,
+                    },
                 }],
                 ty: Ty::Adt("Point".to_string()),
             },
             Expr::AdtTag {
-                value: Box::new(Expr::Var { name: "p".to_string(), ty: Ty::Adt("Point".to_string()) }),
+                value: Box::new(Expr::Var {
+                    name: "p".to_string(),
+                    ty: Ty::Adt("Point".to_string()),
+                }),
                 ty: Ty::I64,
             },
             Expr::AdtField {
-                value: Box::new(Expr::Var { name: "p".to_string(), ty: Ty::Adt("Point".to_string()) }),
+                value: Box::new(Expr::Var {
+                    name: "p".to_string(),
+                    ty: Ty::Adt("Point".to_string()),
+                }),
                 variant: "Point".to_string(),
                 field: "x".to_string(),
                 ty: Ty::I64,
             },
             Expr::Box {
-                value: Box::new(Expr::Var { name: "p".to_string(), ty: Ty::Adt("Point".to_string()) }),
+                value: Box::new(Expr::Var {
+                    name: "p".to_string(),
+                    ty: Ty::Adt("Point".to_string()),
+                }),
                 ty: Ty::Box(Box::new(Ty::Adt("Point".to_string()))),
             },
             Expr::Unbox {
@@ -1053,22 +1132,40 @@ mod tests {
             },
             Expr::Extern {
                 symbol: "sqrt".to_string(),
-                args: vec![Expr::FloatLit { value: 0.0, ty: Ty::F64 }],
+                args: vec![Expr::FloatLit {
+                    value: 0.0,
+                    ty: Ty::F64,
+                }],
                 param_tys: vec![Ty::F64],
                 variadic_args: vec![],
                 ty: Ty::F64,
             },
-            Expr::Alloc { size: Box::new(Expr::IntLit { value: 8, ty: Ty::I64 }), ty: Ty::Ptr },
+            Expr::Alloc {
+                size: Box::new(Expr::IntLit {
+                    value: 8,
+                    ty: Ty::I64,
+                }),
+                ty: Ty::Ptr,
+            },
             Expr::Load {
                 ptr: Box::new(Expr::Alloc {
-                    size: Box::new(Expr::IntLit { value: 8, ty: Ty::I64 }),
+                    size: Box::new(Expr::IntLit {
+                        value: 8,
+                        ty: Ty::I64,
+                    }),
                     ty: Ty::Ptr,
                 }),
-                offset: Box::new(Expr::IntLit { value: 0, ty: Ty::I64 }),
+                offset: Box::new(Expr::IntLit {
+                    value: 0,
+                    ty: Ty::I64,
+                }),
                 ty: Ty::I64,
             },
             Expr::Cast {
-                value: Box::new(Expr::IntLit { value: 65, ty: Ty::I64 }),
+                value: Box::new(Expr::IntLit {
+                    value: 65,
+                    ty: Ty::I64,
+                }),
                 to: Ty::Byte,
                 ty: Ty::Byte,
             },
@@ -1077,22 +1174,65 @@ mod tests {
 
     fn every_stmt() -> Vec<Stmt> {
         vec![
-            Stmt::Expr { expr: Expr::IntLit { value: 0, ty: Ty::I64 } },
+            Stmt::Expr {
+                expr: Expr::IntLit {
+                    value: 0,
+                    ty: Ty::I64,
+                },
+            },
             Stmt::Return { value: None },
-            Stmt::Let { name: "x".to_string(), ty: Ty::I64, value: Expr::IntLit { value: 0, ty: Ty::I64 } },
-            Stmt::Assign { name: "x".to_string(), value: Expr::IntLit { value: 0, ty: Ty::I64 } },
-            Stmt::Label { name: "l0".to_string() },
-            Stmt::Jump { target: "l0".to_string() },
+            Stmt::Let {
+                name: "x".to_string(),
+                ty: Ty::I64,
+                value: Expr::IntLit {
+                    value: 0,
+                    ty: Ty::I64,
+                },
+            },
+            Stmt::Assign {
+                name: "x".to_string(),
+                value: Expr::IntLit {
+                    value: 0,
+                    ty: Ty::I64,
+                },
+            },
+            Stmt::Label {
+                name: "l0".to_string(),
+            },
+            Stmt::Jump {
+                target: "l0".to_string(),
+            },
             Stmt::CondJump {
-                cond: Expr::BoolLit { value: true, ty: Ty::Bool },
+                cond: Expr::BoolLit {
+                    value: true,
+                    ty: Ty::Bool,
+                },
                 if_true: "l0".to_string(),
                 if_false: "l0".to_string(),
             },
-            Stmt::Defer { expr: Expr::Call { callee: "f".to_string(), args: vec![], ty: Ty::Unit } },
+            Stmt::Defer {
+                expr: Expr::Call {
+                    callee: "f".to_string(),
+                    args: vec![],
+                    ty: Ty::Unit,
+                },
+            },
             Stmt::Store {
-                ptr: Expr::Alloc { size: Box::new(Expr::IntLit { value: 8, ty: Ty::I64 }), ty: Ty::Ptr },
-                offset: Expr::IntLit { value: 0, ty: Ty::I64 },
-                value: Expr::IntLit { value: 0, ty: Ty::I64 },
+                ptr: Expr::Alloc {
+                    size: Box::new(Expr::IntLit {
+                        value: 8,
+                        ty: Ty::I64,
+                    }),
+                    ty: Ty::Ptr,
+                },
+                offset: Expr::IntLit {
+                    value: 0,
+                    ty: Ty::I64,
+                },
+                value: Expr::IntLit {
+                    value: 0,
+                    ty: Ty::I64,
+                },
             },
         ]
     }
@@ -1167,7 +1307,10 @@ mod tests {
             functions: vec![
                 Function {
                     name: "helper".to_string(),
-                    params: vec![Param { name: "x".to_string(), ty: Ty::I64 }],
+                    params: vec![Param {
+                        name: "x".to_string(),
+                        ty: Ty::I64,
+                    }],
                     ret_ty: Ty::Str,
                     body: vec![],
                     doc: "does helper things".to_string(),
@@ -1244,8 +1387,14 @@ mod tests {
         // specifically: it fails if a field is ever renamed on one side
         // without the other, or if the "no body" callout regresses.
         for field in [
-            "\"name\"", "\"exports\"", "\"imports\"", "\"adts\"", "\"functions\"", "\"params\"",
-            "\"ret_ty\"", "\"doc\"",
+            "\"name\"",
+            "\"exports\"",
+            "\"imports\"",
+            "\"adts\"",
+            "\"functions\"",
+            "\"params\"",
+            "\"ret_ty\"",
+            "\"doc\"",
         ] {
             assert!(
                 SYSTEM_PROMPT_TEMPLATE.contains(field),
@@ -1345,7 +1494,10 @@ mod tests {
             search_from = marker_at + marker.len();
         }
 
-        assert!(examples.len() >= 3, "expected at least 3 \"Example --\" blocks in SYSTEM_PROMPT_TEMPLATE");
+        assert!(
+            examples.len() >= 3,
+            "expected at least 3 \"Example --\" blocks in SYSTEM_PROMPT_TEMPLATE"
+        );
         let mut saw_a_skeleton_example = false;
         for example in examples {
             let value: serde_json::Value =
@@ -1430,7 +1582,10 @@ mod tests {
         assert_eq!(diagnostics.len(), 1);
         assert!(!diagnostics[0].is_error());
         assert_eq!(diagnostics[0].message, "assumed defaults");
-        assert_eq!(diagnostics[0].line, None, "a reply without \"line\" should leave it None");
+        assert_eq!(
+            diagnostics[0].line, None,
+            "a reply without \"line\" should leave it None"
+        );
     }
 
     #[test]
@@ -1453,7 +1608,10 @@ mod tests {
 
         let (_hir, diagnostics) = parse_envelope(&text, "main.txt").expect("should parse");
         assert_eq!(diagnostics[0].line, Some(3));
-        assert_eq!(diagnostics[0].to_string(), "main.txt:3: warning: assumed defaults");
+        assert_eq!(
+            diagnostics[0].to_string(),
+            "main.txt:3: warning: assumed defaults"
+        );
     }
 
     #[test]
@@ -1585,7 +1743,8 @@ mod tests {
     #[test]
     fn missing_skeleton_field_is_a_clear_error() {
         let text = serde_json::json!({"diagnostics": []}).to_string();
-        let err = parse_skeleton_envelope(&text, "main.txt").expect_err("missing skeleton should fail");
+        let err =
+            parse_skeleton_envelope(&text, "main.txt").expect_err("missing skeleton should fail");
         assert!(err.to_string().contains("main.txt"));
     }
 
@@ -1597,7 +1756,8 @@ mod tests {
         })
         .to_string();
 
-        let err = parse_skeleton_envelope(&text, "main.txt").expect_err("unknown severity should fail");
+        let err =
+            parse_skeleton_envelope(&text, "main.txt").expect_err("unknown severity should fail");
         assert!(err.to_string().contains("unknown diagnostic severity"));
     }
 }

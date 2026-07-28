@@ -53,7 +53,10 @@ pub fn known_models(api_key: Option<&str>) -> Result<Vec<ModelInfo>, FrontendErr
         .header("anthropic-version", ANTHROPIC_VERSION)
         .send()
         .map_err(|e| {
-            FrontendError::Failed(format!("request to Claude models list failed: {}", e.without_url()))
+            FrontendError::Failed(format!(
+                "request to Claude models list failed: {}",
+                e.without_url()
+            ))
         })?;
     let status = response.status().as_u16();
     let body_text = super::read_response_body(response, "list-models")?;
@@ -101,7 +104,10 @@ fn parse_models_list(status: u16, body: &str) -> Result<Vec<ModelInfo>, Frontend
     Ok(parsed
         .data
         .into_iter()
-        .map(|m| ModelInfo { name: m.id, description: m.display_name })
+        .map(|m| ModelInfo {
+            name: m.id,
+            description: m.display_name,
+        })
         .collect())
 }
 
@@ -121,8 +127,15 @@ impl ClaudeFrontend {
         verbose: bool,
         system_prompt: String,
     ) -> Result<Self, FrontendError> {
-        GenericFrontend::from_env(&CLAUDE_SPEC, explicit_key, explicit_model, effort, verbose, system_prompt)
-            .map(Self)
+        GenericFrontend::from_env(
+            &CLAUDE_SPEC,
+            explicit_key,
+            explicit_model,
+            effort,
+            verbose,
+            system_prompt,
+        )
+        .map(Self)
     }
 
     #[cfg(test)]
@@ -146,7 +159,11 @@ impl ClaudeFrontend {
     /// Dev/test hook: point at a different base URL (e.g. a local stub).
     #[cfg(test)]
     fn with_base_url(api_key: impl Into<String>, base_url: impl Into<String>) -> Self {
-        Self(GenericFrontend::with_base_url(&CLAUDE_SPEC, api_key, base_url))
+        Self(GenericFrontend::with_base_url(
+            &CLAUDE_SPEC,
+            api_key,
+            base_url,
+        ))
     }
 }
 
@@ -177,7 +194,8 @@ impl Frontend for ClaudeFrontend {
         diagnostics: &[String],
         other_skeletons: &[ModuleSkeleton],
     ) -> Result<SkeletonOutput, FrontendError> {
-        self.0.repair_skeleton(source, file, prior_reply, diagnostics, other_skeletons)
+        self.0
+            .repair_skeleton(source, file, prior_reply, diagnostics, other_skeletons)
     }
 
     fn repair_hir(
@@ -188,7 +206,8 @@ impl Frontend for ClaudeFrontend {
         prior_reply: &str,
         diagnostics: &[String],
     ) -> Result<FrontendOutput, FrontendError> {
-        self.0.repair_hir(source, file, other_skeletons, prior_reply, diagnostics)
+        self.0
+            .repair_hir(source, file, other_skeletons, prior_reply, diagnostics)
     }
 }
 
@@ -225,12 +244,9 @@ mod tests {
 
     #[test]
     fn effort_override_is_honored() {
-        let frontend = ClaudeFrontend::from_config(
-            Some("sk-ant-test".to_string()),
-            None,
-            Some(Effort::Low),
-        )
-        .expect("should construct");
+        let frontend =
+            ClaudeFrontend::from_config(Some("sk-ant-test".to_string()), None, Some(Effort::Low))
+                .expect("should construct");
         assert_eq!(frontend.0.effort, Some(Effort::Low));
     }
 

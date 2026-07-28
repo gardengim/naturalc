@@ -10,7 +10,9 @@
 use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
 
-use super::{Effort, Frontend, FrontendError, FrontendOutput, ModelInfo, SkeletonOutput, TokenUsage};
+use super::{
+    Effort, Frontend, FrontendError, FrontendOutput, ModelInfo, SkeletonOutput, TokenUsage,
+};
 use crate::hir::ModuleSkeleton;
 
 const DEFAULT_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1beta";
@@ -36,7 +38,10 @@ pub fn known_models(api_key: Option<&str>) -> Result<Vec<ModelInfo>, FrontendErr
         DEFAULT_BASE_URL.trim_end_matches('/')
     );
     let response = client.get(url).send().map_err(|e| {
-        FrontendError::Failed(format!("request to Gemini models list failed: {}", e.without_url()))
+        FrontendError::Failed(format!(
+            "request to Gemini models list failed: {}",
+            e.without_url()
+        ))
     })?;
     let status = response.status().as_u16();
     let body_text = super::read_response_body(response, "list-models")?;
@@ -89,9 +94,17 @@ fn parse_models_list(status: u16, body: &str) -> Result<Vec<ModelInfo>, Frontend
     Ok(parsed
         .models
         .into_iter()
-        .filter(|m| m.supported_generation_methods.iter().any(|m| m == "generateContent"))
+        .filter(|m| {
+            m.supported_generation_methods
+                .iter()
+                .any(|m| m == "generateContent")
+        })
         .map(|m| ModelInfo {
-            name: m.name.strip_prefix("models/").unwrap_or(&m.name).to_string(),
+            name: m
+                .name
+                .strip_prefix("models/")
+                .unwrap_or(&m.name)
+                .to_string(),
             description: m.display_name,
         })
         .collect())
@@ -324,9 +337,14 @@ struct ApiError {
 impl GeminiFrontend {
     fn send(&self, user_message: &str, file: &str) -> Result<(u16, String), FrontendError> {
         let request = GenerateContentRequest {
-            contents: vec![Content { role: "user", parts: vec![Part { text: user_message }] }],
+            contents: vec![Content {
+                role: "user",
+                parts: vec![Part { text: user_message }],
+            }],
             system_instruction: SystemInstruction {
-                parts: vec![Part { text: &self.system_prompt }],
+                parts: vec![Part {
+                    text: &self.system_prompt,
+                }],
             },
             generation_config: GenerationConfig {
                 response_mime_type: "application/json",
@@ -337,7 +355,10 @@ impl GeminiFrontend {
         let url = generate_content_url(&self.base_url, &self.model, &self.api_key);
 
         let response = self.client.post(url).json(&request).send().map_err(|e| {
-            FrontendError::Retryable(format!("{file}: error: request to Gemini API failed: {}", e.without_url()))
+            FrontendError::Retryable(format!(
+                "{file}: error: request to Gemini API failed: {}",
+                e.without_url()
+            ))
         })?;
 
         let status = response.status().as_u16();
@@ -381,7 +402,8 @@ impl Frontend for GeminiFrontend {
         diagnostics: &[String],
         other_skeletons: &[ModuleSkeleton],
     ) -> Result<SkeletonOutput, FrontendError> {
-        let message = super::repair_request_message(source, prior_reply, diagnostics, other_skeletons);
+        let message =
+            super::repair_request_message(source, prior_reply, diagnostics, other_skeletons);
         let (status, body_text) = self.send(&message, file)?;
         handle_skeleton_response(status, &body_text, file, self.verbose)
     }
@@ -395,7 +417,8 @@ impl Frontend for GeminiFrontend {
         prior_reply: &str,
         diagnostics: &[String],
     ) -> Result<FrontendOutput, FrontendError> {
-        let message = super::repair_request_message(source, prior_reply, diagnostics, other_skeletons);
+        let message =
+            super::repair_request_message(source, prior_reply, diagnostics, other_skeletons);
         let (status, body_text) = self.send(&message, file)?;
         handle_response(status, &body_text, file, self.verbose)
     }
@@ -416,7 +439,9 @@ fn extract_text(
     file: &str,
 ) -> Result<(String, Option<TokenUsage>, Option<String>), FrontendError> {
     let body: GenerateContentResponse = serde_json::from_str(body_json).map_err(|e| {
-        FrontendError::Failed(format!("{file}: error: failed to parse Gemini API response: {e}"))
+        FrontendError::Failed(format!(
+            "{file}: error: failed to parse Gemini API response: {e}"
+        ))
     })?;
 
     if !(200..300).contains(&status) {
@@ -435,7 +460,9 @@ fn extract_text(
     }
 
     let candidate = body.candidates.into_iter().next().ok_or_else(|| {
-        FrontendError::Failed(format!("{file}: error: Gemini API response had no candidates"))
+        FrontendError::Failed(format!(
+            "{file}: error: Gemini API response had no candidates"
+        ))
     })?;
 
     if candidate.finish_reason.as_deref() == Some("MAX_TOKENS") {
@@ -452,7 +479,11 @@ fn extract_text(
         .filter(|p| p.thought == Some(true))
         .filter_map(|p| p.text.clone())
         .collect();
-    let thinking = if thinking.is_empty() { None } else { Some(thinking.join("\n")) };
+    let thinking = if thinking.is_empty() {
+        None
+    } else {
+        Some(thinking.join("\n"))
+    };
 
     let text = parts
         .into_iter()
@@ -488,7 +519,11 @@ fn handle_response(
         super::print_verbose_reply(file, &text, thinking.as_deref(), usage);
     }
     let (hir, diagnostics) = super::parse_envelope(&text, file)?;
-    Ok(FrontendOutput { hir, diagnostics, usage })
+    Ok(FrontendOutput {
+        hir,
+        diagnostics,
+        usage,
+    })
 }
 
 /// Pass 1's counterpart to [`handle_response`]: same status/finishReason
@@ -505,7 +540,11 @@ fn handle_skeleton_response(
         super::print_verbose_reply(file, &text, thinking.as_deref(), usage);
     }
     let (skeleton, diagnostics) = super::parse_skeleton_envelope(&text, file)?;
-    Ok(SkeletonOutput { skeleton, diagnostics, usage })
+    Ok(SkeletonOutput {
+        skeleton,
+        diagnostics,
+        usage,
+    })
 }
 
 #[cfg(test)]
@@ -525,8 +564,14 @@ mod tests {
 
     #[test]
     fn missing_api_key_fails_fast_with_a_helpful_message() {
-        let err = GeminiFrontend::from_config(None, None, None, false, crate::frontend::build_system_prompt(&[]))
-            .expect_err("no key should error");
+        let err = GeminiFrontend::from_config(
+            None,
+            None,
+            None,
+            false,
+            crate::frontend::build_system_prompt(&[]),
+        )
+        .expect_err("no key should error");
         assert!(matches!(err, FrontendError::Failed(_)));
         assert!(err.to_string().contains("GEMINI_API_KEY"));
     }
@@ -630,9 +675,14 @@ mod tests {
     #[test]
     fn request_serializes_with_expected_shape() {
         let request = GenerateContentRequest {
-            contents: vec![Content { role: "user", parts: vec![Part { text: "hello" }] }],
+            contents: vec![Content {
+                role: "user",
+                parts: vec![Part { text: "hello" }],
+            }],
             system_instruction: SystemInstruction {
-                parts: vec![Part { text: "system prompt" }],
+                parts: vec![Part {
+                    text: "system prompt",
+                }],
             },
             generation_config: GenerationConfig {
                 response_mime_type: "application/json",
@@ -643,15 +693,28 @@ mod tests {
 
         assert_eq!(json["contents"][0]["role"], "user");
         assert_eq!(json["contents"][0]["parts"][0]["text"], "hello");
-        assert_eq!(json["systemInstruction"]["parts"][0]["text"], "system prompt");
-        assert_eq!(json["generationConfig"]["responseMimeType"], "application/json");
+        assert_eq!(
+            json["systemInstruction"]["parts"][0]["text"],
+            "system prompt"
+        );
+        assert_eq!(
+            json["generationConfig"]["responseMimeType"],
+            "application/json"
+        );
     }
 
     #[test]
     fn thinking_config_is_omitted_from_the_request_when_no_effort_is_set() {
         let request = GenerateContentRequest {
-            contents: vec![Content { role: "user", parts: vec![Part { text: "hello" }] }],
-            system_instruction: SystemInstruction { parts: vec![Part { text: "system prompt" }] },
+            contents: vec![Content {
+                role: "user",
+                parts: vec![Part { text: "hello" }],
+            }],
+            system_instruction: SystemInstruction {
+                parts: vec![Part {
+                    text: "system prompt",
+                }],
+            },
             generation_config: GenerationConfig {
                 response_mime_type: "application/json",
                 thinking_config: None,
@@ -664,8 +727,15 @@ mod tests {
     #[test]
     fn thinking_budget_is_included_in_the_request_when_effort_is_set() {
         let request = GenerateContentRequest {
-            contents: vec![Content { role: "user", parts: vec![Part { text: "hello" }] }],
-            system_instruction: SystemInstruction { parts: vec![Part { text: "system prompt" }] },
+            contents: vec![Content {
+                role: "user",
+                parts: vec![Part { text: "hello" }],
+            }],
+            system_instruction: SystemInstruction {
+                parts: vec![Part {
+                    text: "system prompt",
+                }],
+            },
             generation_config: GenerationConfig {
                 response_mime_type: "application/json",
                 thinking_config: Some(ThinkingConfig {
@@ -676,9 +746,19 @@ mod tests {
             },
         };
         let json: serde_json::Value = serde_json::to_value(&request).unwrap();
-        assert_eq!(json["generationConfig"]["thinkingConfig"]["thinkingBudget"], 8192);
-        assert!(json["generationConfig"]["thinkingConfig"].get("thinkingLevel").is_none());
-        assert_eq!(json["generationConfig"]["thinkingConfig"]["includeThoughts"], true);
+        assert_eq!(
+            json["generationConfig"]["thinkingConfig"]["thinkingBudget"],
+            8192
+        );
+        assert!(
+            json["generationConfig"]["thinkingConfig"]
+                .get("thinkingLevel")
+                .is_none()
+        );
+        assert_eq!(
+            json["generationConfig"]["thinkingConfig"]["includeThoughts"],
+            true
+        );
     }
 
     #[test]
@@ -700,7 +780,10 @@ mod tests {
     fn thinking_config_for_a_25_generation_model_uses_thinking_budget() {
         let config = thinking_config_for(Some(Effort::Low), "gemini-2.5-pro")
             .expect("effort should produce a thinking config");
-        assert_eq!(config.thinking_budget, Some(Effort::Low.as_gemini_thinking_budget()));
+        assert_eq!(
+            config.thinking_budget,
+            Some(Effort::Low.as_gemini_thinking_budget())
+        );
         assert_eq!(config.thinking_level, None);
     }
 
@@ -709,7 +792,10 @@ mod tests {
         let config = thinking_config_for(Some(Effort::Low), "gemini-3-pro")
             .expect("effort should produce a thinking config");
         assert_eq!(config.thinking_budget, None);
-        assert_eq!(config.thinking_level, Some(Effort::Low.as_gemini_thinking_level()));
+        assert_eq!(
+            config.thinking_level,
+            Some(Effort::Low.as_gemini_thinking_level())
+        );
     }
 
     #[test]
@@ -833,7 +919,8 @@ mod tests {
         })
         .to_string();
 
-        let err = handle_response(200, &body, "main.txt", false).expect_err("truncation should fail");
+        let err =
+            handle_response(200, &body, "main.txt", false).expect_err("truncation should fail");
         assert!(err.to_string().contains("MAX_TOKENS"));
     }
 
@@ -841,7 +928,8 @@ mod tests {
     fn response_with_no_candidates_is_an_error() {
         let body = serde_json::json!({ "candidates": [] }).to_string();
 
-        let err = handle_response(200, &body, "main.txt", false).expect_err("no candidates should fail");
+        let err =
+            handle_response(200, &body, "main.txt", false).expect_err("no candidates should fail");
         assert!(err.to_string().contains("no candidates"));
     }
 
@@ -866,7 +954,8 @@ mod tests {
         })
         .to_string();
 
-        let err = handle_response(200, &body, "main.txt", false).expect_err("invalid HIR should fail");
+        let err =
+            handle_response(200, &body, "main.txt", false).expect_err("invalid HIR should fail");
         assert!(err.to_string().contains("main.txt"));
     }
 
@@ -907,7 +996,8 @@ mod tests {
         })
         .to_string();
 
-        let output = handle_skeleton_response(200, &body, "main.txt", false).expect("should succeed");
+        let output =
+            handle_skeleton_response(200, &body, "main.txt", false).expect("should succeed");
         assert_eq!(output.skeleton.name, "main");
         assert_eq!(output.skeleton.functions.len(), 1);
         assert!(output.diagnostics.is_empty());
@@ -923,7 +1013,8 @@ mod tests {
         })
         .to_string();
 
-        let err = handle_skeleton_response(400, &body, "main.txt", false).expect_err("400 should fail");
+        let err =
+            handle_skeleton_response(400, &body, "main.txt", false).expect_err("400 should fail");
         assert!(err.to_string().contains("API key not valid"));
     }
 
@@ -937,7 +1028,8 @@ mod tests {
         })
         .to_string();
 
-        let err = handle_skeleton_response(200, &body, "main.txt", false).expect_err("truncation should fail");
+        let err = handle_skeleton_response(200, &body, "main.txt", false)
+            .expect_err("truncation should fail");
         assert!(err.to_string().contains("MAX_TOKENS"));
     }
 
@@ -945,7 +1037,8 @@ mod tests {
     fn skeleton_response_with_no_candidates_is_an_error() {
         let body = serde_json::json!({ "candidates": [] }).to_string();
 
-        let err = handle_skeleton_response(200, &body, "main.txt", false).expect_err("no candidates should fail");
+        let err = handle_skeleton_response(200, &body, "main.txt", false)
+            .expect_err("no candidates should fail");
         assert!(err.to_string().contains("no candidates"));
     }
 
@@ -959,7 +1052,8 @@ mod tests {
         })
         .to_string();
 
-        let err = handle_skeleton_response(200, &body, "main.txt", false).expect_err("invalid skeleton should fail");
+        let err = handle_skeleton_response(200, &body, "main.txt", false)
+            .expect_err("invalid skeleton should fail");
         assert!(err.to_string().contains("main.txt"));
     }
 

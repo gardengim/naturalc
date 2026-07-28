@@ -17,7 +17,8 @@ struct ScratchDir(PathBuf);
 
 impl ScratchDir {
     fn new(name: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("naturalc-cli-flags-{name}-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("naturalc-cli-flags-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("scratch dir should be creatable");
         Self(dir)
@@ -39,7 +40,10 @@ fn naturalc(args: &[&str], cwd: &std::path::Path) -> std::process::Output {
 }
 
 fn fixture_path(name: &str) -> PathBuf {
-    std::env::current_dir().unwrap().join("tests/fixtures").join(name)
+    std::env::current_dir()
+        .unwrap()
+        .join("tests/fixtures")
+        .join(name)
 }
 
 fn lib_std_path(name: &str) -> PathBuf {
@@ -60,14 +64,24 @@ fn compile_only_produces_an_object_file_and_no_executable() {
     // multi-module compile.
     let io_lib = lib_std_path("io.nir");
 
-    let run = naturalc(&[input.to_str().unwrap(), io_lib.to_str().unwrap(), "-c"], &scratch.0);
-    assert!(run.status.success(), "compile should succeed: {:?}", run.stderr);
+    let run = naturalc(
+        &[input.to_str().unwrap(), io_lib.to_str().unwrap(), "-c"],
+        &scratch.0,
+    );
+    assert!(
+        run.status.success(),
+        "compile should succeed: {:?}",
+        run.stderr
+    );
 
     let object_path = scratch.0.join("hello_world.o");
     let io_object_path = scratch.0.join("io.o");
     assert!(object_path.exists(), "-c should produce hello_world.o");
     assert!(io_object_path.exists(), "-c should produce io.o");
-    assert!(!scratch.0.join("a.out").exists(), "-c should not produce a linked executable");
+    assert!(
+        !scratch.0.join("a.out").exists(),
+        "-c should not produce a linked executable"
+    );
 
     // The object files link manually into a correct, runnable executable.
     let exe_path = scratch.0.join("linked");
@@ -78,9 +92,15 @@ fn compile_only_produces_an_object_file_and_no_executable() {
         .arg(&exe_path)
         .output()
         .expect("clang should run");
-    assert!(link.status.success(), "manual link should succeed: {:?}", link.stderr);
+    assert!(
+        link.status.success(),
+        "manual link should succeed: {:?}",
+        link.stderr
+    );
 
-    let program = Command::new(&exe_path).output().expect("linked binary should run");
+    let program = Command::new(&exe_path)
+        .output()
+        .expect("linked binary should run");
     assert_eq!(String::from_utf8_lossy(&program.stdout), "Hello, world!\n");
     assert_eq!(program.status.code(), Some(0));
 }
@@ -97,12 +117,26 @@ fn emit_llvm_output_is_accepted_by_clang_standalone() {
     // Part 4a") -- `lib/std/io.nir` must be compiled alongside it.
     let io_lib = lib_std_path("io.nir");
 
-    let run = naturalc(&[input.to_str().unwrap(), io_lib.to_str().unwrap(), "--emit=llvm"], &scratch.0);
-    assert!(run.status.success(), "compile should succeed: {:?}", run.stderr);
+    let run = naturalc(
+        &[
+            input.to_str().unwrap(),
+            io_lib.to_str().unwrap(),
+            "--emit=llvm",
+        ],
+        &scratch.0,
+    );
+    assert!(
+        run.status.success(),
+        "compile should succeed: {:?}",
+        run.stderr
+    );
 
     let ll_path = scratch.0.join("hello_world.ll");
     let io_ll_path = scratch.0.join("io.ll");
-    assert!(ll_path.exists(), "--emit=llvm should produce hello_world.ll");
+    assert!(
+        ll_path.exists(),
+        "--emit=llvm should produce hello_world.ll"
+    );
     assert!(io_ll_path.exists(), "--emit=llvm should produce io.ll");
 
     let exe_path = scratch.0.join("from_ll");
@@ -113,9 +147,15 @@ fn emit_llvm_output_is_accepted_by_clang_standalone() {
         .arg(&exe_path)
         .output()
         .expect("clang should run");
-    assert!(compile.status.success(), "clang should accept the emitted IR standalone: {:?}", compile.stderr);
+    assert!(
+        compile.status.success(),
+        "clang should accept the emitted IR standalone: {:?}",
+        compile.stderr
+    );
 
-    let program = Command::new(&exe_path).output().expect("compiled binary should run");
+    let program = Command::new(&exe_path)
+        .output()
+        .expect("compiled binary should run");
     assert_eq!(String::from_utf8_lossy(&program.stdout), "Hello, world!\n");
     assert_eq!(program.status.code(), Some(0));
 }
@@ -132,7 +172,11 @@ fn the_dev_path_never_creates_a_naturalc_cache_directory() {
     let input = fixture_path("trivial_return.nir");
 
     let run = naturalc(&[input.to_str().unwrap(), "-o", "out", "-v"], &scratch.0);
-    assert!(run.status.success(), "compile should succeed: {:?}", run.stderr);
+    assert!(
+        run.status.success(),
+        "compile should succeed: {:?}",
+        run.stderr
+    );
 
     assert!(
         !scratch.0.join(".naturalc").exists(),
@@ -156,10 +200,17 @@ fn emit_hir_prints_valid_pretty_printed_hir_json_to_stdout() {
     let input = fixture_path("trivial_return.nir");
 
     let run = naturalc(&[input.to_str().unwrap(), "--emit=hir"], &scratch.0);
-    assert!(run.status.success(), "compile should succeed: {:?}", run.stderr);
+    assert!(
+        run.status.success(),
+        "compile should succeed: {:?}",
+        run.stderr
+    );
 
     let stdout = String::from_utf8_lossy(&run.stdout);
-    assert!(stdout.contains("\n  "), "expected pretty-printed (indented) JSON, got: {stdout}");
+    assert!(
+        stdout.contains("\n  "),
+        "expected pretty-printed (indented) JSON, got: {stdout}"
+    );
 
     let value: serde_json::Value =
         serde_json::from_str(&stdout).expect("stdout should be a single valid JSON document");
@@ -175,8 +226,16 @@ fn missing_dotenv_file_is_a_true_no_op() {
     let scratch = ScratchDir::new("dotenv-missing");
 
     let run = naturalc(&["--list-models"], &scratch.0);
-    assert!(run.status.success(), "should succeed with no .env present: {:?}", run.stderr);
-    assert!(run.stderr.is_empty(), "no .env-related message should print when there is no .env: {:?}", run.stderr);
+    assert!(
+        run.status.success(),
+        "should succeed with no .env present: {:?}",
+        run.stderr
+    );
+    assert!(
+        run.stderr.is_empty(),
+        "no .env-related message should print when there is no .env: {:?}",
+        run.stderr
+    );
 
     let stdout = String::from_utf8_lossy(&run.stdout);
     assert!(stdout.contains("claude:") && stdout.contains("openai:") && stdout.contains("gemini:"));
@@ -189,10 +248,18 @@ fn malformed_dotenv_file_produces_a_clear_error_and_exits_2() {
         .expect("scratch .env should be writable");
 
     let run = naturalc(&["--list-models"], &scratch.0);
-    assert_eq!(run.status.code(), Some(2), "a malformed .env should be a usage error: {:?}", run);
+    assert_eq!(
+        run.status.code(),
+        Some(2),
+        "a malformed .env should be a usage error: {:?}",
+        run
+    );
 
     let stderr = String::from_utf8_lossy(&run.stderr);
-    assert!(stderr.contains(".env"), "error should mention .env: {stderr}");
+    assert!(
+        stderr.contains(".env"),
+        "error should mention .env: {stderr}"
+    );
 }
 
 #[test]
@@ -225,7 +292,11 @@ fn optimization_level_2_applies_and_binary_is_still_correct() {
         ],
         &scratch.0,
     );
-    assert!(run_o0.status.success(), "-O0 compile should succeed: {:?}", run_o0.stderr);
+    assert!(
+        run_o0.status.success(),
+        "-O0 compile should succeed: {:?}",
+        run_o0.stderr
+    );
 
     let run_o2 = naturalc(
         &[
@@ -238,11 +309,18 @@ fn optimization_level_2_applies_and_binary_is_still_correct() {
         ],
         &scratch.0,
     );
-    assert!(run_o2.status.success(), "-O2 compile should succeed: {:?}", run_o2.stderr);
+    assert!(
+        run_o2.status.success(),
+        "-O2 compile should succeed: {:?}",
+        run_o2.stderr
+    );
 
     let o0_bytes = std::fs::read(&o0_path).expect("O0 binary should exist");
     let o2_bytes = std::fs::read(&o2_path).expect("O2 binary should exist");
-    assert_ne!(o0_bytes, o2_bytes, "-O2 should measurably change the generated binary");
+    assert_ne!(
+        o0_bytes, o2_bytes,
+        "-O2 should measurably change the generated binary"
+    );
 
     // (2 + 3) * 4 = 20, regardless of optimization level.
     for path in [&o0_path, &o2_path] {
@@ -259,7 +337,11 @@ fn a_conflicting_provider_prefix_and_explicit_provider_flag_is_a_clear_usage_err
     // this environment.
     let scratch = ScratchDir::new("provider-model-conflict");
     let run = naturalc(
-        &["--list-models", "--provider=claude", "--model=gemini/gemini-3-flash-preview"],
+        &[
+            "--list-models",
+            "--provider=claude",
+            "--model=gemini/gemini-3-flash-preview",
+        ],
         &scratch.0,
     );
 
@@ -267,7 +349,10 @@ fn a_conflicting_provider_prefix_and_explicit_provider_flag_is_a_clear_usage_err
     assert_eq!(run.status.code(), Some(2));
     let stderr = String::from_utf8_lossy(&run.stderr);
     assert!(stderr.contains("--provider=claude"), "stderr: {stderr}");
-    assert!(stderr.contains("--model=gemini/gemini-3-flash-preview"), "stderr: {stderr}");
+    assert!(
+        stderr.contains("--model=gemini/gemini-3-flash-preview"),
+        "stderr: {stderr}"
+    );
 }
 
 #[test]
@@ -292,7 +377,14 @@ fn a_provider_prefixed_model_with_no_explicit_provider_flag_is_accepted() {
         &scratch.0,
     );
 
-    assert!(run.status.success(), "stderr: {}", String::from_utf8_lossy(&run.stderr));
+    assert!(
+        run.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
     let stderr = String::from_utf8_lossy(&run.stderr);
-    assert!(!stderr.contains("conflicts with the provider prefix"), "stderr: {stderr}");
+    assert!(
+        !stderr.contains("conflicts with the provider prefix"),
+        "stderr: {stderr}"
+    );
 }

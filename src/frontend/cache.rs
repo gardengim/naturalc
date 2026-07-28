@@ -69,7 +69,12 @@ impl<F: Frontend> CachingFrontend<F> {
     /// construction (`prompt::build_system_prompt`'s output) -- this is what
     /// makes the cache key correctly vary with which library `.nir` inputs
     /// this run's system prompt was built from.
-    pub fn new(inner: F, cache_dir: impl Into<PathBuf>, verbose: bool, system_prompt: String) -> Self {
+    pub fn new(
+        inner: F,
+        cache_dir: impl Into<PathBuf>,
+        verbose: bool,
+        system_prompt: String,
+    ) -> Self {
         Self::with_prompt(inner, cache_dir, system_prompt, verbose)
     }
 
@@ -104,7 +109,12 @@ impl<F: Frontend> CachingFrontend<F> {
     /// different set of earlier-confirmed skeletons can change what this
     /// file's Pass 1 legitimately produces (e.g. which export names are
     /// still free), so it must be part of the key.
-    fn skeleton_entry_path(&self, source: &str, prompt: &str, other_skeletons: &[ModuleSkeleton]) -> PathBuf {
+    fn skeleton_entry_path(
+        &self,
+        source: &str,
+        prompt: &str,
+        other_skeletons: &[ModuleSkeleton],
+    ) -> PathBuf {
         let other_skeletons_json = serde_json::to_string(other_skeletons).unwrap_or_default();
         self.cache_dir.join(format!(
             "{:016x}.json",
@@ -115,7 +125,12 @@ impl<F: Frontend> CachingFrontend<F> {
     /// Pass 2's cache key additionally folds in `other_skeletons`, so
     /// changing *another* file's confirmed skeleton invalidates only the
     /// bodies that were actually generated against it.
-    fn entry_path(&self, source: &str, prompt: &str, other_skeletons: &[ModuleSkeleton]) -> PathBuf {
+    fn entry_path(
+        &self,
+        source: &str,
+        prompt: &str,
+        other_skeletons: &[ModuleSkeleton],
+    ) -> PathBuf {
         // `serde_json` preserves struct field declaration order, so hashing
         // the serialized bytes is a sufficient deterministic key -- no
         // custom ordering logic needed (SPEC.md's "Agentic Frontend").
@@ -149,7 +164,9 @@ impl<F: Frontend> Frontend for CachingFrontend<F> {
         // Missing, corrupt, or stale-format entry -- fall through and treat
         // this exactly like a miss rather than surfacing an error.
 
-        let output = self.inner.compile_to_skeleton(source, file, other_skeletons)?;
+        let output = self
+            .inner
+            .compile_to_skeleton(source, file, other_skeletons)?;
         // Staged, not written -- see `commit`. A later `compile_to_skeleton`
         // for the same file (a frontend retry) simply overwrites this
         // entry; only the eventually-successful attempt's output should
@@ -206,8 +223,11 @@ impl<F: Frontend> Frontend for CachingFrontend<F> {
     ) -> Result<SkeletonOutput, FrontendError> {
         let path = self.skeleton_entry_path(source, &self.prompt, other_skeletons);
         let output =
-            self.inner.repair_skeleton(source, file, prior_reply, diagnostics, other_skeletons)?;
-        self.pending_skeleton.borrow_mut().insert(file.to_string(), (path, output.clone()));
+            self.inner
+                .repair_skeleton(source, file, prior_reply, diagnostics, other_skeletons)?;
+        self.pending_skeleton
+            .borrow_mut()
+            .insert(file.to_string(), (path, output.clone()));
         Ok(output)
     }
 
@@ -223,8 +243,12 @@ impl<F: Frontend> Frontend for CachingFrontend<F> {
         diagnostics: &[String],
     ) -> Result<FrontendOutput, FrontendError> {
         let path = self.entry_path(source, &self.prompt, other_skeletons);
-        let output = self.inner.repair_hir(source, file, other_skeletons, prior_reply, diagnostics)?;
-        self.pending.borrow_mut().insert(file.to_string(), (path, output.clone()));
+        let output =
+            self.inner
+                .repair_hir(source, file, other_skeletons, prior_reply, diagnostics)?;
+        self.pending
+            .borrow_mut()
+            .insert(file.to_string(), (path, output.clone()));
         Ok(output)
     }
 
@@ -408,11 +432,14 @@ fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
 }
 
 fn write_skeleton_entry(path: &Path, output: &SkeletonOutput) -> std::io::Result<()> {
-    let skeleton = serde_json::to_value(&output.skeleton)
-        .map_err(|e| std::io::Error::other(e.to_string()))?;
+    let skeleton =
+        serde_json::to_value(&output.skeleton).map_err(|e| std::io::Error::other(e.to_string()))?;
     let diagnostics = cached_diagnostics(&output.diagnostics);
-    let text = serde_json::to_string(&SkeletonCacheEntry { skeleton, diagnostics })
-        .map_err(|e| std::io::Error::other(e.to_string()))?;
+    let text = serde_json::to_string(&SkeletonCacheEntry {
+        skeleton,
+        diagnostics,
+    })
+    .map_err(|e| std::io::Error::other(e.to_string()))?;
     write_atomic(path, &text)
 }
 
@@ -590,7 +617,6 @@ mod tests {
             CountingFrontend::succeeding(calls.clone(), hello_world_module()),
             &dir.0,
             false,
-        
             TEST_PROMPT.to_string(),
         );
 
@@ -631,7 +657,13 @@ mod tests {
         assert!(matches!(err, FrontendError::InvalidHir { .. }));
 
         let repaired = cached
-            .repair_hir("some source", "main.txt", &[], "not valid json", &["bad reply".to_string()])
+            .repair_hir(
+                "some source",
+                "main.txt",
+                &[],
+                "not valid json",
+                &["bad reply".to_string()],
+            )
             .expect("repair should succeed");
         assert_eq!(repaired.hir.name, "main");
         cached.commit("main.txt");
@@ -659,7 +691,6 @@ mod tests {
             CountingFrontend::succeeding(calls.clone(), hello_world_module()),
             &dir.0,
             false,
-        
             TEST_PROMPT.to_string(),
         );
 
@@ -697,7 +728,6 @@ mod tests {
             CountingFrontend::succeeding(calls, hello_world_module()),
             &dir.0,
             false,
-        
             TEST_PROMPT.to_string(),
         );
         let as_dyn: &dyn Frontend = &cached;
@@ -755,7 +785,10 @@ mod tests {
             adts: vec![],
             functions: vec![crate::hir::FunctionSignature {
                 name: "add_one".to_string(),
-                params: vec![crate::hir::Param { name: "x".to_string(), ty: crate::hir::Ty::I64 }],
+                params: vec![crate::hir::Param {
+                    name: "x".to_string(),
+                    ty: crate::hir::Ty::I64,
+                }],
                 ret_ty: crate::hir::Ty::I64,
                 doc: String::new(),
             }],
@@ -775,7 +808,6 @@ mod tests {
             CountingFrontend::succeeding(calls.clone(), hello_world_module()),
             &dir.0,
             false,
-        
             TEST_PROMPT.to_string(),
         );
 
@@ -803,7 +835,6 @@ mod tests {
             CountingFrontend::succeeding(calls.clone(), hello_world_module()),
             &dir.0,
             false,
-        
             TEST_PROMPT.to_string(),
         );
 
@@ -816,7 +847,11 @@ mod tests {
         cached
             .compile_to_hir("some source", "main.txt", &[])
             .expect("second call, same empty other_skeletons, should hit the cache");
-        assert_eq!(calls.get(), 1, "identical other_skeletons should be a cache hit");
+        assert_eq!(
+            calls.get(),
+            1,
+            "identical other_skeletons should be a cache hit"
+        );
 
         let other_skeletons = vec![add_one_skeleton()];
         cached
@@ -840,7 +875,6 @@ mod tests {
             CountingFrontend::succeeding(calls_a.clone(), hello_world_module()),
             &dir.0,
             false,
-        
             TEST_PROMPT.to_string(),
         );
         frontend_a
@@ -852,7 +886,6 @@ mod tests {
             CountingFrontend::succeeding(calls_b.clone(), hello_world_module()),
             &dir.0,
             false,
-        
             TEST_PROMPT.to_string(),
         );
         frontend_b
@@ -875,7 +908,6 @@ mod tests {
             CountingFrontend::succeeding(calls.clone(), hello_world_module()),
             &dir.0,
             false,
-        
             TEST_PROMPT.to_string(),
         );
 
@@ -904,7 +936,6 @@ mod tests {
             CountingFrontend::always_failing(calls.clone()),
             &dir.0,
             false,
-        
             TEST_PROMPT.to_string(),
         );
 
@@ -1009,7 +1040,6 @@ mod tests {
             CountingFrontend::succeeding(calls.clone(), hello_world_module()),
             &dir.0,
             false,
-        
             TEST_PROMPT.to_string(),
         );
 

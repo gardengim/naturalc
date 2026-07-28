@@ -53,7 +53,15 @@ pub fn link_modules_with_opt(
     link_libs: &[String],
     link_search_dirs: &[std::path::PathBuf],
 ) -> Result<(), LinkError> {
-    run_clang(irs, output, "clang", opt_level, false, link_libs, link_search_dirs)
+    run_clang(
+        irs,
+        output,
+        "clang",
+        opt_level,
+        false,
+        link_libs,
+        link_search_dirs,
+    )
 }
 
 /// Compile a single module's LLVM IR text to a standalone object file
@@ -153,7 +161,10 @@ mod tests {
         let script_path = dir.path().join("fake-clang.sh");
         std::fs::write(
             &script_path,
-            format!("#!/bin/sh\necho \"$@\" > {}\n", captured_args_path.display()),
+            format!(
+                "#!/bin/sh\necho \"$@\" > {}\n",
+                captured_args_path.display()
+            ),
         )
         .unwrap();
         let mut perms = std::fs::metadata(&script_path).unwrap().permissions();
@@ -182,7 +193,10 @@ mod tests {
         let captured = std::fs::read_to_string(&captured_args_path).unwrap();
         assert!(captured.contains("-lcurl"), "captured args: {captured}");
         assert!(captured.contains("-lm"), "captured args: {captured}");
-        assert!(captured.contains("-L/opt/homebrew/lib"), "captured args: {captured}");
+        assert!(
+            captured.contains("-L/opt/homebrew/lib"),
+            "captured args: {captured}"
+        );
     }
 
     #[cfg(unix)]
@@ -212,7 +226,10 @@ mod tests {
         let path = {
             let file = write_temp_ir("; empty module\n").unwrap();
             assert!(file.path().exists());
-            assert_eq!(file.path().extension().and_then(|ext| ext.to_str()), Some("ll"));
+            assert_eq!(
+                file.path().extension().and_then(|ext| ext.to_str()),
+                Some("ll")
+            );
             file.path().to_owned()
         };
 

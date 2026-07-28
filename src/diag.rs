@@ -50,7 +50,11 @@ impl Diagnostic {
         }
     }
 
-    pub fn warning_with_line(file: impl Into<String>, line: u32, message: impl Into<String>) -> Self {
+    pub fn warning_with_line(
+        file: impl Into<String>,
+        line: u32,
+        message: impl Into<String>,
+    ) -> Self {
         Self {
             severity: Severity::Warning,
             file: file.into(),
@@ -121,7 +125,10 @@ mod tests {
     #[test]
     fn error_with_line_renders_file_colon_line_style() {
         let d = Diagnostic::error_with_line("main.txt", 7, "unresolved reference `foo`");
-        assert_eq!(d.to_string(), "main.txt:7: error: unresolved reference `foo`");
+        assert_eq!(
+            d.to_string(),
+            "main.txt:7: error: unresolved reference `foo`"
+        );
         assert_eq!(d.line, Some(7));
         assert!(d.is_error());
     }

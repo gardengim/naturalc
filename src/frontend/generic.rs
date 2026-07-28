@@ -10,7 +10,9 @@
 use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
 
-use super::{Effort, Frontend, FrontendError, FrontendOutput, ModelInfo, SkeletonOutput, TokenUsage};
+use super::{
+    Effort, Frontend, FrontendError, FrontendOutput, ModelInfo, SkeletonOutput, TokenUsage,
+};
 use crate::hir::ModuleSkeleton;
 
 /// Which wire shape a [`ProviderSpec`] speaks.
@@ -325,13 +327,27 @@ impl GenericFrontend {
         let request = ChatCompletionsRequest {
             model: &self.model,
             messages: vec![
-                ChatMessage { role: "system", content: &self.system_prompt },
-                ChatMessage { role: "user", content: user_message },
+                ChatMessage {
+                    role: "system",
+                    content: &self.system_prompt,
+                },
+                ChatMessage {
+                    role: "user",
+                    content: user_message,
+                },
             ],
-            response_format: ResponseFormat { kind: "json_object" },
-            reasoning: self.effort.and_then(|effort| match effort_wire_shape(self.spec, &self.model) {
-                EffortWireShape::ReasoningEffortObject => Some(ReasoningConfig { effort: effort.as_str() }),
-                EffortWireShape::OutputConfigEffort | EffortWireShape::ThinkingBudgetTokens => None,
+            response_format: ResponseFormat {
+                kind: "json_object",
+            },
+            reasoning: self.effort.and_then(|effort| {
+                match effort_wire_shape(self.spec, &self.model) {
+                    EffortWireShape::ReasoningEffortObject => Some(ReasoningConfig {
+                        effort: effort.as_str(),
+                    }),
+                    EffortWireShape::OutputConfigEffort | EffortWireShape::ThinkingBudgetTokens => {
+                        None
+                    }
+                }
             }),
         };
 
@@ -342,7 +358,9 @@ impl GenericFrontend {
             .json(&request)
             .send()
             .map_err(|e| {
-                FrontendError::Retryable(format!("{file}: error: request to OpenAI API failed: {e}"))
+                FrontendError::Retryable(format!(
+                    "{file}: error: request to OpenAI API failed: {e}"
+                ))
             })?;
 
         let status = response.status().as_u16();
@@ -385,7 +403,8 @@ impl GenericFrontend {
         diagnostics: &[String],
         other_skeletons: &[ModuleSkeleton],
     ) -> Result<SkeletonOutput, FrontendError> {
-        let message = super::repair_request_message(source, prior_reply, diagnostics, other_skeletons);
+        let message =
+            super::repair_request_message(source, prior_reply, diagnostics, other_skeletons);
         let (status, body_text) = self.send_openai_compatible(&message, file)?;
         handle_skeleton_response_openai_compatible(status, &body_text, file, self.verbose)
     }
@@ -400,7 +419,8 @@ impl GenericFrontend {
         prior_reply: &str,
         diagnostics: &[String],
     ) -> Result<FrontendOutput, FrontendError> {
-        let message = super::repair_request_message(source, prior_reply, diagnostics, other_skeletons);
+        let message =
+            super::repair_request_message(source, prior_reply, diagnostics, other_skeletons);
         let (status, body_text) = self.send_openai_compatible(&message, file)?;
         handle_response_openai_compatible(status, &body_text, file, self.verbose)
     }
@@ -417,7 +437,9 @@ fn extract_openai_compatible_text(
     file: &str,
 ) -> Result<(String, Option<TokenUsage>), FrontendError> {
     let body: ChatCompletionsResponse = serde_json::from_str(body_json).map_err(|e| {
-        FrontendError::Failed(format!("{file}: error: failed to parse OpenAI API response: {e}"))
+        FrontendError::Failed(format!(
+            "{file}: error: failed to parse OpenAI API response: {e}"
+        ))
     })?;
 
     if !(200..300).contains(&status) {
@@ -479,7 +501,11 @@ pub(super) fn handle_response_openai_compatible(
         super::print_verbose_reply(file, &text, None, usage);
     }
     let (hir, diagnostics) = super::parse_envelope(&text, file)?;
-    Ok(FrontendOutput { hir, diagnostics, usage })
+    Ok(FrontendOutput {
+        hir,
+        diagnostics,
+        usage,
+    })
 }
 
 /// Pass 1's counterpart to [`handle_response_openai_compatible`]: same
@@ -496,7 +522,11 @@ pub(super) fn handle_skeleton_response_openai_compatible(
         super::print_verbose_reply(file, &text, None, usage);
     }
     let (skeleton, diagnostics) = super::parse_skeleton_envelope(&text, file)?;
-    Ok(SkeletonOutput { skeleton, diagnostics, usage })
+    Ok(SkeletonOutput {
+        skeleton,
+        diagnostics,
+        usage,
+    })
 }
 
 /// Known model(s) for `--list-models`, shared by every `ApiStyle::
@@ -548,8 +578,15 @@ pub(super) fn known_models_openai_compatible(
 /// substring match on `id`, since this endpoint has no field marking
 /// chat-completion capability. A known heuristic, not a guarantee: a
 /// future model family this list doesn't name could still slip through.
-const NON_CHAT_ID_SUBSTRINGS: &[&str] =
-    &["whisper", "tts", "dall-e", "embed", "moderation", "davinci-002", "babbage-002"];
+const NON_CHAT_ID_SUBSTRINGS: &[&str] = &[
+    "whisper",
+    "tts",
+    "dall-e",
+    "embed",
+    "moderation",
+    "davinci-002",
+    "babbage-002",
+];
 
 #[derive(Deserialize)]
 struct OpenAiCompatibleModelsResponse {
@@ -589,7 +626,11 @@ fn parse_openai_compatible_models_list(
     Ok(parsed
         .data
         .into_iter()
-        .filter(|m| !NON_CHAT_ID_SUBSTRINGS.iter().any(|s| m.id.to_ascii_lowercase().contains(s)))
+        .filter(|m| {
+            !NON_CHAT_ID_SUBSTRINGS
+                .iter()
+                .any(|s| m.id.to_ascii_lowercase().contains(s))
+        })
         .map(|m| ModelInfo {
             name: m.id,
             description: format!("owned by {}", m.owned_by),
@@ -700,11 +741,22 @@ fn anthropic_thinking_and_output_config(
     shape: EffortWireShape,
 ) -> (ThinkingConfig<'static>, Option<OutputConfig<'static>>) {
     match effort {
-        None => (ThinkingConfig { kind: "adaptive", budget_tokens: None }, None),
+        None => (
+            ThinkingConfig {
+                kind: "adaptive",
+                budget_tokens: None,
+            },
+            None,
+        ),
         Some(effort) => match shape {
             EffortWireShape::OutputConfigEffort => (
-                ThinkingConfig { kind: "adaptive", budget_tokens: None },
-                Some(OutputConfig { effort: effort.as_str() }),
+                ThinkingConfig {
+                    kind: "adaptive",
+                    budget_tokens: None,
+                },
+                Some(OutputConfig {
+                    effort: effort.as_str(),
+                }),
             ),
             EffortWireShape::ThinkingBudgetTokens => (
                 ThinkingConfig {
@@ -713,9 +765,13 @@ fn anthropic_thinking_and_output_config(
                 },
                 None,
             ),
-            EffortWireShape::ReasoningEffortObject => {
-                (ThinkingConfig { kind: "adaptive", budget_tokens: None }, None)
-            }
+            EffortWireShape::ReasoningEffortObject => (
+                ThinkingConfig {
+                    kind: "adaptive",
+                    budget_tokens: None,
+                },
+                None,
+            ),
         },
     }
 }
@@ -740,7 +796,10 @@ impl GenericFrontend {
             }],
             thinking,
             output_config,
-            messages: vec![MessageParam { role: "user", content: user_message }],
+            messages: vec![MessageParam {
+                role: "user",
+                content: user_message,
+            }],
         };
 
         let response = self
@@ -751,7 +810,9 @@ impl GenericFrontend {
             .json(&request)
             .send()
             .map_err(|e| {
-                FrontendError::Retryable(format!("{file}: error: request to Claude API failed: {e}"))
+                FrontendError::Retryable(format!(
+                    "{file}: error: request to Claude API failed: {e}"
+                ))
             })?;
 
         let status = response.status().as_u16();
@@ -792,7 +853,8 @@ impl GenericFrontend {
         diagnostics: &[String],
         other_skeletons: &[ModuleSkeleton],
     ) -> Result<SkeletonOutput, FrontendError> {
-        let message = super::repair_request_message(source, prior_reply, diagnostics, other_skeletons);
+        let message =
+            super::repair_request_message(source, prior_reply, diagnostics, other_skeletons);
         let (status, body_text) = self.send_anthropic_compatible(&message, file)?;
         handle_skeleton_response_anthropic_compatible(status, &body_text, file, self.verbose)
     }
@@ -805,7 +867,8 @@ impl GenericFrontend {
         prior_reply: &str,
         diagnostics: &[String],
     ) -> Result<FrontendOutput, FrontendError> {
-        let message = super::repair_request_message(source, prior_reply, diagnostics, other_skeletons);
+        let message =
+            super::repair_request_message(source, prior_reply, diagnostics, other_skeletons);
         let (status, body_text) = self.send_anthropic_compatible(&message, file)?;
         handle_response_anthropic_compatible(status, &body_text, file, self.verbose)
     }
@@ -821,7 +884,9 @@ fn extract_anthropic_compatible_text(
     file: &str,
 ) -> Result<(String, Option<TokenUsage>, Option<String>), FrontendError> {
     let body: MessagesResponse = serde_json::from_str(body_json).map_err(|e| {
-        FrontendError::Failed(format!("{file}: error: failed to parse Claude API response: {e}"))
+        FrontendError::Failed(format!(
+            "{file}: error: failed to parse Claude API response: {e}"
+        ))
     })?;
 
     if !(200..300).contains(&status) {
@@ -892,7 +957,11 @@ pub(super) fn handle_response_anthropic_compatible(
         super::print_verbose_reply(file, &text, thinking.as_deref(), usage);
     }
     let (hir, diagnostics) = super::parse_envelope(&text, file)?;
-    Ok(FrontendOutput { hir, diagnostics, usage })
+    Ok(FrontendOutput {
+        hir,
+        diagnostics,
+        usage,
+    })
 }
 
 /// Pass 1's counterpart to [`handle_response_anthropic_compatible`]: same
@@ -909,7 +978,11 @@ pub(super) fn handle_skeleton_response_anthropic_compatible(
         super::print_verbose_reply(file, &text, thinking.as_deref(), usage);
     }
     let (skeleton, diagnostics) = super::parse_skeleton_envelope(&text, file)?;
-    Ok(SkeletonOutput { skeleton, diagnostics, usage })
+    Ok(SkeletonOutput {
+        skeleton,
+        diagnostics,
+        usage,
+    })
 }
 
 #[cfg(test)]
@@ -930,17 +1003,24 @@ mod tests {
 
     #[test]
     fn effort_wire_shape_falls_back_to_the_default_when_no_rule_matches() {
-        assert_eq!(effort_wire_shape(&TEST_SPEC, "gpt-4.1"), EffortWireShape::ReasoningEffortObject);
+        assert_eq!(
+            effort_wire_shape(&TEST_SPEC, "gpt-4.1"),
+            EffortWireShape::ReasoningEffortObject
+        );
     }
 
     #[test]
     fn known_models_openai_compatible_falls_back_to_the_default_with_no_api_key() {
-        let models =
-            known_models_openai_compatible(&TEST_SPEC, None, "TestProvider").expect("should not fail");
+        let models = known_models_openai_compatible(&TEST_SPEC, None, "TestProvider")
+            .expect("should not fail");
         assert_eq!(models.len(), 1);
         assert_eq!(models[0].name, TEST_SPEC.default_model);
         assert!(models[0].description.contains("TestProvider"));
-        assert!(models[0].description.contains("NATURALC_TEST_GENERIC_API_KEY"));
+        assert!(
+            models[0]
+                .description
+                .contains("NATURALC_TEST_GENERIC_API_KEY")
+        );
     }
 
     #[test]
@@ -951,7 +1031,8 @@ mod tests {
             { "id": "mistral-embed", "object": "model", "owned_by": "mistralai" },
             { "id": "o3-mini", "object": "model", "owned_by": "openai" }
         ]}"#;
-        let models = parse_openai_compatible_models_list(200, body, "TestProvider").expect("should parse");
+        let models =
+            parse_openai_compatible_models_list(200, body, "TestProvider").expect("should parse");
         let names: Vec<&str> = models.iter().map(|m| m.name.as_str()).collect();
         assert_eq!(names, vec!["gpt-4.1", "o3-mini"]);
     }
@@ -959,7 +1040,8 @@ mod tests {
     #[test]
     fn parse_openai_compatible_models_list_surfaces_a_non_200_status_as_a_clear_error() {
         let body = r#"{"error": {"message": "Incorrect API key provided"}}"#;
-        let err = parse_openai_compatible_models_list(401, body, "TestProvider").expect_err("should fail");
+        let err = parse_openai_compatible_models_list(401, body, "TestProvider")
+            .expect_err("should fail");
         let message = err.to_string();
         assert!(message.contains("TestProvider"));
         assert!(message.contains("Incorrect API key provided"));
@@ -968,17 +1050,32 @@ mod tests {
 
     #[test]
     fn missing_api_key_fails_fast_with_the_specs_hint() {
-        let err = GenericFrontend::from_config(&TEST_SPEC, None, None, None, None, false, crate::frontend::build_system_prompt(&[]))
-            .expect_err("no key should error");
+        let err = GenericFrontend::from_config(
+            &TEST_SPEC,
+            None,
+            None,
+            None,
+            None,
+            false,
+            crate::frontend::build_system_prompt(&[]),
+        )
+        .expect_err("no key should error");
         assert!(matches!(err, FrontendError::Failed(_)));
         assert!(err.to_string().contains("NATURALC_TEST_GENERIC_API_KEY"));
     }
 
     #[test]
     fn present_api_key_constructs_with_the_specs_defaults() {
-        let frontend =
-            GenericFrontend::from_config(&TEST_SPEC, Some("key".to_string()), None, None, None, false, crate::frontend::build_system_prompt(&[]))
-                .expect("a present key should construct a client");
+        let frontend = GenericFrontend::from_config(
+            &TEST_SPEC,
+            Some("key".to_string()),
+            None,
+            None,
+            None,
+            false,
+            crate::frontend::build_system_prompt(&[]),
+        )
+        .expect("a present key should construct a client");
         assert_eq!(frontend.base_url, TEST_SPEC.default_base_url);
         assert_eq!(frontend.model, TEST_SPEC.default_model);
         assert_eq!(frontend.effort, None);
@@ -1001,10 +1098,18 @@ mod tests {
         let request = ChatCompletionsRequest {
             model: "gpt-4.1",
             messages: vec![
-                ChatMessage { role: "system", content: "system prompt" },
-                ChatMessage { role: "user", content: "hello" },
+                ChatMessage {
+                    role: "system",
+                    content: "system prompt",
+                },
+                ChatMessage {
+                    role: "user",
+                    content: "hello",
+                },
             ],
-            response_format: ResponseFormat { kind: "json_object" },
+            response_format: ResponseFormat {
+                kind: "json_object",
+            },
             reasoning: None,
         };
         let json: serde_json::Value = serde_json::to_value(&request).unwrap();
@@ -1019,8 +1124,13 @@ mod tests {
     fn reasoning_is_omitted_from_the_request_when_no_effort_is_set() {
         let request = ChatCompletionsRequest {
             model: "gpt-4.1",
-            messages: vec![ChatMessage { role: "user", content: "hello" }],
-            response_format: ResponseFormat { kind: "json_object" },
+            messages: vec![ChatMessage {
+                role: "user",
+                content: "hello",
+            }],
+            response_format: ResponseFormat {
+                kind: "json_object",
+            },
             reasoning: None,
         };
         let json: serde_json::Value = serde_json::to_value(&request).unwrap();
@@ -1031,9 +1141,16 @@ mod tests {
     fn reasoning_effort_is_included_in_the_request_when_set() {
         let request = ChatCompletionsRequest {
             model: "gpt-4.1",
-            messages: vec![ChatMessage { role: "user", content: "hello" }],
-            response_format: ResponseFormat { kind: "json_object" },
-            reasoning: Some(ReasoningConfig { effort: Effort::High.as_str() }),
+            messages: vec![ChatMessage {
+                role: "user",
+                content: "hello",
+            }],
+            response_format: ResponseFormat {
+                kind: "json_object",
+            },
+            reasoning: Some(ReasoningConfig {
+                effort: Effort::High.as_str(),
+            }),
         };
         let json: serde_json::Value = serde_json::to_value(&request).unwrap();
         assert_eq!(json["reasoning"]["effort"], "high");
@@ -1057,7 +1174,8 @@ mod tests {
         })
         .to_string();
 
-        let output = handle_response_openai_compatible(200, &body, "main.txt", false).expect("should succeed");
+        let output = handle_response_openai_compatible(200, &body, "main.txt", false)
+            .expect("should succeed");
         assert_eq!(output.hir.name, "main");
         assert!(output.diagnostics.is_empty());
         let usage = output.usage.expect("usage should be extracted");
@@ -1076,7 +1194,8 @@ mod tests {
         })
         .to_string();
 
-        let output = handle_response_openai_compatible(200, &body, "main.txt", false).expect("should succeed");
+        let output = handle_response_openai_compatible(200, &body, "main.txt", false)
+            .expect("should succeed");
         assert_eq!(output.diagnostics.len(), 1);
         assert!(!output.diagnostics[0].is_error());
         assert_eq!(output.diagnostics[0].message, "assumed defaults");
@@ -1089,7 +1208,8 @@ mod tests {
         })
         .to_string();
 
-        let err = handle_response_openai_compatible(401, &body, "main.txt", false).expect_err("401 should fail");
+        let err = handle_response_openai_compatible(401, &body, "main.txt", false)
+            .expect_err("401 should fail");
         assert!(err.to_string().contains("Incorrect API key provided"));
     }
 
@@ -1100,8 +1220,8 @@ mod tests {
         })
         .to_string();
 
-        let err =
-            handle_response_openai_compatible(200, &body, "main.txt", false).expect_err("truncation should fail");
+        let err = handle_response_openai_compatible(200, &body, "main.txt", false)
+            .expect_err("truncation should fail");
         assert!(err.to_string().contains("length"));
     }
 
@@ -1109,8 +1229,8 @@ mod tests {
     fn response_with_no_choices_is_an_error() {
         let body = serde_json::json!({ "choices": [] }).to_string();
 
-        let err =
-            handle_response_openai_compatible(200, &body, "main.txt", false).expect_err("no choices should fail");
+        let err = handle_response_openai_compatible(200, &body, "main.txt", false)
+            .expect_err("no choices should fail");
         assert!(err.to_string().contains("no choices"));
     }
 
@@ -1229,8 +1349,9 @@ mod tests {
 
     #[test]
     fn skeleton_malformed_response_body_is_a_clear_parse_error() {
-        let err = handle_skeleton_response_openai_compatible(200, "not even json", "main.txt", false)
-            .expect_err("malformed body should fail");
+        let err =
+            handle_skeleton_response_openai_compatible(200, "not even json", "main.txt", false)
+                .expect_err("malformed body should fail");
         assert!(err.to_string().contains("failed to parse"));
     }
 
@@ -1266,7 +1387,10 @@ mod tests {
 
     #[test]
     fn effort_wire_shape_resolves_reasoning_effort_object_for_any_openai_model() {
-        assert_eq!(effort_wire_shape(&TEST_SPEC, "any-openai-model"), EffortWireShape::ReasoningEffortObject);
+        assert_eq!(
+            effort_wire_shape(&TEST_SPEC, "any-openai-model"),
+            EffortWireShape::ReasoningEffortObject
+        );
     }
 
     #[test]
@@ -1286,11 +1410,16 @@ mod tests {
 
     #[test]
     fn output_config_effort_shape_sends_adaptive_thinking_plus_output_config() {
-        let (thinking, output_config) =
-            anthropic_thinking_and_output_config(Some(Effort::Low), EffortWireShape::OutputConfigEffort);
+        let (thinking, output_config) = anthropic_thinking_and_output_config(
+            Some(Effort::Low),
+            EffortWireShape::OutputConfigEffort,
+        );
         assert_eq!(thinking.kind, "adaptive");
         assert_eq!(thinking.budget_tokens, None);
-        assert_eq!(output_config.expect("output_config should be set").effort, "low");
+        assert_eq!(
+            output_config.expect("output_config should be set").effort,
+            "low"
+        );
     }
 
     #[test]
@@ -1300,7 +1429,10 @@ mod tests {
             EffortWireShape::ThinkingBudgetTokens,
         );
         assert_eq!(thinking.kind, "enabled");
-        assert_eq!(thinking.budget_tokens, Some(Effort::Medium.as_claude_thinking_budget_tokens()));
+        assert_eq!(
+            thinking.budget_tokens,
+            Some(Effort::Medium.as_claude_thinking_budget_tokens())
+        );
         assert!(output_config.is_none());
     }
 
@@ -1320,12 +1452,18 @@ mod tests {
             }],
             thinking,
             output_config,
-            messages: vec![MessageParam { role: "user", content: "hello" }],
+            messages: vec![MessageParam {
+                role: "user",
+                content: "hello",
+            }],
         };
         let json: serde_json::Value = serde_json::to_value(&request).unwrap();
         assert!(json.get("output_config").is_none());
         assert_eq!(json["thinking"]["type"], "enabled");
-        assert_eq!(json["thinking"]["budget_tokens"], Effort::High.as_claude_thinking_budget_tokens());
+        assert_eq!(
+            json["thinking"]["budget_tokens"],
+            Effort::High.as_claude_thinking_budget_tokens()
+        );
     }
 
     #[test]
@@ -1344,7 +1482,10 @@ mod tests {
             }],
             thinking,
             output_config,
-            messages: vec![MessageParam { role: "user", content: "hello" }],
+            messages: vec![MessageParam {
+                role: "user",
+                content: "hello",
+            }],
         };
         let json: serde_json::Value = serde_json::to_value(&request).unwrap();
         assert_eq!(json["thinking"]["type"], "adaptive");
@@ -1354,9 +1495,16 @@ mod tests {
 
     #[test]
     fn anthropic_present_api_key_constructs_with_the_specs_defaults() {
-        let frontend =
-            GenericFrontend::from_config(&TEST_ANTHROPIC_SPEC, Some("sk-ant-test".to_string()), None, None, None, false, crate::frontend::build_system_prompt(&[]))
-                .expect("a present key should construct a client");
+        let frontend = GenericFrontend::from_config(
+            &TEST_ANTHROPIC_SPEC,
+            Some("sk-ant-test".to_string()),
+            None,
+            None,
+            None,
+            false,
+            crate::frontend::build_system_prompt(&[]),
+        )
+        .expect("a present key should construct a client");
         assert_eq!(frontend.base_url, TEST_ANTHROPIC_SPEC.default_base_url);
         assert_eq!(frontend.model, TEST_ANTHROPIC_SPEC.default_model);
         assert_eq!(frontend.effort, None);
@@ -1372,9 +1520,15 @@ mod tests {
                 text: "system prompt",
                 cache_control: CacheControl { kind: "ephemeral" },
             }],
-            thinking: ThinkingConfig { kind: "adaptive", budget_tokens: None },
+            thinking: ThinkingConfig {
+                kind: "adaptive",
+                budget_tokens: None,
+            },
             output_config: None,
-            messages: vec![MessageParam { role: "user", content: "hello" }],
+            messages: vec![MessageParam {
+                role: "user",
+                content: "hello",
+            }],
         };
         let json: serde_json::Value = serde_json::to_value(&request).unwrap();
 
@@ -1395,9 +1549,15 @@ mod tests {
                 text: "system prompt",
                 cache_control: CacheControl { kind: "ephemeral" },
             }],
-            thinking: ThinkingConfig { kind: "adaptive", budget_tokens: None },
+            thinking: ThinkingConfig {
+                kind: "adaptive",
+                budget_tokens: None,
+            },
             output_config: None,
-            messages: vec![MessageParam { role: "user", content: "hello" }],
+            messages: vec![MessageParam {
+                role: "user",
+                content: "hello",
+            }],
         };
         let json: serde_json::Value = serde_json::to_value(&request).unwrap();
         assert!(json.get("output_config").is_none());
@@ -1416,9 +1576,15 @@ mod tests {
                 text: "system prompt",
                 cache_control: CacheControl { kind: "ephemeral" },
             }],
-            thinking: ThinkingConfig { kind: "adaptive", budget_tokens: None },
+            thinking: ThinkingConfig {
+                kind: "adaptive",
+                budget_tokens: None,
+            },
             output_config: None,
-            messages: vec![MessageParam { role: "user", content: "hello" }],
+            messages: vec![MessageParam {
+                role: "user",
+                content: "hello",
+            }],
         };
         let json: serde_json::Value = serde_json::to_value(&request).unwrap();
         assert_eq!(json["system"][0]["type"], "text");
@@ -1436,9 +1602,17 @@ mod tests {
                 text: "system prompt",
                 cache_control: CacheControl { kind: "ephemeral" },
             }],
-            thinking: ThinkingConfig { kind: "adaptive", budget_tokens: None },
-            output_config: Some(OutputConfig { effort: Effort::Low.as_str() }),
-            messages: vec![MessageParam { role: "user", content: "hello" }],
+            thinking: ThinkingConfig {
+                kind: "adaptive",
+                budget_tokens: None,
+            },
+            output_config: Some(OutputConfig {
+                effort: Effort::Low.as_str(),
+            }),
+            messages: vec![MessageParam {
+                role: "user",
+                content: "hello",
+            }],
         };
         let json: serde_json::Value = serde_json::to_value(&request).unwrap();
         assert_eq!(json["output_config"]["effort"], "low");
@@ -1454,8 +1628,8 @@ mod tests {
         })
         .to_string();
 
-        let output =
-            handle_response_anthropic_compatible(200, &body, "main.txt", false).expect("should succeed");
+        let output = handle_response_anthropic_compatible(200, &body, "main.txt", false)
+            .expect("should succeed");
         assert_eq!(output.hir.name, "main");
         assert!(output.diagnostics.is_empty());
         let usage = output.usage.expect("usage should be extracted");
@@ -1475,8 +1649,8 @@ mod tests {
         })
         .to_string();
 
-        let output =
-            handle_response_anthropic_compatible(200, &body, "main.txt", false).expect("should succeed");
+        let output = handle_response_anthropic_compatible(200, &body, "main.txt", false)
+            .expect("should succeed");
         assert_eq!(output.diagnostics.len(), 1);
         assert!(!output.diagnostics[0].is_error());
         assert_eq!(output.diagnostics[0].message, "assumed defaults");
@@ -1494,8 +1668,8 @@ mod tests {
         })
         .to_string();
 
-        let output =
-            handle_response_anthropic_compatible(200, &body, "main.txt", false).expect("should succeed");
+        let output = handle_response_anthropic_compatible(200, &body, "main.txt", false)
+            .expect("should succeed");
         assert_eq!(output.hir.name, "main");
     }
 
@@ -1650,8 +1824,9 @@ mod tests {
 
     #[test]
     fn anthropic_skeleton_malformed_response_body_is_a_clear_parse_error() {
-        let err = handle_skeleton_response_anthropic_compatible(200, "not even json", "main.txt", false)
-            .expect_err("malformed body should fail");
+        let err =
+            handle_skeleton_response_anthropic_compatible(200, "not even json", "main.txt", false)
+                .expect_err("malformed body should fail");
         assert!(err.to_string().contains("failed to parse"));
     }
 
@@ -1686,8 +1861,14 @@ mod tests {
         )
         .expect("a present key should construct a client");
 
-        assert_eq!(frontend.base_url, IMAGINARY_OPENAI_COMPATIBLE_SPEC.default_base_url);
-        assert_eq!(frontend.model, IMAGINARY_OPENAI_COMPATIBLE_SPEC.default_model);
+        assert_eq!(
+            frontend.base_url,
+            IMAGINARY_OPENAI_COMPATIBLE_SPEC.default_base_url
+        );
+        assert_eq!(
+            frontend.model,
+            IMAGINARY_OPENAI_COMPATIBLE_SPEC.default_model
+        );
 
         // Replicates the exact request-building logic
         // `GenericFrontend::compile_to_hir_openai_compatible` uses (that
@@ -1696,14 +1877,21 @@ mod tests {
         // spec correctly.
         let request = ChatCompletionsRequest {
             model: &frontend.model,
-            messages: vec![ChatMessage { role: "user", content: "hello" }],
-            response_format: ResponseFormat { kind: "json_object" },
+            messages: vec![ChatMessage {
+                role: "user",
+                content: "hello",
+            }],
+            response_format: ResponseFormat {
+                kind: "json_object",
+            },
             reasoning: frontend.effort.and_then(|effort| {
                 match effort_wire_shape(&IMAGINARY_OPENAI_COMPATIBLE_SPEC, &frontend.model) {
-                    EffortWireShape::ReasoningEffortObject => {
-                        Some(ReasoningConfig { effort: effort.as_str() })
+                    EffortWireShape::ReasoningEffortObject => Some(ReasoningConfig {
+                        effort: effort.as_str(),
+                    }),
+                    EffortWireShape::OutputConfigEffort | EffortWireShape::ThinkingBudgetTokens => {
+                        None
                     }
-                    EffortWireShape::OutputConfigEffort | EffortWireShape::ThinkingBudgetTokens => None,
                 }
             }),
         };
@@ -1737,8 +1925,14 @@ mod tests {
         )
         .expect("a present key should construct a client");
 
-        assert_eq!(frontend.base_url, IMAGINARY_ANTHROPIC_COMPATIBLE_SPEC.default_base_url);
-        assert_eq!(frontend.model, IMAGINARY_ANTHROPIC_COMPATIBLE_SPEC.default_model);
+        assert_eq!(
+            frontend.base_url,
+            IMAGINARY_ANTHROPIC_COMPATIBLE_SPEC.default_base_url
+        );
+        assert_eq!(
+            frontend.model,
+            IMAGINARY_ANTHROPIC_COMPATIBLE_SPEC.default_model
+        );
 
         let (thinking, output_config) = anthropic_thinking_and_output_config(
             frontend.effort,
@@ -1754,7 +1948,10 @@ mod tests {
             }],
             thinking,
             output_config,
-            messages: vec![MessageParam { role: "user", content: "hello" }],
+            messages: vec![MessageParam {
+                role: "user",
+                content: "hello",
+            }],
         };
         let json: serde_json::Value = serde_json::to_value(&request).unwrap();
         assert_eq!(json["model"], "imaginary-claude-like");

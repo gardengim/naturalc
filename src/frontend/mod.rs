@@ -11,8 +11,8 @@
 
 mod cache;
 pub mod claude;
-mod generic;
 pub mod gemini;
+mod generic;
 pub mod mistral;
 pub mod openai;
 mod prompt;
@@ -260,7 +260,10 @@ fn select_provider_from(
                 .to_string(),
         )),
         multiple => {
-            let names: Vec<&str> = multiple.iter().map(|v| provider_for_var(v).as_str()).collect();
+            let names: Vec<&str> = multiple
+                .iter()
+                .map(|v| provider_for_var(v).as_str())
+                .collect();
             Err(FrontendError::Failed(format!(
                 "multiple LLM provider API keys are set ({}); pass --provider to choose one",
                 names.join(", ")
@@ -291,21 +294,41 @@ pub fn build_frontend(
     system_prompt: String,
 ) -> Result<Box<dyn Frontend>, FrontendError> {
     match provider {
-        Provider::Claude => {
-            Ok(Box::new(ClaudeFrontend::from_env(api_key, model, effort, verbose, system_prompt)?))
-        }
-        Provider::OpenAI => {
-            Ok(Box::new(OpenAIFrontend::from_env(api_key, model, effort, verbose, system_prompt)?))
-        }
-        Provider::Gemini => {
-            Ok(Box::new(GeminiFrontend::from_env(api_key, model, effort, verbose, system_prompt)?))
-        }
-        Provider::XAI => {
-            Ok(Box::new(XAIFrontend::from_env(api_key, model, effort, verbose, system_prompt)?))
-        }
-        Provider::Mistral => {
-            Ok(Box::new(MistralFrontend::from_env(api_key, model, effort, verbose, system_prompt)?))
-        }
+        Provider::Claude => Ok(Box::new(ClaudeFrontend::from_env(
+            api_key,
+            model,
+            effort,
+            verbose,
+            system_prompt,
+        )?)),
+        Provider::OpenAI => Ok(Box::new(OpenAIFrontend::from_env(
+            api_key,
+            model,
+            effort,
+            verbose,
+            system_prompt,
+        )?)),
+        Provider::Gemini => Ok(Box::new(GeminiFrontend::from_env(
+            api_key,
+            model,
+            effort,
+            verbose,
+            system_prompt,
+        )?)),
+        Provider::XAI => Ok(Box::new(XAIFrontend::from_env(
+            api_key,
+            model,
+            effort,
+            verbose,
+            system_prompt,
+        )?)),
+        Provider::Mistral => Ok(Box::new(MistralFrontend::from_env(
+            api_key,
+            model,
+            effort,
+            verbose,
+            system_prompt,
+        )?)),
     }
 }
 
@@ -318,7 +341,12 @@ pub fn build_frontend(
 /// (this one skeleton/body/repair request), distinct from `main.rs`'s
 /// `report_token_usage`, which prints the aggregated total across every
 /// call once the whole compile finishes.
-pub(crate) fn print_verbose_reply(file: &str, text: &str, thinking: Option<&str>, usage: Option<TokenUsage>) {
+pub(crate) fn print_verbose_reply(
+    file: &str,
+    text: &str,
+    thinking: Option<&str>,
+    usage: Option<TokenUsage>,
+) {
     if let Some(thinking) = thinking {
         eprintln!("naturalc: {file}: model thinking:\n{thinking}");
     }
@@ -356,9 +384,13 @@ pub fn list_models(
                 .iter()
                 .find(|(pp, _)| *pp == p)
                 .map(|(_, v)| *v)
-                .unwrap_or_else(|| unreachable!("every Provider has an entry in PROVIDER_ENV_VARS"));
+                .unwrap_or_else(|| {
+                    unreachable!("every Provider has an entry in PROVIDER_ENV_VARS")
+                });
             let key = if provider.is_some() {
-                explicit_api_key.map(str::to_string).or_else(|| std::env::var(env_var).ok())
+                explicit_api_key
+                    .map(str::to_string)
+                    .or_else(|| std::env::var(env_var).ok())
             } else {
                 std::env::var(env_var).ok()
             };
@@ -521,7 +553,8 @@ impl Frontend for Box<dyn Frontend> {
         file: &str,
         other_skeletons: &[ModuleSkeleton],
     ) -> Result<SkeletonOutput, FrontendError> {
-        self.as_ref().compile_to_skeleton(source, file, other_skeletons)
+        self.as_ref()
+            .compile_to_skeleton(source, file, other_skeletons)
     }
 
     fn compile_to_hir(
@@ -541,7 +574,8 @@ impl Frontend for Box<dyn Frontend> {
         diagnostics: &[String],
         other_skeletons: &[ModuleSkeleton],
     ) -> Result<SkeletonOutput, FrontendError> {
-        self.as_ref().repair_skeleton(source, file, prior_reply, diagnostics, other_skeletons)
+        self.as_ref()
+            .repair_skeleton(source, file, prior_reply, diagnostics, other_skeletons)
     }
 
     fn repair_hir(
@@ -552,7 +586,8 @@ impl Frontend for Box<dyn Frontend> {
         prior_reply: &str,
         diagnostics: &[String],
     ) -> Result<FrontendOutput, FrontendError> {
-        self.as_ref().repair_hir(source, file, other_skeletons, prior_reply, diagnostics)
+        self.as_ref()
+            .repair_hir(source, file, other_skeletons, prior_reply, diagnostics)
     }
 
     fn cache_outcome(&self, file: &str) -> Option<CacheOutcome> {
@@ -882,24 +917,33 @@ impl Frontend for MockFrontend {
     }
 }
 
-pub(crate) fn read_response_body(mut response: reqwest::blocking::Response, file: &str) -> Result<String, FrontendError> {
+pub(crate) fn read_response_body(
+    mut response: reqwest::blocking::Response,
+    file: &str,
+) -> Result<String, FrontendError> {
     use std::io::Read;
     let mut body_bytes = Vec::new();
     let mut chunk = [0; 8192];
     loop {
         let n = response.read(&mut chunk).map_err(|e| {
-            FrontendError::Retryable(format!("{file}: error: failed to read API response body: {e}"))
+            FrontendError::Retryable(format!(
+                "{file}: error: failed to read API response body: {e}"
+            ))
         })?;
         if n == 0 {
             break;
         }
         body_bytes.extend_from_slice(&chunk[..n]);
         if body_bytes.len() > 10 * 1024 * 1024 {
-            return Err(FrontendError::Failed(format!("{file}: error: API response exceeded 10MB limit")));
+            return Err(FrontendError::Failed(format!(
+                "{file}: error: API response exceeded 10MB limit"
+            )));
         }
     }
     String::from_utf8(body_bytes).map_err(|e| {
-        FrontendError::Failed(format!("{file}: error: failed to parse response body as UTF-8: {e}"))
+        FrontendError::Failed(format!(
+            "{file}: error: failed to parse response body as UTF-8: {e}"
+        ))
     })
 }
 
@@ -917,11 +961,17 @@ mod tests {
             doc: String::new(),
             functions: vec![crate::hir::Function {
                 name: "helper".to_string(),
-                params: vec![crate::hir::Param { name: "n".to_string(), ty: crate::hir::Ty::I64 }],
+                params: vec![crate::hir::Param {
+                    name: "n".to_string(),
+                    ty: crate::hir::Ty::I64,
+                }],
                 ret_ty: crate::hir::Ty::I64,
                 doc: String::new(),
                 body: vec![crate::hir::Stmt::Return {
-                    value: Some(crate::hir::Expr::Var { name: "n".to_string(), ty: crate::hir::Ty::I64 }),
+                    value: Some(crate::hir::Expr::Var {
+                        name: "n".to_string(),
+                        ty: crate::hir::Ty::I64,
+                    }),
                 }],
             }],
         };
@@ -1026,7 +1076,13 @@ mod tests {
         // from_env(), which reads real process env -- this only asserts
         // the failure path is reachable and well-formed, not the specific
         // key state of this process (which the test doesn't control).
-        for provider in [Provider::Claude, Provider::OpenAI, Provider::Gemini, Provider::XAI, Provider::Mistral] {
+        for provider in [
+            Provider::Claude,
+            Provider::OpenAI,
+            Provider::Gemini,
+            Provider::XAI,
+            Provider::Mistral,
+        ] {
             match build_frontend(provider, None, None, None, false, build_system_prompt(&[])) {
                 Ok(_) => {} // a key happens to be set in this environment
                 Err(e) => assert!(!e.to_string().is_empty()),
@@ -1038,7 +1094,13 @@ mod tests {
     fn build_frontend_explicit_api_key_overrides_a_missing_env_var() {
         // Regardless of this process's real env, an explicit key should
         // always be enough to construct successfully.
-        for provider in [Provider::Claude, Provider::OpenAI, Provider::Gemini, Provider::XAI, Provider::Mistral] {
+        for provider in [
+            Provider::Claude,
+            Provider::OpenAI,
+            Provider::Gemini,
+            Provider::XAI,
+            Provider::Mistral,
+        ] {
             let frontend = build_frontend(
                 provider,
                 Some("explicit-test-key".to_string()),
@@ -1047,7 +1109,10 @@ mod tests {
                 false,
                 build_system_prompt(&[]),
             );
-            assert!(frontend.is_ok(), "explicit key should be sufficient for {provider:?}");
+            assert!(
+                frontend.is_ok(),
+                "explicit key should be sufficient for {provider:?}"
+            );
         }
     }
 
@@ -1057,7 +1122,13 @@ mod tests {
         let providers: Vec<Provider> = listing.iter().map(|(p, _)| *p).collect();
         assert_eq!(
             providers,
-            vec![Provider::Claude, Provider::OpenAI, Provider::Gemini, Provider::XAI, Provider::Mistral]
+            vec![
+                Provider::Claude,
+                Provider::OpenAI,
+                Provider::Gemini,
+                Provider::XAI,
+                Provider::Mistral
+            ]
         );
         for (_, models) in &listing {
             assert!(!models.is_empty());
@@ -1081,13 +1152,23 @@ mod tests {
 
     #[test]
     fn effort_gemini_thinking_budgets_are_strictly_ordered() {
-        assert!(Effort::Low.as_gemini_thinking_budget() < Effort::Medium.as_gemini_thinking_budget());
-        assert!(Effort::Medium.as_gemini_thinking_budget() < Effort::High.as_gemini_thinking_budget());
+        assert!(
+            Effort::Low.as_gemini_thinking_budget() < Effort::Medium.as_gemini_thinking_budget()
+        );
+        assert!(
+            Effort::Medium.as_gemini_thinking_budget() < Effort::High.as_gemini_thinking_budget()
+        );
     }
 
     #[test]
     fn build_frontend_with_an_effort_level_still_constructs() {
-        for provider in [Provider::Claude, Provider::OpenAI, Provider::Gemini, Provider::XAI, Provider::Mistral] {
+        for provider in [
+            Provider::Claude,
+            Provider::OpenAI,
+            Provider::Gemini,
+            Provider::XAI,
+            Provider::Mistral,
+        ] {
             let frontend = build_frontend(
                 provider,
                 Some("explicit-test-key".to_string()),
@@ -1096,7 +1177,10 @@ mod tests {
                 false,
                 build_system_prompt(&[]),
             );
-            assert!(frontend.is_ok(), "effort should not block construction for {provider:?}");
+            assert!(
+                frontend.is_ok(),
+                "effort should not block construction for {provider:?}"
+            );
         }
     }
 
@@ -1105,7 +1189,13 @@ mod tests {
         // Unlike build_frontend, list_models must succeed with zero
         // configuration -- with no key available, it falls back to a
         // static default entry per provider instead of failing.
-        for provider in [Provider::Claude, Provider::OpenAI, Provider::Gemini, Provider::XAI, Provider::Mistral] {
+        for provider in [
+            Provider::Claude,
+            Provider::OpenAI,
+            Provider::Gemini,
+            Provider::XAI,
+            Provider::Mistral,
+        ] {
             assert!(list_models(Some(provider), None).is_ok());
         }
     }

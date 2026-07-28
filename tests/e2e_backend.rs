@@ -650,8 +650,7 @@ fn void_call_statement_fixture_compiles_links_and_runs() {
 
     let output_path =
         std::env::temp_dir().join(format!("naturalc-e2e-void-call-{}", std::process::id()));
-    link::link_modules(&[&app_ir, &helper_ir], &output_path)
-        .expect("modules should link together");
+    link::link_modules(&[&app_ir, &helper_ir], &output_path).expect("modules should link together");
 
     let run = Command::new(&output_path)
         .output()
@@ -846,8 +845,7 @@ fn raw_ll_input_paired_with_a_skeleton_compiles_links_and_runs_correctly() {
     // `multi_module_helper.nir` defines. `raw_ir_helper_skeleton.nir` is
     // its explicitly co-passed `ModuleSkeleton` -- no naming/pairing
     // convention connects the two files; both are just ordinary inputs.
-    let output_path =
-        std::env::temp_dir().join(format!("naturalc-raw-ll-{}", std::process::id()));
+    let output_path = std::env::temp_dir().join(format!("naturalc-raw-ll-{}", std::process::id()));
 
     let run = Command::new(env!("CARGO_BIN_EXE_naturalc"))
         .arg("tests/fixtures/multi_module_app.nir")
@@ -863,7 +861,9 @@ fn raw_ll_input_paired_with_a_skeleton_compiles_links_and_runs_correctly() {
         String::from_utf8_lossy(&run.stderr)
     );
 
-    let program_run = Command::new(&output_path).output().expect("binary should run");
+    let program_run = Command::new(&output_path)
+        .output()
+        .expect("binary should run");
     let _ = std::fs::remove_file(&output_path);
 
     // main() calls add_one(41) from the raw-.ll module -> 42
@@ -873,8 +873,10 @@ fn raw_ll_input_paired_with_a_skeleton_compiles_links_and_runs_correctly() {
 
 #[test]
 fn raw_ll_input_with_no_paired_skeleton_is_a_clear_usage_error() {
-    let output_path = std::env::temp_dir()
-        .join(format!("naturalc-raw-ll-no-skeleton-{}", std::process::id()));
+    let output_path = std::env::temp_dir().join(format!(
+        "naturalc-raw-ll-no-skeleton-{}",
+        std::process::id()
+    ));
 
     let run = Command::new(env!("CARGO_BIN_EXE_naturalc"))
         .arg("tests/fixtures/multi_module_app.nir")
@@ -911,7 +913,9 @@ fn include_dir_resolves_an_input_named_without_its_full_path() {
         String::from_utf8_lossy(&run.stderr)
     );
 
-    let program_run = Command::new(&output_path).output().expect("binary should run");
+    let program_run = Command::new(&output_path)
+        .output()
+        .expect("binary should run");
     let _ = std::fs::remove_file(&output_path);
 
     assert_eq!(String::from_utf8_lossy(&program_run.stdout), "42\n");

@@ -21,8 +21,10 @@ fn main() {
         eprintln!("naturalc: {args:?}");
     }
 
-    let (provider_hint, model) =
-        exit_on_usage_error(resolve_provider_and_model(args.provider, args.model.clone()));
+    let (provider_hint, model) = exit_on_usage_error(resolve_provider_and_model(
+        args.provider,
+        args.model.clone(),
+    ));
 
     if args.list_models {
         print_model_list(provider_hint, args.api_key.clone());
@@ -62,7 +64,12 @@ fn main() {
             run_backend(&args, &cached);
         }
     } else if mixed_sources {
-        run_backend(&args, &MixedFrontend { live: built_frontend.as_ref() });
+        run_backend(
+            &args,
+            &MixedFrontend {
+                live: built_frontend.as_ref(),
+            },
+        );
     } else {
         run_backend(&args, built_frontend.as_ref());
     }
@@ -119,7 +126,8 @@ impl Frontend for MixedFrontend<'_> {
         if is_hir_json(Path::new(file)) {
             HirJsonFrontend.repair_skeleton(source, file, prior_reply, diagnostics, other_skeletons)
         } else {
-            self.live.repair_skeleton(source, file, prior_reply, diagnostics, other_skeletons)
+            self.live
+                .repair_skeleton(source, file, prior_reply, diagnostics, other_skeletons)
         }
     }
 
@@ -134,7 +142,8 @@ impl Frontend for MixedFrontend<'_> {
         if is_hir_json(Path::new(file)) {
             HirJsonFrontend.repair_hir(source, file, other_skeletons, prior_reply, diagnostics)
         } else {
-            self.live.repair_hir(source, file, other_skeletons, prior_reply, diagnostics)
+            self.live
+                .repair_hir(source, file, other_skeletons, prior_reply, diagnostics)
         }
     }
 
@@ -315,7 +324,10 @@ fn needs_live_frontend(path: &Path) -> bool {
 /// is passed through unchanged so the eventual read error names the
 /// original path the user gave.
 fn resolve_inputs(args: &Args) -> Vec<PathBuf> {
-    args.inputs.iter().map(|input| resolve_input(input, &args.include_dirs)).collect()
+    args.inputs
+        .iter()
+        .map(|input| resolve_input(input, &args.include_dirs))
+        .collect()
 }
 
 /// Parses every `.nir` file among `args.inputs` (resolved the same way
@@ -413,7 +425,11 @@ fn classify_inputs(inputs: &[PathBuf]) -> ClassifiedInputs {
         std::process::exit(2);
     }
 
-    ClassifiedInputs { sources, extra_skeletons, raw_ir }
+    ClassifiedInputs {
+        sources,
+        extra_skeletons,
+        raw_ir,
+    }
 }
 
 /// Dev-only frontend that treats the input file as literal HIR JSON,
@@ -541,18 +557,22 @@ fn run_backend(args: &Args, frontend: &dyn Frontend) {
     let classified = classify_inputs(&resolved_inputs);
 
     if args.emit == Some(EmitKind::Hir) {
-        run_emit_hir(args, frontend, &classified.sources, &classified.extra_skeletons);
+        run_emit_hir(
+            args,
+            frontend,
+            &classified.sources,
+            &classified.extra_skeletons,
+        );
         return;
     }
 
     let frontend_start = Instant::now();
-    let (mut irs, diagnostics, usage) = exit_on_error(
-        pipeline::compile_modules_to_ir_with_extra_skeletons(
+    let (mut irs, diagnostics, usage) =
+        exit_on_error(pipeline::compile_modules_to_ir_with_extra_skeletons(
             frontend,
             &classified.sources,
             &classified.extra_skeletons,
-        ),
-    );
+        ));
     irs.extend(classified.raw_ir);
 
     for diagnostic in &diagnostics {
@@ -738,8 +758,8 @@ mod tests {
 
     #[test]
     fn no_model_at_all_passes_the_explicit_provider_through_unchanged() {
-        let (provider, model) =
-            resolve_provider_and_model(Some(frontend::Provider::OpenAI), None).expect("should resolve");
+        let (provider, model) = resolve_provider_and_model(Some(frontend::Provider::OpenAI), None)
+            .expect("should resolve");
         assert_eq!(provider, Some(frontend::Provider::OpenAI));
         assert_eq!(model, None);
     }
@@ -864,7 +884,10 @@ mod tests {
     fn mixed_frontend_forwards_commit_and_cache_outcome_to_the_live_frontend() {
         let cached = CachingFrontend::new(
             naturalc::frontend::MockFrontend::succeeding(mock_hir_module()),
-            std::env::temp_dir().join(format!("naturalc-mixed-frontend-test-{}", std::process::id())),
+            std::env::temp_dir().join(format!(
+                "naturalc-mixed-frontend-test-{}",
+                std::process::id()
+            )),
             false,
             frontend::build_system_prompt(&[]),
         );

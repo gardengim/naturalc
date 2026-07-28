@@ -48,7 +48,8 @@ fn bad_arity_is_rejected_with_a_semantic_error() {
 #[test]
 fn use_of_an_owned_value_after_a_second_let_read_is_a_semantic_error() {
     let json = fixture("malformed_owned_use_after_move_let.nir");
-    let err = hir::parse_module(&json).expect_err("reading a moved-from owned value should fail validation");
+    let err = hir::parse_module(&json)
+        .expect_err("reading a moved-from owned value should fail validation");
 
     assert!(matches!(err, HirError::Semantic(_)));
     assert!(err.to_string().contains("use of already-moved value `p`"));
@@ -57,7 +58,8 @@ fn use_of_an_owned_value_after_a_second_let_read_is_a_semantic_error() {
 #[test]
 fn use_of_an_owned_value_after_a_second_assign_read_is_a_semantic_error() {
     let json = fixture("malformed_owned_use_after_move_assign.nir");
-    let err = hir::parse_module(&json).expect_err("reading a moved-from owned value should fail validation");
+    let err = hir::parse_module(&json)
+        .expect_err("reading a moved-from owned value should fail validation");
 
     assert!(matches!(err, HirError::Semantic(_)));
     assert!(err.to_string().contains("use of already-moved value `p`"));
@@ -66,7 +68,8 @@ fn use_of_an_owned_value_after_a_second_assign_read_is_a_semantic_error() {
 #[test]
 fn use_of_an_owned_value_after_a_second_call_argument_read_is_a_semantic_error() {
     let json = fixture("malformed_owned_use_after_move_call_arg.nir");
-    let err = hir::parse_module(&json).expect_err("a second free() on the same owned value should fail validation");
+    let err = hir::parse_module(&json)
+        .expect_err("a second free() on the same owned value should fail validation");
 
     assert!(matches!(err, HirError::Semantic(_)));
     assert!(err.to_string().contains("use of already-moved value `p`"));
@@ -75,7 +78,8 @@ fn use_of_an_owned_value_after_a_second_call_argument_read_is_a_semantic_error()
 #[test]
 fn use_of_an_owned_value_after_a_second_return_read_is_a_semantic_error() {
     let json = fixture("malformed_owned_use_after_move_return.nir");
-    let err = hir::parse_module(&json).expect_err("returning a moved-from owned value should fail validation");
+    let err = hir::parse_module(&json)
+        .expect_err("returning a moved-from owned value should fail validation");
 
     assert!(matches!(err, HirError::Semantic(_)));
     assert!(err.to_string().contains("use of already-moved value `p`"));
@@ -84,7 +88,8 @@ fn use_of_an_owned_value_after_a_second_return_read_is_a_semantic_error() {
 #[test]
 fn use_of_an_owned_value_twice_inside_an_array_lit_is_a_semantic_error() {
     let json = fixture("malformed_owned_use_after_move_array_lit.nir");
-    let err = hir::parse_module(&json).expect_err("using an owned value twice in one array_lit should fail validation");
+    let err = hir::parse_module(&json)
+        .expect_err("using an owned value twice in one array_lit should fail validation");
 
     assert!(matches!(err, HirError::Semantic(_)));
     assert!(err.to_string().contains("use of already-moved value `p`"));
@@ -99,10 +104,14 @@ fn a_raw_box_value_has_no_move_restriction() {
 #[test]
 fn defer_with_a_non_unit_call_is_a_semantic_error() {
     let json = fixture("malformed_defer_non_unit_call.nir");
-    let err = hir::parse_module(&json).expect_err("deferring an i64-returning call should fail validation");
+    let err = hir::parse_module(&json)
+        .expect_err("deferring an i64-returning call should fail validation");
 
     assert!(matches!(err, HirError::Semantic(_)));
-    assert!(err.to_string().contains("defer must be a call to a function that returns unit"));
+    assert!(
+        err.to_string()
+            .contains("defer must be a call to a function that returns unit")
+    );
 }
 
 /// `exit` is no longer a compiler intrinsic (SPEC.md "Native Primitives,
@@ -133,7 +142,10 @@ fn freeing_a_non_box_argument_is_a_semantic_error() {
     let err = hir::parse_module(&json).expect_err("freeing an i64 should fail validation");
 
     assert!(matches!(err, HirError::Semantic(_)));
-    assert!(err.to_string().contains("does not support arguments of type"));
+    assert!(
+        err.to_string()
+            .contains("does not support arguments of type")
+    );
 }
 
 /// `free` was renamed to `dealloc` for clarity (pairs with the future
@@ -175,7 +187,8 @@ fn dealloc_is_the_deallocation_intrinsic_and_bare_free_is_an_ordinary_unresolved
 #[test]
 fn free_with_wrong_arity_is_a_semantic_error() {
     let json = fixture("malformed_free_wrong_arity.nir");
-    let err = hir::parse_module(&json).expect_err("free() with no arguments should fail validation");
+    let err =
+        hir::parse_module(&json).expect_err("free() with no arguments should fail validation");
 
     assert!(matches!(err, HirError::Semantic(_)));
     assert!(err.to_string().contains("expects 1 argument"));
@@ -187,17 +200,23 @@ fn a_non_call_expression_statement_is_a_semantic_error() {
     let err = hir::parse_module(&json).expect_err("bare non-call statement should fail validation");
 
     assert!(matches!(err, HirError::Semantic(_)));
-    assert!(err.to_string().contains("expression statement must be a call to a function that returns unit"));
+    assert!(
+        err.to_string()
+            .contains("expression statement must be a call to a function that returns unit")
+    );
 }
 
 #[test]
 fn a_call_statement_discarding_a_non_unit_return_value_is_a_semantic_error() {
     let json = fixture("malformed_void_call_discards_return_value.nir");
-    let err =
-        hir::parse_module(&json).expect_err("discarding an i64 return value as a statement should fail validation");
+    let err = hir::parse_module(&json)
+        .expect_err("discarding an i64 return value as a statement should fail validation");
 
     assert!(matches!(err, HirError::Semantic(_)));
-    assert!(err.to_string().contains("expression statement must be a call to a function that returns unit"));
+    assert!(
+        err.to_string()
+            .contains("expression statement must be a call to a function that returns unit")
+    );
 }
 
 #[test]
@@ -236,7 +255,8 @@ fn duplicate_label_is_rejected_with_a_semantic_error() {
 #[test]
 fn jump_to_an_unresolved_label_is_a_semantic_error() {
     let json = fixture("malformed_jump_target_unresolved.nir");
-    let err = hir::parse_module(&json).expect_err("jump to an unknown label should fail validation");
+    let err =
+        hir::parse_module(&json).expect_err("jump to an unknown label should fail validation");
 
     assert!(matches!(err, HirError::Semantic(_)));
     assert!(err.to_string().contains("unresolved label"));
@@ -255,7 +275,8 @@ fn cond_jump_to_an_unresolved_label_is_a_semantic_error() {
 #[test]
 fn cond_jump_with_a_non_bool_condition_is_a_semantic_error() {
     let json = fixture("malformed_condjump_cond_not_bool.nir");
-    let err = hir::parse_module(&json).expect_err("cond_jump on an i64 condition should fail validation");
+    let err =
+        hir::parse_module(&json).expect_err("cond_jump on an i64 condition should fail validation");
 
     assert!(matches!(err, HirError::Semantic(_)));
     assert!(err.to_string().contains("cond_jump condition must be bool"));
@@ -267,14 +288,17 @@ fn a_function_body_not_ending_in_a_terminator_is_a_semantic_error() {
     let err = hir::parse_module(&json).expect_err("a body ending in `let` should fail validation");
 
     assert!(matches!(err, HirError::Semantic(_)));
-    assert!(err.to_string().contains("must end in return, jump, cond_jump"));
+    assert!(
+        err.to_string()
+            .contains("must end in return, jump, cond_jump")
+    );
 }
 
 #[test]
 fn dead_code_immediately_after_a_jump_is_a_semantic_error() {
     let json = fixture("malformed_dead_code_after_jump.nir");
-    let err =
-        hir::parse_module(&json).expect_err("a statement right after a jump, with no label, should fail");
+    let err = hir::parse_module(&json)
+        .expect_err("a statement right after a jump, with no label, should fail");
 
     assert!(matches!(err, HirError::Semantic(_)));
     assert!(err.to_string().contains("unreachable statement"));
@@ -299,7 +323,8 @@ fn string_eq_fixture_parses_and_validates() {
 #[test]
 fn exit_intrinsic_fixture_parses_and_validates() {
     let json = fixture("exit_intrinsic.nir");
-    let module = hir::parse_module(&json).expect("exit_intrinsic fixture should parse and validate");
+    let module =
+        hir::parse_module(&json).expect("exit_intrinsic fixture should parse and validate");
 
     assert_eq!(module.name, "main");
 }
@@ -307,7 +332,8 @@ fn exit_intrinsic_fixture_parses_and_validates() {
 #[test]
 fn exit_inside_if_fixture_parses_and_validates() {
     let json = fixture("exit_inside_if.nir");
-    let module = hir::parse_module(&json).expect("exit_inside_if fixture should parse and validate");
+    let module =
+        hir::parse_module(&json).expect("exit_inside_if fixture should parse and validate");
 
     assert_eq!(module.name, "main");
 }
@@ -336,8 +362,14 @@ fn exit_with_wrong_arity_is_a_semantic_error() {
     let HirError::Semantic(message) = err else {
         panic!("expected a semantic error, got {err:?}");
     };
-    assert!(message.contains("exit"), "message should name `exit`: {message}");
-    assert!(!message.contains("unresolved"), "should be an arity error, not \"unresolved function\": {message}");
+    assert!(
+        message.contains("exit"),
+        "message should name `exit`: {message}"
+    );
+    assert!(
+        !message.contains("unresolved"),
+        "should be an arity error, not \"unresolved function\": {message}"
+    );
 }
 
 #[test]
@@ -363,11 +395,15 @@ fn main_with_a_bool_param_is_a_semantic_error() {
             }
         ]
     }"#;
-    let err = hir::parse_module(json).expect_err("main with a bool param should be a semantic error");
+    let err =
+        hir::parse_module(json).expect_err("main with a bool param should be a semantic error");
     let HirError::Semantic(message) = err else {
         panic!("expected a semantic error, got {err:?}");
     };
-    assert!(message.contains("main"), "message should name `main`: {message}");
+    assert!(
+        message.contains("main"),
+        "message should name `main`: {message}"
+    );
 }
 
 #[test]
@@ -387,8 +423,14 @@ fn exit_with_non_i64_argument_is_a_semantic_error() {
     let HirError::Semantic(message) = err else {
         panic!("expected a semantic error, got {err:?}");
     };
-    assert!(message.contains("exit"), "message should name `exit`: {message}");
-    assert!(!message.contains("unresolved"), "should be a type error, not \"unresolved function\": {message}");
+    assert!(
+        message.contains("exit"),
+        "message should name `exit`: {message}"
+    );
+    assert!(
+        !message.contains("unresolved"),
+        "should be a type error, not \"unresolved function\": {message}"
+    );
 }
 
 /// `concat`/`to_str` are no longer restricted to `print`'s direct argument
@@ -429,7 +471,8 @@ fn arrays_fixture_parses_and_validates() {
 #[test]
 fn array_literal_with_wrong_element_count_is_a_semantic_error() {
     let json = fixture("malformed_array_wrong_element_count.nir");
-    let err = hir::parse_module(&json).expect_err("2 elements for a len-3 array should fail validation");
+    let err =
+        hir::parse_module(&json).expect_err("2 elements for a len-3 array should fail validation");
 
     assert!(matches!(err, HirError::Semantic(_)));
     assert!(err.to_string().contains("element"));
@@ -438,7 +481,8 @@ fn array_literal_with_wrong_element_count_is_a_semantic_error() {
 #[test]
 fn array_literal_with_mismatched_element_type_is_a_semantic_error() {
     let json = fixture("malformed_array_element_type_mismatch.nir");
-    let err = hir::parse_module(&json).expect_err("an f64 element in an i64 array should fail validation");
+    let err = hir::parse_module(&json)
+        .expect_err("an f64 element in an i64 array should fail validation");
 
     assert!(matches!(err, HirError::Semantic(_)));
     assert!(err.to_string().contains("array element"));
@@ -465,7 +509,8 @@ fn indexing_a_non_array_value_is_a_semantic_error() {
 #[test]
 fn a_literal_out_of_range_index_is_a_semantic_error() {
     let json = fixture("malformed_array_index_out_of_range.nir");
-    let err = hir::parse_module(&json).expect_err("index 5 into a len-2 array should fail validation");
+    let err =
+        hir::parse_module(&json).expect_err("index 5 into a len-2 array should fail validation");
 
     assert!(matches!(err, HirError::Semantic(_)));
     assert!(err.to_string().contains("out of range"));
@@ -520,7 +565,8 @@ fn adt_field_with_unresolved_type_name_is_a_semantic_error() {
 #[test]
 fn adt_literal_missing_a_field_is_a_semantic_error() {
     let json = fixture("malformed_adt_missing_field.nir");
-    let err = hir::parse_module(&json).expect_err("an ADT literal missing a field should fail validation");
+    let err = hir::parse_module(&json)
+        .expect_err("an ADT literal missing a field should fail validation");
 
     assert!(matches!(err, HirError::Semantic(_)));
     assert!(err.to_string().contains("missing field"));
@@ -530,7 +576,8 @@ fn adt_literal_missing_a_field_is_a_semantic_error() {
 #[test]
 fn adt_literal_with_an_extra_field_is_a_semantic_error() {
     let json = fixture("malformed_adt_extra_field.nir");
-    let err = hir::parse_module(&json).expect_err("an ADT literal with an unknown field should fail validation");
+    let err = hir::parse_module(&json)
+        .expect_err("an ADT literal with an unknown field should fail validation");
 
     assert!(matches!(err, HirError::Semantic(_)));
     assert!(err.to_string().contains("extra field"));
@@ -540,7 +587,8 @@ fn adt_literal_with_an_extra_field_is_a_semantic_error() {
 #[test]
 fn adt_literal_with_a_mistyped_field_is_a_semantic_error() {
     let json = fixture("malformed_adt_mistyped_field.nir");
-    let err = hir::parse_module(&json).expect_err("an f64 value for an i64 field should fail validation");
+    let err =
+        hir::parse_module(&json).expect_err("an f64 value for an i64 field should fail validation");
 
     assert!(matches!(err, HirError::Semantic(_)));
     assert!(err.to_string().contains("field `x`"));
@@ -549,7 +597,8 @@ fn adt_literal_with_a_mistyped_field_is_a_semantic_error() {
 #[test]
 fn accessing_an_unknown_field_is_a_semantic_error() {
     let json = fixture("malformed_adt_unknown_field_access.nir");
-    let err = hir::parse_module(&json).expect_err("accessing a nonexistent field should fail validation");
+    let err =
+        hir::parse_module(&json).expect_err("accessing a nonexistent field should fail validation");
 
     assert!(matches!(err, HirError::Semantic(_)));
     assert!(err.to_string().contains("unknown field access"));
@@ -559,7 +608,8 @@ fn accessing_an_unknown_field_is_a_semantic_error() {
 #[test]
 fn a_directly_self_referential_adt_is_a_semantic_error() {
     let json = fixture("malformed_adt_direct_self_reference.nir");
-    let err = hir::parse_module(&json).expect_err("Node { next: Node } (unboxed) should fail validation");
+    let err =
+        hir::parse_module(&json).expect_err("Node { next: Node } (unboxed) should fail validation");
 
     assert!(matches!(err, HirError::Semantic(_)));
     assert!(err.to_string().contains("self-referential"));
@@ -637,7 +687,15 @@ fn lib_std_math_validates_on_its_own() {
 
     assert_eq!(module.name, "math");
     for name in [
-        "sqrt_f64", "abs_f64", "abs_i64", "pow_f64", "fmin_f64", "min_i64", "fmax_f64", "max_i64", "floor_f64",
+        "sqrt_f64",
+        "abs_f64",
+        "abs_i64",
+        "pow_f64",
+        "fmin_f64",
+        "min_i64",
+        "fmax_f64",
+        "max_i64",
+        "floor_f64",
         "ceil_f64",
     ] {
         assert!(
@@ -652,8 +710,8 @@ fn lib_std_string_validates_on_its_own() {
     // SPEC.md "Native Primitives, Part 4b": lib/std/string.nir, the
     // real shipped library relocating to_str's implementation out of
     // the compiler.
-    let json = std::fs::read_to_string("lib/std/string.nir")
-        .expect("lib/std/string.nir should exist");
+    let json =
+        std::fs::read_to_string("lib/std/string.nir").expect("lib/std/string.nir should exist");
     let module = hir::parse_module(&json).expect("lib/std/string.nir should parse and validate");
 
     assert_eq!(module.name, "string");
@@ -668,7 +726,9 @@ fn lib_std_string_validates_on_its_own() {
 #[test]
 fn extern_with_wrong_arity_is_a_semantic_error() {
     let json = fixture("malformed_extern_wrong_arity.nir");
-    let err = hir::parse_module(&json).expect_err("extern call with 0 args against a 1-param_tys signature should fail validation");
+    let err = hir::parse_module(&json).expect_err(
+        "extern call with 0 args against a 1-param_tys signature should fail validation",
+    );
 
     assert!(matches!(err, HirError::Semantic(_)));
     assert!(err.to_string().contains("extern call expects 1 argument"));
@@ -677,7 +737,8 @@ fn extern_with_wrong_arity_is_a_semantic_error() {
 #[test]
 fn extern_argument_type_mismatch_is_a_semantic_error() {
     let json = fixture("malformed_extern_arg_type_mismatch.nir");
-    let err = hir::parse_module(&json).expect_err("an i64 argument against an f64 param_tys entry should fail validation");
+    let err = hir::parse_module(&json)
+        .expect_err("an i64 argument against an f64 param_tys entry should fail validation");
 
     assert!(matches!(err, HirError::Semantic(_)));
     assert!(err.to_string().contains("extern call argument 1 has type"));
@@ -690,7 +751,10 @@ fn extern_with_an_array_param_type_is_a_semantic_error() {
         .expect_err("an array param_tys entry is not representable across the extern boundary");
 
     assert!(matches!(err, HirError::Semantic(_)));
-    assert!(err.to_string().contains("not representable across the extern boundary"));
+    assert!(
+        err.to_string()
+            .contains("not representable across the extern boundary")
+    );
 }
 
 #[test]
@@ -709,7 +773,10 @@ fn extern_variadic_arg_with_an_unrepresentable_type_is_a_semantic_error() {
         .expect_err("an array-typed variadic_args entry is not representable");
 
     assert!(matches!(err, HirError::Semantic(_)));
-    assert!(err.to_string().contains("not representable across the extern boundary"));
+    assert!(
+        err.to_string()
+            .contains("not representable across the extern boundary")
+    );
 }
 
 #[test]
@@ -771,7 +838,10 @@ fn call_with_wrong_argument_type_is_rejected_naming_the_function() {
 
     assert!(matches!(err, HirError::Semantic(_)));
     let message = err.to_string();
-    assert!(message.contains("fib"), "error should name the function: {message}");
+    assert!(
+        message.contains("fib"),
+        "error should name the function: {message}"
+    );
     assert!(message.contains("argument"));
 }
 
@@ -940,8 +1010,9 @@ fn cast_to_each_excluded_type_is_a_semantic_error() {
     ];
     for name in names {
         let json = fixture(name);
-        let err = hir::parse_module(&json)
-            .expect_err(&format!("{name} should be rejected: cast to an excluded type"));
+        let err = hir::parse_module(&json).expect_err(&format!(
+            "{name} should be rejected: cast to an excluded type"
+        ));
         assert!(matches!(err, HirError::Semantic(_)), "{name}");
         assert!(err.to_string().contains("cannot cast"), "{name}");
     }
@@ -983,8 +1054,8 @@ fn import_with_no_matching_export_is_a_linkage_error() {
 fn duplicate_export_across_modules_is_a_linkage_error() {
     let helper = fixture_module("multi_module_helper.nir");
     let helper2 = fixture_module("multi_module_duplicate_export.nir");
-    let err =
-        hir::validate_linkage(&[helper, helper2]).expect_err("duplicate export should fail linkage");
+    let err = hir::validate_linkage(&[helper, helper2])
+        .expect_err("duplicate export should fail linkage");
 
     assert!(matches!(err, HirError::Semantic(_)));
     let message = err.to_string();
@@ -1020,7 +1091,11 @@ fn all_four_malformed_fixtures_produce_distinct_error_messages() {
 
     for i in 0..messages.len() {
         for j in (i + 1)..messages.len() {
-            assert_ne!(messages[i], messages[j], "errors for {} and {} were identical", names[i], names[j]);
+            assert_ne!(
+                messages[i], messages[j],
+                "errors for {} and {} were identical",
+                names[i], names[j]
+            );
         }
     }
 }
@@ -1033,7 +1108,10 @@ fn add_one_skeleton() -> ModuleSkeleton {
         adts: vec![],
         functions: vec![FunctionSignature {
             name: "add_one".to_string(),
-            params: vec![naturalc::hir::Param { name: "n".to_string(), ty: Ty::I64 }],
+            params: vec![naturalc::hir::Param {
+                name: "n".to_string(),
+                ty: Ty::I64,
+            }],
             ret_ty: Ty::I64,
             doc: String::new(),
         }],
@@ -1045,7 +1123,11 @@ fn app_skeleton_importing_add_one() -> ModuleSkeleton {
     ModuleSkeleton {
         name: "app".to_string(),
         exports: vec![],
-        imports: vec![Import { name: "add_one".to_string(), params: vec![Ty::I64], ret_ty: Ty::I64 }],
+        imports: vec![Import {
+            name: "add_one".to_string(),
+            params: vec![Ty::I64],
+            ret_ty: Ty::I64,
+        }],
         adts: vec![],
         functions: vec![FunctionSignature {
             name: "main".to_string(),
