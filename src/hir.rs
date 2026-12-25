@@ -93,6 +93,16 @@ pub enum Ty {
     Byte,
 }
 
+/// Spelled exactly as the type appears in HIR JSON (`i64`,
+/// `{"box":{"adt":"List"}}`), so a diagnostic fed back to the model names
+/// types the way the model has to write them.
+impl std::fmt::Display for Ty {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let json = serde_json::to_string(self).map_err(|_| std::fmt::Error)?;
+        f.write_str(json.trim_matches('"'))
+    }
+}
+
 /// A binary operator. Arithmetic operators (`Add`..`Rem`) require operands
 /// of the same numeric type and produce that same type; comparisons
 /// (`Eq`..`Ge`) require numeric (`i64`/`f64`) or `str` operands and produce
@@ -557,36 +567,6 @@ pub struct ModuleSkeleton {
     pub doc: String,
 }
 
-impl ModuleSkeleton {
-    /// Widens this skeleton into a full [`Module`] with an empty body for
-    /// every function -- lets an externally-declared skeleton (the paired
-    /// skeleton for a precompiled `.ll` module, SPEC.md "Native
-    /// Primitives, Part 5") fold into [`validate_linkage`]'s full-module
-    /// check alongside real compiled modules. The synthetic bodies are
-    /// never read by `validate_linkage` (it only reads name/params/ret_ty/
-    /// exports/imports) and this `Module` is never passed to [`validate`].
-    pub fn to_synthetic_module(&self) -> Module {
-        Module {
-            name: self.name.clone(),
-            exports: self.exports.clone(),
-            imports: self.imports.clone(),
-            adts: self.adts.clone(),
-            functions: self
-                .functions
-                .iter()
-                .map(|f| Function {
-                    name: f.name.clone(),
-                    params: f.params.clone(),
-                    ret_ty: f.ret_ty.clone(),
-                    body: Vec::new(),
-                    doc: f.doc.clone(),
-                })
-                .collect(),
-            doc: self.doc.clone(),
-        }
-    }
-}
-
 /// Parse and semantically validate a HIR module from its JSON text.
 pub fn parse_module(json: &str) -> Result<Module, HirError> {
     let module: Module = serde_json::from_str(json).map_err(|e| HirError::Parse(e.to_string()))?;
@@ -594,149 +574,156 @@ pub fn parse_module(json: &str) -> Result<Module, HirError> {
     Ok(module)
 }
 
-/// Signature of one exported function, plus which module it came from (for
-/// error messages).
-struct ExportSig<'a> {
-    module: &'a str,
-    param_tys: Vec<Ty>,
-    ret_ty: Ty,
+/// One cross-module linkage problem found by [`linkage_issues`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinkageIssue {
+    pub message: String,
+    /// Indices (into the checked slice) of the modules that could fix this
+    /// by changing, best candidate first -- lets the pipeline send the
+    /// issue back to the file at fault instead of failing the compile.
+    pub modules: Vec<usize>,
 }
 
 /// Cross-module linkage checks for a set of modules meant to be linked
 /// together: every `exports` entry names a function that module actually
 /// defines; no two modules export the same symbol name (a real collision at
-/// link time); and every `imports` entry resolves to exactly one exporting
-/// module whose actual signature matches what the importer declared. Symbol
-/// linkage is always resolved this way -- deterministically, from the HIR
-/// the modules declare -- never re-inferred by the LLM.
-pub fn validate_linkage(modules: &[Module]) -> Result<(), HirError> {
-    let mut exporters: HashMap<&str, ExportSig> = HashMap::new();
+/// link time); every `imports` entry resolves to exactly one exporting
+/// module whose actual signature matches what the importer declared; and
+/// every ADT that signature mentions is declared identically on both sides
+/// (ADTs are module-local, so the same name may carry different layouts).
+/// Symbol linkage is always resolved this way -- deterministically, from the
+/// HIR the modules declare -- never re-inferred by the LLM. Reports every
+/// issue, not just the first.
+pub fn linkage_issues(skeletons: &[ModuleSkeleton]) -> Vec<LinkageIssue> {
+    let mut issues = Vec::new();
+    let mut exporters: HashMap<&str, (usize, &FunctionSignature)> = HashMap::new();
 
-    for module in modules {
-        for export_name in &module.exports {
-            let function = module
-                .functions
-                .iter()
-                .find(|f| &f.name == export_name)
-                .ok_or_else(|| {
-                    HirError::Semantic(format!(
-                        "module `{}`: exports `{export_name}` but defines no function with that name",
+    for (i, module) in skeletons.iter().enumerate() {
+        for export in &module.exports {
+            let Some(function) = module.functions.iter().find(|f| &f.name == export) else {
+                issues.push(LinkageIssue {
+                    message: format!(
+                        "module `{}`: exports `{export}` but defines no function with that name",
                         module.name
-                    ))
-                })?;
-
-            if let Some(existing) = exporters.get(export_name.as_str()) {
-                return Err(HirError::Semantic(format!(
-                    "duplicate export `{export_name}`: defined in both module `{}` and module `{}`",
-                    existing.module, module.name
-                )));
+                    ),
+                    modules: vec![i],
+                });
+                continue;
+            };
+            if let Some((first, _)) = exporters.get(export.as_str()) {
+                issues.push(LinkageIssue {
+                    message: format!(
+                        "duplicate export `{export}`: defined in both module `{}` and module `{}`",
+                        skeletons[*first].name, module.name
+                    ),
+                    modules: vec![i, *first],
+                });
+                continue;
             }
-
-            exporters.insert(
-                export_name.as_str(),
-                ExportSig {
-                    module: &module.name,
-                    param_tys: function.params.iter().map(|p| p.ty.clone()).collect(),
-                    ret_ty: function.ret_ty.clone(),
-                },
-            );
+            exporters.insert(export, (i, function));
         }
     }
 
-    for module in modules {
+    for (i, module) in skeletons.iter().enumerate() {
         for import in &module.imports {
-            let export = exporters.get(import.name.as_str()).ok_or_else(|| {
-                HirError::Semantic(format!(
-                    "module `{}`: imports `{}` but no module exports a function with that name",
-                    module.name, import.name
-                ))
-            })?;
-
-            if export.param_tys != import.params || export.ret_ty != import.ret_ty {
-                return Err(HirError::Semantic(format!(
-                    "module `{}`: imports `{}` as ({:?}) -> {:?}, but module `{}` exports it as ({:?}) -> {:?}",
-                    module.name,
-                    import.name,
-                    import.params,
-                    import.ret_ty,
-                    export.module,
-                    export.param_tys,
-                    export.ret_ty
-                )));
+            let Some((exporter, function)) = exporters.get(import.name.as_str()) else {
+                issues.push(LinkageIssue {
+                    message: format!(
+                        "module `{}`: imports `{}` but no module exports a function with that name",
+                        module.name, import.name
+                    ),
+                    modules: vec![i],
+                });
+                continue;
+            };
+            let exporter_module = &skeletons[*exporter];
+            let export_params: Vec<Ty> = function.params.iter().map(|p| p.ty.clone()).collect();
+            if export_params != import.params || function.ret_ty != import.ret_ty {
+                issues.push(LinkageIssue {
+                    message: format!(
+                        "module `{}`: imports `{}` as {}, but module `{}` exports it as {}",
+                        module.name,
+                        import.name,
+                        signature_text(&import.params, &import.ret_ty),
+                        exporter_module.name,
+                        signature_text(&export_params, &function.ret_ty)
+                    ),
+                    modules: vec![i, *exporter],
+                });
+                continue;
+            }
+            let mut checked = HashSet::new();
+            for ty in import.params.iter().chain([&import.ret_ty]) {
+                if let Some(adt) =
+                    mismatched_adt(ty, &module.adts, &exporter_module.adts, &mut checked)
+                {
+                    issues.push(LinkageIssue {
+                        message: format!(
+                            "module `{}`: imports `{}` from module `{}`, but the two modules declare ADT `{adt}` differently -- its variants and fields must be identical (same names, types, and order) in both",
+                            module.name, import.name, exporter_module.name
+                        ),
+                        modules: vec![i, *exporter],
+                    });
+                    break;
+                }
             }
         }
     }
 
-    Ok(())
+    issues
 }
 
-/// The skeleton-stage equivalent of [`validate_linkage`]: the same
-/// duplicate-export and import-signature-mismatch checks, but reading
-/// [`FunctionSignature`]s off a set of [`ModuleSkeleton`]s instead of
-/// walking into [`Function`] bodies -- there are none yet at this stage.
-/// Deliberately kept parallel to, not unified with, `validate_linkage`:
-/// unifying them would mean `Function` gaining an `Option<body>`, exactly
-/// the kind of optional-field pattern this project has consistently
-/// avoided in favor of genuinely distinct types.
-pub fn validate_skeleton_linkage(skeletons: &[ModuleSkeleton]) -> Result<(), HirError> {
-    let mut exporters: HashMap<&str, ExportSig> = HashMap::new();
+fn signature_text(params: &[Ty], ret_ty: &Ty) -> String {
+    let params: Vec<String> = params.iter().map(Ty::to_string).collect();
+    format!("({}) -> {ret_ty}", params.join(", "))
+}
 
-    for skeleton in skeletons {
-        for export_name in &skeleton.exports {
-            let function = skeleton
-                .functions
+/// The first ADT reachable from `ty` whose definition differs between two
+/// modules, if any -- looks through arrays, `box`/`owned`, and nested ADT
+/// fields, since every one of those layouts crosses the call boundary.
+fn mismatched_adt(
+    ty: &Ty,
+    ours: &[AdtDef],
+    theirs: &[AdtDef],
+    checked: &mut HashSet<String>,
+) -> Option<String> {
+    match ty {
+        Ty::Array { elem: inner, .. } | Ty::Box(inner) | Ty::Owned(inner) => {
+            mismatched_adt(inner, ours, theirs, checked)
+        }
+        Ty::Adt(name) => {
+            if !checked.insert(name.clone()) {
+                return None;
+            }
+            let ours_def = ours.iter().find(|d| &d.name == name);
+            if ours_def != theirs.iter().find(|d| &d.name == name) {
+                return Some(name.clone());
+            }
+            ours_def?
+                .variants
                 .iter()
-                .find(|f| &f.name == export_name)
-                .ok_or_else(|| {
-                    HirError::Semantic(format!(
-                        "module `{}`: exports `{export_name}` but defines no function with that name",
-                        skeleton.name
-                    ))
-                })?;
-
-            if let Some(existing) = exporters.get(export_name.as_str()) {
-                return Err(HirError::Semantic(format!(
-                    "duplicate export `{export_name}`: defined in both module `{}` and module `{}`",
-                    existing.module, skeleton.name
-                )));
-            }
-
-            exporters.insert(
-                export_name.as_str(),
-                ExportSig {
-                    module: &skeleton.name,
-                    param_tys: function.params.iter().map(|p| p.ty.clone()).collect(),
-                    ret_ty: function.ret_ty.clone(),
-                },
-            );
+                .flat_map(|v| &v.fields)
+                .find_map(|f| mismatched_adt(&f.ty, ours, theirs, checked))
         }
+        _ => None,
     }
+}
 
-    for skeleton in skeletons {
-        for import in &skeleton.imports {
-            let export = exporters.get(import.name.as_str()).ok_or_else(|| {
-                HirError::Semantic(format!(
-                    "module `{}`: imports `{}` but no module exports a function with that name",
-                    skeleton.name, import.name
-                ))
-            })?;
+/// [`linkage_issues`] over full modules, as a single pass/fail result
+/// carrying every issue, one per line.
+pub fn validate_linkage(modules: &[Module]) -> Result<(), HirError> {
+    let skeletons: Vec<ModuleSkeleton> = modules.iter().map(Module::to_skeleton).collect();
+    validate_skeleton_linkage(&skeletons)
+}
 
-            if export.param_tys != import.params || export.ret_ty != import.ret_ty {
-                return Err(HirError::Semantic(format!(
-                    "module `{}`: imports `{}` as ({:?}) -> {:?}, but module `{}` exports it as ({:?}) -> {:?}",
-                    skeleton.name,
-                    import.name,
-                    import.params,
-                    import.ret_ty,
-                    export.module,
-                    export.param_tys,
-                    export.ret_ty
-                )));
-            }
-        }
+/// [`validate_linkage`] for the skeleton stage, before any body exists.
+pub fn validate_skeleton_linkage(skeletons: &[ModuleSkeleton]) -> Result<(), HirError> {
+    let issues = linkage_issues(skeletons);
+    if issues.is_empty() {
+        return Ok(());
     }
-
-    Ok(())
+    let messages: Vec<String> = issues.into_iter().map(|i| i.message).collect();
+    Err(HirError::Semantic(messages.join("\n")))
 }
 
 /// HIR identifiers use a deliberately conservative subset shared by module,

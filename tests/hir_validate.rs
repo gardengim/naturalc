@@ -1159,11 +1159,6 @@ fn to_skeleton_carries_doc_through_for_module_and_every_function() {
     let skeleton = module.to_skeleton();
     assert_eq!(skeleton.doc, "module doc");
     assert_eq!(skeleton.functions[0].doc, "function doc");
-
-    // Round-trips back through to_synthetic_module too.
-    let synthetic = skeleton.to_synthetic_module();
-    assert_eq!(synthetic.doc, "module doc");
-    assert_eq!(synthetic.functions[0].doc, "function doc");
 }
 
 #[test]
@@ -1194,4 +1189,54 @@ fn mismatched_import_signature_across_skeletons_is_a_linkage_error() {
 
     assert!(matches!(err, HirError::Semantic(_)));
     assert!(err.to_string().contains("imports `add_one`"));
+}
+
+fn module_using_point(name: &str, field: &str, exports: bool) -> hir::Module {
+    let point = r#"{ "adt": "P" }"#;
+    let (exports, imports, functions) = if exports {
+        let body =
+            r#"[{ "kind": "return", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } }]"#;
+        (
+            r#"["f"]"#,
+            "[]".to_string(),
+            format!(
+                r#"[{{ "name": "f", "params": [{{ "name": "p", "ty": {{ "box": {point} }} }}], "ret_ty": "i64", "body": {body} }}]"#
+            ),
+        )
+    } else {
+        (
+            "[]",
+            format!(r#"[{{ "name": "f", "params": [{{ "box": {point} }}], "ret_ty": "i64" }}]"#),
+            "[]".to_string(),
+        )
+    };
+    hir::parse_module(&format!(
+        r#"{{ "name": "{name}", "exports": {exports}, "imports": {imports},
+             "adts": [{{ "name": "P", "variants": [{{ "name": "P", "fields": [{{ "name": "{field}", "ty": "i64" }}] }}] }}],
+             "functions": {functions} }}"#
+    ))
+    .expect("module should validate on its own")
+}
+
+#[test]
+fn an_adt_crossing_a_module_boundary_must_be_declared_identically_on_both_sides() {
+    let exporter = module_using_point("lib", "x", true);
+    let same = module_using_point("app", "x", false);
+    let different = module_using_point("app", "y", false);
+
+    hir::validate_linkage(&[exporter.clone(), same]).expect("identical ADTs should link");
+    let err = hir::validate_linkage(&[exporter, different])
+        .expect_err("same ADT name, different layout")
+        .to_string();
+    assert!(err.contains("declare ADT `P` differently"), "{err}");
+}
+
+#[test]
+fn linkage_reports_every_issue_and_blames_the_importer() {
+    let importer = module_using_point("app", "x", false).to_skeleton();
+    let mut second = importer.clone();
+    second.name = "other".to_string();
+    let issues = hir::linkage_issues(&[importer, second]);
+    assert_eq!(issues.len(), 2);
+    assert_eq!(issues[1].modules, vec![1]);
 }

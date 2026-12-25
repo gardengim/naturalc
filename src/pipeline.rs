@@ -445,10 +445,8 @@ pub fn compile_modules_to_hir<F: Frontend + ?Sized>(
 /// declared outside the frontend entirely (SPEC.md "Native Primitives,
 /// Part 5": the paired skeleton for a precompiled `.ll` input, which never
 /// goes through a `Frontend` and so has no full [`Module`] of its own).
-/// Folded into both linkage checks (via [`hir::validate_skeleton_linkage`]
-/// and, widened through [`ModuleSkeleton::to_synthetic_module`], into
-/// [`hir::validate_linkage`]) exactly like any frontend-produced module's
-/// skeleton, so a real module's `imports` of a `.ll`-declared export
+/// Folded into both [`hir::validate_skeleton_linkage`] checks (after Pass 1
+/// and after Pass 2) exactly like any frontend-produced module's skeleton, so a real module's `imports` of a `.ll`-declared export
 /// resolves. Never appears in the returned `modules`/`skeletons` -- those
 /// stay frontend-produced only, matching every other caller's expectations.
 pub fn compile_modules_to_hir_with_extra_skeletons<F: Frontend + ?Sized>(
@@ -534,16 +532,12 @@ pub fn compile_modules_to_hir_with_extra_skeletons<F: Frontend + ?Sized>(
         )),
     }
 
-    let modules_for_linkage: Vec<Module> = modules
+    let final_skeletons: Vec<ModuleSkeleton> = modules
         .iter()
-        .cloned()
-        .chain(
-            extra_skeletons
-                .iter()
-                .map(ModuleSkeleton::to_synthetic_module),
-        )
+        .map(Module::to_skeleton)
+        .chain(extra_skeletons.iter().cloned())
         .collect();
-    if let Err(e) = hir::validate_linkage(&modules_for_linkage) {
+    if let Err(e) = hir::validate_skeleton_linkage(&final_skeletons) {
         diagnostics.push(Diagnostic::error("link", e.to_string()));
     }
 
