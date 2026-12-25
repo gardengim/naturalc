@@ -1,0 +1,11 @@
+{
+  "compiles": true,
+  "args": [
+    "Ada",
+    "3"
+  ],
+  "exit_code": 0,
+  "stdout_contains": [
+    "Ada\n3"
+  ]
+}

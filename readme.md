@@ -29,11 +29,25 @@ cargo test
 cargo clippy -- -D warnings
 
 # Compile and run a plain-English program (needs a provider API key -- see below)
-cargo run -- examples/fizzbuzz.txt -o fizzbuzz && ./fizzbuzz
+cargo run -- examples/fizzbuzz.txt lib/std/*.nir -o fizzbuzz && ./fizzbuzz
 
 # Compile from hand-written HIR JSON directly -- no LLM call, no key needed
 cargo run -- tests/fixtures/hello_world.nir lib/std/io.nir -o hello && ./hello
 ```
+
+### The standard library is an input, not a built-in
+
+Printing, number-to-text conversion, `exit`, and math functions live in
+`lib/std/*.nir` and are compiled like any other file, so pass the ones your
+program needs (or all of them, as above). The model is only told about the
+library files you pass; without `lib/std/io.nir` a program can't print.
+
+| File | Provides |
+|------|----------|
+| `lib/std/io.nir` | `print`, plus raw-terminal input (`read_key`, `enable_raw_mode`, `disable_raw_mode`, `sleep_ms`) |
+| `lib/std/string.nir` | `int_to_str`, `float_to_str`, `bool_to_str` |
+| `lib/std/process.nir` | `exit` |
+| `lib/std/math.nir` | `sqrt_f64`, `pow_f64`, `abs_*`, `min_i64`/`max_i64`, `fmin_f64`/`fmax_f64`, `floor_f64`, `ceil_f64` |
 
 ## Configuring a provider
 
@@ -97,13 +111,18 @@ naturalc <INPUT>... [-o <OUTPUT>]     compile and link to an executable
   --list-models           print known model(s) per provider and exit -- no key or <INPUT> needed
   --effort <LEVEL>        low | medium | high reasoning effort, if the provider supports it
   --no-cache              bypass HIR caching for this invocation
+  -l, --link-lib <NAME>   link a native library (passed through to clang)
+  -L, --link-search <DIR> add a native library search directory
+  -I, --include <DIR>     also look for input files in this directory
   -v, --verbose           print pipeline stage timings, each raw model
                           reply (and thinking trace, where the provider
                           returns one), per-call and total token usage
 ```
 
 Multiple input files compile as multiple modules, linked together (symbol
-export/import resolved across them -- see `examples/multi/`).
+export/import resolved across them -- see `examples/multi/`). An input ending
+in `.nir` is read as HIR JSON and one ending in `.ll` as LLVM IR; neither
+calls a model.
 
 Run `cargo run -- --help` for the authoritative, always-up-to-date list.
 
@@ -126,6 +145,8 @@ src/frontend/        Frontend trait, per-provider clients, SYSTEM_PROMPT, HIR ca
 src/cli.rs           command-line argument surface
 src/pipeline.rs       frontend retry policy, diagnostic gating, lower+link orchestration
 examples/            sample input programs (+ *.expect.json expectation cases)
+lib/std/             the standard library, as HIR
+scripts/eval.py      runs the examples through a live model and scores them
 tests/               fixture-driven integration tests (no live API needed)
 docs/writing-input.md   guide to the language + phrasing guidelines
 SPEC.md              the full technical spec (contract, all features, open questions)
@@ -134,6 +155,20 @@ SPEC.md              the full technical spec (contract, all features, open quest
 For the technical contract (exact HIR schema, every feature's acceptance
 criteria, testing strategy, and boundaries), see **`SPEC.md`** -- it is the
 source of truth for anything this README summarizes.
+
+## Measuring a model
+
+`scripts/eval.py` compiles every example that has a `*.expect.json` file with
+a live model, runs the result, and reports which passed, which needed a
+repair, and the tokens and time spent:
+
+```sh
+cargo build --release
+python3 scripts/eval.py -n 3 -- --provider gemini
+```
+
+It costs real tokens, needs a provider key, and is never run by `cargo test`.
+See `docs/prompt-ab-evaluation.md` for comparing two prompts with it.
 
 ## Status
 

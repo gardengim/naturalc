@@ -1,0 +1,7 @@
+{
+  "compiles": true,
+  "exit_code": 0,
+  "stdout_contains": [
+    "true\ntrue\nfalse\nfalse\nfalse\nfalse\ntrue\ntrue"
+  ]
+}

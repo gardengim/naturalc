@@ -13,15 +13,16 @@ For the full contract and rationale behind each row, see `SPEC.md`.
 | `i64` | ✅ |
 | `f64` | ✅ |
 | `bool` | ✅ |
-| `str` | 🟡 print/comparison/concat only — no general runtime string value type |
+| `byte` (`i8`) | ✅ for raw memory; literals and `cast` to/from `i64`/`f64` |
+| `str` | 🟡 a real value (store, pass, return, compare, concatenate) — no indexing, slicing, or length |
 | `unit` | ✅ |
 | Fixed-size arrays `[T; N]` | ✅ compile-time length only, no growable collection |
 | Algebraic data types (sum-of-products) | ✅ |
 | Product types ("structs") | ✅ (a single-variant ADT — not a separate mechanism) |
-| Recursive data structures | ✅ via heap-boxed indirection (`Box`) |
+| Recursive data structures | ✅ via heap-boxed indirection (`box`, or move-checked `owned`) |
 | Generics / type parameters | ❌ |
 | Closures / first-class functions | ❌ |
-| Pointers/references (general-purpose) | ❌ (`Box` exists only to support ADT recursion) |
+| Raw pointers (`ptr`) | 🟡 `alloc`/`load`/`store`/`dealloc` at byte offsets, unchecked — no address-of |
 | Growable collections (`Vec`, maps, sets) | ❌ |
 
 ### Operators
@@ -30,10 +31,11 @@ For the full contract and rationale behind each row, see `SPEC.md`.
 |---|---|
 | Arithmetic: `+ - * / %` | ✅ `i64`/`f64`, no implicit coercion between them |
 | Comparison: `== != < <= > >=` | ✅ `i64`/`f64`/`str` (`str` is content/lexicographic) |
-| Boolean: `&& \|\|` | ✅ |
+| Boolean: `&& \|\|` | ✅ short-circuiting |
 | Unary negation (`-x`) | ✅ `i64`/`f64` |
 | Unary not (`!x`) | ✅ `bool` |
-| String concatenation | 🟡 print-argument position only — no general string-valued expression |
+| String concatenation | ✅ anywhere a `str` is allowed |
+| Numeric conversion (`cast`) | ✅ explicit, between `i64`/`f64`/`byte` |
 | Bitwise (`& \| ^ << >>`, bitwise-not) | ❌ |
 
 ### Control flow
@@ -56,8 +58,10 @@ For the full contract and rationale behind each row, see `SPEC.md`.
 | Declaring a void (`unit`-returning) function | ✅ |
 | Calling a void function as a statement | ✅ (any `unit`-returning call, local or imported) |
 | Discarding a non-`unit` return value | ❌ must be captured |
+| Cleanup on return (`defer`) | ✅ function-scoped, last-in-first-out |
+| Calling C functions (`extern`) | ✅ including variadic ones; scalar and pointer types only |
 | `main` reading CLI arguments | ✅ `i64`/`f64`/`str` params, with argc/parse validation |
-| I/O | 🟡 `print` (stdout) only — no file/stdin I/O |
+| I/O | 🟡 `print` and raw-terminal key reads, from `lib/std/io.nir` — no file or line-based stdin I/O |
 
 ### Diagnostics
 
@@ -76,7 +80,7 @@ For the full contract and rationale behind each row, see `SPEC.md`.
 | Natural-language/pseudocode input → JSON HIR | ✅ |
 | Direct JSON HIR input (bypassing the LLM) | ✅ |
 | Full HIR semantic validation | ✅ fully typed by construction |
-| HIR → LLVM IR lowering | ✅ deterministic, no heap allocation outside explicit `Box` |
+| HIR → LLVM IR lowering | ✅ deterministic; heap used only by `box`/`owned`, `alloc`, and string concatenation |
 | Native binary via `clang` | ✅ |
 | Multi-file linking | ✅ |
 
@@ -87,6 +91,7 @@ For the full contract and rationale behind each row, see `SPEC.md`.
 | Claude | ✅ |
 | OpenAI (+ compatible proxies) | ✅ |
 | Gemini | ✅ |
+| xAI, Mistral | ✅ via the OpenAI-compatible client |
 | Adding a new same-shaped provider | ✅ config-only, no new client code |
 | Arbitrary/custom provider (subprocess, plugin) | ❌ |
 | Model selection (`--model`) | ✅ |
@@ -106,6 +111,7 @@ For the full contract and rationale behind each row, see `SPEC.md`.
 | `--list-models` | ✅ |
 | `--no-cache` | ✅ |
 | `-v/--verbose` | ✅ |
+| `-l` / `-L` (native libraries), `-I` (input search path) | ✅ |
 
 ### Caching & configuration
 

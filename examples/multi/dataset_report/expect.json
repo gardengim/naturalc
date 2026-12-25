@@ -1,0 +1,13 @@
+{
+  "compiles": true,
+  "args": [
+    "4"
+  ],
+  "exit_code": 0,
+  "stdout_contains": [
+    "List sum: 10",
+    "2\n4\n8\n16",
+    "Mean: 4.3",
+    "StdDev: 1.288"
+  ]
+}

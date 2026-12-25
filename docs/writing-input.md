@@ -71,7 +71,7 @@ Plain prose is fine for a single, linear piece of behavior.
 ### What it can't express
 
 No generics, no closures/first-class functions, no garbage collection (heap
-memory used by recursive data structures is never freed), no growable
+memory is freed only where the program says to free it), no growable
 collections (arrays are fixed-size), and no mutating an array element or a
 record field in place — describe building a new value instead of changing
 one. These are deliberate boundaries, not bugs — see `SPEC.md`'s "Out of
@@ -131,5 +131,9 @@ Scope" section.
 Compile any of them the same way:
 
 ```sh
-cargo run -- examples/fizzbuzz.txt -o fizzbuzz && ./fizzbuzz
+cargo run -- examples/fizzbuzz.txt lib/std/*.nir -o fizzbuzz && ./fizzbuzz
 ```
+
+`lib/std/*.nir` is the standard library. Printing, number-to-text
+conversion, and `exit` come from it, so leave it out only for a program that
+uses none of them.

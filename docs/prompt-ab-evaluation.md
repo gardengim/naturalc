@@ -12,7 +12,21 @@ Use this checklist for any substantial edit to `SYSTEM_PROMPT_TEMPLATE`. The off
 - Keep API keys in the provider environment variable or `.env`. Never put a key in the command line or results file.
 - Run at least three trials per case when cost permits. Model output is nondeterministic.
 
-Example command:
+Build the baseline and candidate binaries, then score both with the same
+arguments. `scripts/eval.py` applies the controls above (no cache, every
+standard-library file), runs each example that has an expectation file, and
+prints one table row per trial:
+
+```sh
+python3 scripts/eval.py -n 3 --bin <baseline>/target/release/naturalc -- --provider <provider> --model <model>
+python3 scripts/eval.py -n 3 --bin <candidate>/target/release/naturalc -- --provider <provider> --model <model>
+```
+
+Each trial's full log, including every raw model reply, lands in
+`.naturalc/eval/`. The script can't judge whether a *warning* was
+appropriate; read the logs for that.
+
+To inspect one case's HIR by hand:
 
 ```sh
 cargo run --release -- \

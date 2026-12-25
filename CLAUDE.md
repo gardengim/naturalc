@@ -23,10 +23,11 @@ then read only that section — don't load either file whole.
 - Build: `cargo build`
 - Test (fully offline, no API key/network needed): `cargo test`
 - Lint: `cargo clippy -- -D warnings`
-- Run dev path (HIR JSON directly, no LLM): `cargo run -- <input>.json -o out`
-- Run live (needs a provider key): `cargo run -- <input>.md -o out`
+- Run dev path (HIR JSON directly, no LLM): `cargo run -- <input>.nir -o out`
+- Run live (needs a provider key): `cargo run -- <input>.md lib/std/*.nir -o out`
 - Emit HIR only: `cargo run -- <input> --emit=hir`
 - List models: `cargo run -- --list-models`
+- Score a live model on the examples (user-run, needs a key): `python3 scripts/eval.py`
 
 ## Module Map
 - `src/hir.rs` — HIR types + `validate` (semantic checks, fully-typed by

@@ -1,0 +1,12 @@
+{
+  "compiles": true,
+  "args": [
+    "mul",
+    "6",
+    "7"
+  ],
+  "exit_code": 0,
+  "stdout_contains": [
+    "42"
+  ]
+}

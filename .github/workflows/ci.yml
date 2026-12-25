@@ -37,5 +37,8 @@ jobs:
       - name: Test (offline, no API key needed)
         run: cargo test --all-targets
 
+      - name: Evaluation script self-test (offline)
+        run: python3 scripts/eval.py --self-test
+
       - name: Build
         run: cargo build --release
