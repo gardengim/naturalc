@@ -869,12 +869,13 @@ pub(crate) fn parse_skeleton_envelope(
 
     let diagnostics = parse_envelope_diagnostics(envelope.diagnostics, file)?;
 
-    let skeleton: ModuleSkeleton =
-        serde_json::from_value(envelope.skeleton).map_err(|e| FrontendError::InvalidHir {
-            message: format!("{file}: error: failed to parse HIR JSON: {e}"),
+    let skeleton = hir::parse_skeleton(&envelope.skeleton.to_string()).map_err(|e| {
+        FrontendError::InvalidHir {
+            message: format!("{file}: error: {e}"),
             raw_reply: text.to_string(),
             usage: None,
-        })?;
+        }
+    })?;
 
     Ok((skeleton, diagnostics))
 }
@@ -1742,6 +1743,19 @@ mod tests {
         let err = parse_skeleton_envelope(&text, "main.txt")
             .expect_err("a body field on a skeleton function should be rejected");
         assert!(err.to_string().contains("main.txt"));
+    }
+
+    #[test]
+    fn a_bad_skeleton_reply_names_the_function_at_fault() {
+        let reply = r#"{ "diagnostics": [], "skeleton": { "name": "m", "functions": [ { "name": "f" } ] } }"#;
+        let Err(FrontendError::InvalidHir { message, .. }) = parse_skeleton_envelope(reply, "x.md")
+        else {
+            panic!("a signature without ret_ty should be rejected");
+        };
+        assert!(
+            message.contains("functions[0] (`f`): missing field `ret_ty`"),
+            "{message}"
+        );
     }
 
     #[test]
