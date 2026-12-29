@@ -403,3 +403,30 @@ fn a_missing_stdlib_input_names_the_file_to_pass() {
         "{stderr}"
     );
 }
+
+#[test]
+fn an_export_that_would_hijack_a_native_call_is_rejected() {
+    let scratch = ScratchDir::new("hijack");
+    let library = scratch.0.join("a.nir");
+    std::fs::write(
+        &library,
+        r#"{ "name": "a", "exports": ["write"], "functions": [ { "name": "write", "ret_ty": "i64",
+             "body": [ { "kind": "return", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } } ] } ] }"#,
+    )
+    .expect("write a.nir");
+    let input = fixture_path("hello_world.nir");
+    let io = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("lib/std/io.nir");
+
+    let run = naturalc(
+        &[
+            input.to_str().unwrap(),
+            library.to_str().unwrap(),
+            io.to_str().unwrap(),
+        ],
+        &scratch.0,
+    );
+
+    assert_eq!(run.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(stderr.contains("module `a` exports `write`"), "{stderr}");
+}

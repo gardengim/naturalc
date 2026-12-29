@@ -274,6 +274,38 @@ fn check_errors<'a>(
     }
 }
 
+/// An export keeps its bare name in the linked binary, so one spelled like a
+/// native function some module calls would silently take over those calls.
+/// `lower_module` only sees its own module; this looks across all of them.
+fn check_native_clashes(
+    irs: &[(String, String)],
+    modules: &[ModuleSkeleton],
+) -> Result<(), PipelineError> {
+    for ((file, ir), caller) in irs.iter().zip(modules) {
+        let natives = ir
+            .lines()
+            .filter_map(|line| line.strip_prefix("declare ")?.split_once('@'))
+            .filter_map(|(_, rest)| Some(rest.split_once('(')?.0))
+            .filter(|name| !caller.imports.iter().any(|i| i.name == *name));
+        for name in natives {
+            if let Some(exporter) = modules.iter().find(|m| m.exports.iter().any(|e| e == name)) {
+                return Err(PipelineError::Diagnostics(
+                    Diagnostic::error(
+                        "link",
+                        format!(
+                            "module `{}` exports `{name}`, which would take over the native \
+                             `{name}` that {file} calls -- rename the exported function",
+                            exporter.name
+                        ),
+                    )
+                    .to_string(),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// One hint per imported standard-library function that nothing exports --
 /// a missing compile input, which no amount of repair can supply.
 fn stdlib_hints(skeletons: &[ModuleSkeleton]) -> BTreeSet<String> {
@@ -907,6 +939,7 @@ pub fn compile_modules_to_ir_with_extra_skeletons<F: Frontend + ?Sized>(
         )?;
         irs.push((file, ir));
     }
+    check_native_clashes(&irs, &linked[..irs.len()])?;
 
     Ok((irs, diagnostics, usage))
 }

@@ -302,6 +302,9 @@ struct UsageMetadata {
     prompt_token_count: u64,
     #[serde(rename = "candidatesTokenCount")]
     candidates_token_count: u64,
+    /// Counted apart from the candidates, but billed as output.
+    #[serde(rename = "thoughtsTokenCount", default)]
+    thoughts_token_count: u64,
 }
 
 #[derive(Deserialize)]
@@ -502,7 +505,7 @@ fn extract_text(
 
     let usage = body.usage_metadata.map(|u| TokenUsage {
         input_tokens: u.prompt_token_count,
-        output_tokens: u.candidates_token_count,
+        output_tokens: u.candidates_token_count + u.thoughts_token_count,
     });
 
     Ok((text, usage, thinking))
@@ -830,7 +833,7 @@ mod tests {
                 "content": {"parts": [{"text": envelope}], "role": "model"},
                 "finishReason": "STOP",
             }],
-            "usageMetadata": {"promptTokenCount": 80, "candidatesTokenCount": 30},
+            "usageMetadata": {"promptTokenCount": 80, "candidatesTokenCount": 20, "thoughtsTokenCount": 10},
         })
         .to_string();
 
