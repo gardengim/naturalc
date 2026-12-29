@@ -1240,3 +1240,207 @@ fn linkage_reports_every_issue_and_blames_the_importer() {
     assert_eq!(issues.len(), 2);
     assert_eq!(issues[1].modules, vec![1]);
 }
+
+/// A one-function module whose `main` body is `stmts` plus a final return.
+fn main_with(stmts: &str) -> String {
+    format!(
+        r#"{{ "name": "m", "functions": [ {{ "name": "main", "ret_ty": "i64", "body": [ {stmts}
+            {{ "kind": "return", "value": {{ "kind": "int_lit", "value": 0, "ty": "i64" }} }} ] }} ] }}"#
+    )
+}
+
+fn error_of(json: &str) -> String {
+    hir::parse_module(json)
+        .expect_err("module should be rejected")
+        .to_string()
+}
+
+const INT: &str = r#"{ "kind": "int_lit", "value": 1, "ty": "i64" }"#;
+
+#[test]
+fn every_independent_error_is_reported_one_per_line_without_cascades() {
+    let err = error_of(&main_with(&format!(
+        r#"{{ "kind": "let", "name": "x", "ty": "str", "value": {INT} }},
+           {{ "kind": "assign", "name": "y", "value": {INT} }},
+           {{ "kind": "jump", "target": "nowhere" }},
+           {{ "kind": "label", "name": "l" }},
+           {{ "kind": "assign", "name": "x", "value": {{ "kind": "var", "name": "x", "ty": "str" }} }},"#
+    )));
+    let lines: Vec<&str> = err.lines().collect();
+    // `x` stays declared despite its bad initializer, so line 5 adds nothing.
+    assert_eq!(lines.len(), 3, "{err}");
+    assert!(
+        lines[0].contains("in function `main`: body[0] (let `x`)"),
+        "{err}"
+    );
+    assert!(
+        lines[0].contains("declared as str but initializer has type i64"),
+        "{err}"
+    );
+    assert!(
+        lines[1].contains("body[1]") && lines[1].contains("undeclared variable `y`"),
+        "{err}"
+    );
+    assert!(
+        lines[2].contains("body[2]") && lines[2].contains("`nowhere`"),
+        "{err}"
+    );
+}
+
+#[test]
+fn the_error_list_is_capped() {
+    let stmts = r#"{ "kind": "jump", "target": "nowhere" }, { "kind": "label", "name": "l" },"#;
+    let many: String = (0..30)
+        .map(|i| stmts.replace("\"l\"", &format!("\"l{i}\"")))
+        .collect();
+    let err = error_of(&main_with(&many));
+    assert_eq!(err.lines().count(), 21, "{err}");
+    assert!(err.ends_with("... and 10 more"), "{err}");
+}
+
+#[test]
+fn types_and_operators_in_messages_are_spelled_as_hir_json() {
+    let err = error_of(&main_with(&format!(
+        r#"{{ "kind": "let", "name": "x", "ty": {{ "box": "i64" }}, "value": {INT} }},
+           {{ "kind": "let", "name": "y", "ty": "bool", "value":
+              {{ "kind": "binary", "op": "and", "lhs": {INT}, "rhs": {INT}, "ty": "bool" }} }},"#
+    )));
+    assert!(err.contains(r#"{"box":"i64"}"#), "{err}");
+    assert!(
+        err.contains("`and` requires bool operands, got i64"),
+        "{err}"
+    );
+}
+
+#[test]
+fn a_schema_error_names_the_function_statement_and_field() {
+    let err = error_of(&main_with(
+        r#"{ "kind": "let", "name": "x", "ty": "i64", "value": { "kind": "int_lit", "value": 1 } },
+           { "kind": "jump", "label": "a" },"#,
+    ));
+    assert!(
+        err.contains("functions[0] (`main`) body[0].value: missing field `ty`"),
+        "{err}"
+    );
+    assert!(err.contains("functions[0] (`main`) body[1]"), "{err}");
+}
+
+#[test]
+fn an_unknown_expression_kind_keeps_serdes_list_of_expected_kinds() {
+    let err = error_of(&main_with(
+        r#"{ "kind": "expr", "expr": { "kind": "print", "ty": "unit" } },"#,
+    ));
+    assert!(err.contains("unknown variant `print`"), "{err}");
+}
+
+#[test]
+fn a_skeleton_schema_error_is_located_and_bodies_are_rejected() {
+    let err = hir::parse_skeleton(
+        r#"{ "name": "m", "functions": [ { "name": "f", "ret_ty": "i64", "body": [] } ] }"#,
+    )
+    .expect_err("a skeleton has no bodies")
+    .to_string();
+    assert!(
+        err.contains("functions[0] (`f`): unknown field `body`"),
+        "{err}"
+    );
+}
+
+#[test]
+fn reserved_names_apply_only_where_they_collide() {
+    hir::parse_module(&main_with(&format!(
+        r#"{{ "kind": "let", "name": "entry", "ty": "i64", "value": {INT} }},
+           {{ "kind": "let", "name": "strlen", "ty": "i64", "value": {INT} }},"#
+    )))
+    .expect("locals are not symbols");
+    let err = error_of(&main_with(
+        r#"{ "kind": "jump", "target": "entry" }, { "kind": "label", "name": "entry" },"#,
+    ));
+    assert!(err.contains("reserved compiler symbol"), "{err}");
+}
+
+#[test]
+fn inputs_that_would_only_fail_later_in_clang_are_rejected_here() {
+    let bad_symbol = main_with(&format!(
+        r#"{{ "kind": "let", "name": "x", "ty": "i64", "value":
+              {{ "kind": "extern", "symbol": "la bs", "args": [ {INT} ], "param_tys": [ "i64" ], "ty": "i64" }} }},"#
+    ));
+    assert!(error_of(&bad_symbol).contains("not a valid C identifier"));
+
+    let calls_main = main_with(
+        r#"{ "kind": "let", "name": "x", "ty": "i64", "value":
+              { "kind": "call", "callee": "main", "args": [], "ty": "i64" } },"#,
+    );
+    assert!(error_of(&calls_main).contains("`main` cannot be called"));
+
+    let nul = main_with(
+        r#"{ "kind": "let", "name": "s", "ty": "str", "value": { "kind": "str_lit", "value": "a\u0000b", "ty": "str" } },"#,
+    );
+    assert!(error_of(&nul).contains("NUL byte"));
+
+    let ghost_export =
+        main_with("").replace(r#""name": "m","#, r#""name": "m", "exports": ["ghost"],"#);
+    assert!(error_of(&ghost_export).contains("exports `ghost` but defines no function"));
+}
+
+#[test]
+fn unresolved_names_get_a_hint() {
+    let typo = main_with(&format!(
+        r#"{{ "kind": "let", "name": "total", "ty": "i64", "value": {INT} }},
+           {{ "kind": "assign", "name": "totl", "value": {INT} }},"#
+    ));
+    assert!(error_of(&typo).contains("did you mean `total`?"));
+
+    let print = main_with(
+        r#"{ "kind": "expr", "expr": { "kind": "call", "callee": "print", "args": [], "ty": "unit" } },"#,
+    );
+    assert!(error_of(&print).contains("must be declared in \"imports\""));
+}
+
+/// Every copy of `value` with one object key removed or one value replaced.
+fn mutations(value: &serde_json::Value) -> Vec<serde_json::Value> {
+    use serde_json::{Value, json};
+    let mut out = vec![json!(null), json!(7), json!("zz"), json!([]), json!({})];
+    match value {
+        Value::Object(map) => {
+            for (key, child) in map {
+                let mut without = map.clone();
+                without.remove(key);
+                out.push(Value::Object(without));
+                for mutated in mutations(child) {
+                    let mut with = map.clone();
+                    with.insert(key.clone(), mutated);
+                    out.push(Value::Object(with));
+                }
+            }
+        }
+        Value::Array(items) => {
+            for (i, child) in items.iter().enumerate() {
+                for mutated in mutations(child) {
+                    let mut with = items.clone();
+                    with[i] = mutated;
+                    out.push(Value::Array(with));
+                }
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+#[test]
+fn no_malformed_module_makes_parsing_panic() {
+    for name in [
+        "kitchen_sink.nir",
+        "owned_linked_list.nir",
+        "adt_shapes.nir",
+    ] {
+        let json = std::fs::read_to_string(format!("tests/fixtures/{name}")).expect("fixture");
+        let root: serde_json::Value = serde_json::from_str(&json).expect("fixture is JSON");
+        for mutated in mutations(&root) {
+            let text = mutated.to_string();
+            let _ = hir::parse_module(&text);
+            let _ = hir::parse_skeleton(&text);
+        }
+    }
+}

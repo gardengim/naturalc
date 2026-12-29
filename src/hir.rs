@@ -7,7 +7,9 @@
 
 use std::collections::{HashMap, HashSet};
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 use thiserror::Error;
 
 /// Errors produced while parsing or validating HIR.
@@ -567,11 +569,272 @@ pub struct ModuleSkeleton {
     pub doc: String,
 }
 
-/// Parse and semantically validate a HIR module from its JSON text.
+/// Most errors one check reports before the rest are summarized as a single
+/// `... and N more` line. Keeps a repair prompt readable.
+const MAX_REPORTED_ERRORS: usize = 20;
+
+/// Parse and semantically validate a HIR module from its JSON text. A JSON
+/// that does not fit the schema reports every bad function, statement, and
+/// field by path (see [`schema_failure`]).
 pub fn parse_module(json: &str) -> Result<Module, HirError> {
-    let module: Module = serde_json::from_str(json).map_err(|e| HirError::Parse(e.to_string()))?;
-    validate(&module)?;
-    Ok(module)
+    match serde_json::from_str::<Module>(json) {
+        Ok(module) => {
+            validate(&module)?;
+            Ok(module)
+        }
+        Err(err) => Err(schema_failure(json, &err, false)),
+    }
+}
+
+/// Parse a [`ModuleSkeleton`] from its JSON text. Schema checks only; no
+/// semantic validation (a skeleton has no bodies to validate).
+pub fn parse_skeleton(json: &str) -> Result<ModuleSkeleton, HirError> {
+    serde_json::from_str::<ModuleSkeleton>(json).map_err(|err| schema_failure(json, &err, true))
+}
+
+/// The `Parse` error for JSON that did not deserialize. Serde's own message
+/// names no location (and a compact re-serialized module has no line to
+/// point at), so this re-walks the document to name each bad function,
+/// statement, and expression by JSON path. Falls back to serde's message when
+/// the walk finds nothing, or when the text is not JSON at all.
+fn schema_failure(json: &str, err: &serde_json::Error, skeleton: bool) -> HirError {
+    let mut errs = Vec::new();
+    if let Ok(root) = serde_json::from_str::<Value>(json) {
+        top_level_schema_errors(&root, skeleton, &mut errs);
+    }
+    HirError::Parse(join_capped(errs).unwrap_or_else(|| err.to_string()))
+}
+
+/// Deduplicates, caps, and joins one-per-line error messages. `None` when
+/// there are none.
+fn join_capped(mut errs: Vec<String>) -> Option<String> {
+    let mut seen = HashSet::new();
+    errs.retain(|e| seen.insert(e.clone()));
+    if errs.is_empty() {
+        return None;
+    }
+    let extra = errs.len().saturating_sub(MAX_REPORTED_ERRORS);
+    errs.truncate(MAX_REPORTED_ERRORS);
+    if extra > 0 {
+        errs.push(format!("... and {extra} more"));
+    }
+    Some(errs.join("\n"))
+}
+
+/// A schema checker for one JSON value at a location: pushes zero or more
+/// located messages.
+type Check = fn(&Value, &str, &mut Vec<String>);
+
+/// `loc` extended by an object key. Keys of a function or statement follow
+/// its `name (`x`)` label with a space, so `functions[0] (`main`) body[3]`.
+fn sub_loc(loc: &str, key: &str) -> String {
+    if loc.is_empty() {
+        key.to_string()
+    } else if loc.ends_with(')') {
+        format!("{loc} {key}")
+    } else {
+        format!("{loc}.{key}")
+    }
+}
+
+fn at(loc: &str, msg: impl std::fmt::Display) -> String {
+    if loc.is_empty() {
+        msg.to_string()
+    } else {
+        format!("{loc}: {msg}")
+    }
+}
+
+fn check_as<T: DeserializeOwned>(v: &Value, loc: &str, errs: &mut Vec<String>) {
+    if let Err(err) = T::deserialize(v) {
+        errs.push(at(loc, err));
+    }
+}
+
+/// An array whose items are each checked as `T`, or the whole value as
+/// `Vec<T>` when it is not an array.
+fn each<T: DeserializeOwned>(v: &Value, loc: &str, errs: &mut Vec<String>) {
+    match v.as_array() {
+        Some(items) => {
+            for (i, item) in items.iter().enumerate() {
+                check_as::<T>(item, &format!("{loc}[{i}]"), errs);
+            }
+        }
+        None => check_as::<Vec<T>>(v, loc, errs),
+    }
+}
+
+/// [`each`] for an array of nodes that get their own children checks.
+fn each_node<T: DeserializeOwned>(
+    v: &Value,
+    loc: &str,
+    errs: &mut Vec<String>,
+    children: fn(&Map<String, Value>, &str, &mut Vec<String>),
+) {
+    match v.as_array() {
+        Some(items) => {
+            for (i, item) in items.iter().enumerate() {
+                check_node::<T>(item, &format!("{loc}[{i}]"), errs, children);
+            }
+        }
+        None => check_as::<Vec<T>>(v, loc, errs),
+    }
+}
+
+fn known_keys(obj: &Map<String, Value>, loc: &str, known: &[&str], errs: &mut Vec<String>) {
+    for key in obj.keys().filter(|k| !known.contains(&k.as_str())) {
+        errs.push(at(loc, format!("unknown field `{key}`")));
+    }
+}
+
+fn field(
+    obj: &Map<String, Value>,
+    loc: &str,
+    key: &str,
+    required: bool,
+    check: Check,
+    errs: &mut Vec<String>,
+) {
+    match obj.get(key) {
+        Some(v) => check(v, &sub_loc(loc, key), errs),
+        None if required => errs.push(at(loc, format!("missing field `{key}`"))),
+        None => {}
+    }
+}
+
+/// Checks one node as `T`. When it fails, its children are checked first,
+/// so the report names the innermost bad piece; the node itself is reported
+/// only when no child is at fault.
+fn check_node<T: DeserializeOwned>(
+    v: &Value,
+    loc: &str,
+    errs: &mut Vec<String>,
+    children: fn(&Map<String, Value>, &str, &mut Vec<String>),
+) {
+    let Err(err) = T::deserialize(v) else {
+        return;
+    };
+    let Some(obj) = v.as_object() else {
+        errs.push(at(loc, err));
+        return;
+    };
+    let before = errs.len();
+    children(obj, loc, errs);
+    if errs.len() == before {
+        errs.push(at(loc, err));
+    }
+}
+
+/// Children of a `kind`-tagged expression or statement: every field but the tag.
+fn descend_children(obj: &Map<String, Value>, loc: &str, errs: &mut Vec<String>) {
+    for (key, child) in obj.iter().filter(|(k, _)| k.as_str() != "kind") {
+        descend_value(child, &sub_loc(loc, key), errs);
+    }
+}
+
+/// Finds expressions inside an arbitrary sub-value, through plain objects
+/// (a `FieldInit`, a `Ty`) and arrays, and checks each one it finds.
+fn descend_value(v: &Value, loc: &str, errs: &mut Vec<String>) {
+    match v {
+        Value::Object(obj) if obj.contains_key("kind") => {
+            check_node::<Expr>(v, loc, errs, descend_children);
+        }
+        Value::Object(obj) => descend_children(obj, loc, errs),
+        Value::Array(items) => {
+            for (i, item) in items.iter().enumerate() {
+                descend_value(item, &format!("{loc}[{i}]"), errs);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn stmt_list(v: &Value, loc: &str, errs: &mut Vec<String>) {
+    each_node::<Stmt>(v, loc, errs, descend_children);
+}
+
+/// A function's or skeleton signature's fields. `with_body` is false for a
+/// skeleton, where `body` is unknown.
+fn callable_children(obj: &Map<String, Value>, loc: &str, errs: &mut Vec<String>, with_body: bool) {
+    let label = match obj.get("name").and_then(Value::as_str) {
+        Some(name) => format!("{loc} (`{name}`)"),
+        None => loc.to_string(),
+    };
+    let mut known = vec!["name", "params", "ret_ty", "doc"];
+    if with_body {
+        known.push("body");
+    }
+    known_keys(obj, &label, &known, errs);
+    field(obj, &label, "name", true, check_as::<String>, errs);
+    field(obj, &label, "params", false, each::<Param>, errs);
+    field(obj, &label, "ret_ty", true, check_as::<Ty>, errs);
+    if with_body {
+        field(obj, &label, "body", true, stmt_list, errs);
+    }
+    field(obj, &label, "doc", false, check_as::<String>, errs);
+}
+
+fn function_children(obj: &Map<String, Value>, loc: &str, errs: &mut Vec<String>) {
+    callable_children(obj, loc, errs, true);
+}
+
+fn signature_children(obj: &Map<String, Value>, loc: &str, errs: &mut Vec<String>) {
+    callable_children(obj, loc, errs, false);
+}
+
+fn functions_check(v: &Value, loc: &str, errs: &mut Vec<String>) {
+    each_node::<Function>(v, loc, errs, function_children);
+}
+
+fn signatures_check(v: &Value, loc: &str, errs: &mut Vec<String>) {
+    each_node::<FunctionSignature>(v, loc, errs, signature_children);
+}
+
+/// The module's (or skeleton's) own fields, then every function's.
+fn top_level_schema_errors(root: &Value, skeleton: bool, errs: &mut Vec<String>) {
+    let Some(obj) = root.as_object() else {
+        errs.push("expected a JSON object at the top level".to_string());
+        return;
+    };
+    known_keys(
+        obj,
+        "",
+        &["name", "exports", "imports", "adts", "functions", "doc"],
+        errs,
+    );
+    field(obj, "", "name", true, check_as::<String>, errs);
+    field(obj, "", "exports", false, each::<String>, errs);
+    field(obj, "", "imports", false, each::<Import>, errs);
+    field(obj, "", "adts", false, each::<AdtDef>, errs);
+    let functions: Check = if skeleton {
+        signatures_check
+    } else {
+        functions_check
+    };
+    field(obj, "", "functions", true, functions, errs);
+    field(obj, "", "doc", false, check_as::<String>, errs);
+}
+
+/// A type's JSON spelling (`i64`, `{"box":"i64"}`, `add`), as a string.
+fn json_name<T: Serialize>(value: &T) -> String {
+    serde_json::to_string(value)
+        .unwrap_or_default()
+        .trim_matches('"')
+        .to_string()
+}
+
+/// Spelled as HIR JSON (`add`, `neg`), so diagnostics match the input format.
+impl std::fmt::Display for BinOp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&json_name(self))
+    }
+}
+
+/// Spelled as HIR JSON (`neg`, `not`).
+impl std::fmt::Display for UnaryOp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&json_name(self))
+    }
 }
 
 /// One cross-module linkage problem found by [`linkage_issues`].
@@ -726,54 +989,66 @@ pub fn validate_skeleton_linkage(skeletons: &[ModuleSkeleton]) -> Result<(), Hir
     Err(HirError::Semantic(messages.join("\n")))
 }
 
-/// HIR identifiers use a deliberately conservative subset shared by module,
-/// type, function, local, and label names. Keeping the grammar ASCII-only
-/// makes the HIR's textual LLVM lowering and diagnostics unambiguous.
-fn check_identifier(name: &str, context: &str) -> Result<(), HirError> {
-    if name.is_empty() {
-        return Err(HirError::Semantic(format!(
-            "{context} `{name}` is not a valid identifier"
-        )));
-    }
+/// Names that would collide with an LLVM runtime symbol or intrinsic. Only
+/// function, import, and export names become LLVM symbols, so only those are
+/// checked against this list; locals, labels, and the rest need syntax only.
+const RESERVED_SYMBOLS: &[&str] = &[
+    DEALLOC_INTRINSIC,
+    "printf",
+    "abort",
+    "malloc",
+    "strtoll",
+    "strtod",
+    "dprintf",
+    "strcmp",
+    "snprintf",
+    "strlen",
+    "strcpy",
+    "strcat",
+    "_exit",
+    "_Exit",
+];
+
+/// Functions that `lib/std` provides, but that a module must import; a call
+/// without an import gets a hint saying so.
+const STDLIB_CALLEES: &[&str] = &["print", "exit", "int_to_str", "float_to_str", "bool_to_str"];
+
+/// `[A-Za-z_][A-Za-z0-9_]*`: the HIR's identifier grammar, which is also a
+/// valid C identifier (so an `extern` symbol can use it too).
+fn is_identifier(name: &str) -> bool {
     let mut chars = name.chars();
-    let first = chars.next().unwrap();
-    if !first.is_ascii_alphabetic() && first != '_' {
-        return Err(HirError::Semantic(format!(
-            "{context} `{name}` is not a valid identifier; expected [A-Za-z_][A-Za-z0-9_]*"
-        )));
+    matches!(chars.next(), Some(first) if first.is_ascii_alphabetic() || first == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn check_identifier(name: &str, context: &str) -> Result<(), HirError> {
+    if is_identifier(name) {
+        return Ok(());
     }
-    for c in chars {
-        if !c.is_ascii_alphanumeric() && c != '_' {
-            return Err(HirError::Semantic(format!(
-                "{context} `{name}` is not a valid identifier; expected [A-Za-z_][A-Za-z0-9_]*"
-            )));
-        }
-    }
-    if matches!(
-        name,
-        DEALLOC_INTRINSIC
-            | "printf"
-            | "abort"
-            | "malloc"
-            | "strtoll"
-            | "strtod"
-            | "dprintf"
-            | "strcmp"
-            | "snprintf"
-            | "strlen"
-            | "strcpy"
-            | "strcat"
-            | "_exit"
-            | "_Exit"
-    ) {
+    Err(HirError::Semantic(format!(
+        "{context} `{name}` is not a valid identifier; expected [A-Za-z_][A-Za-z0-9_]*"
+    )))
+}
+
+/// [`check_identifier`] plus the runtime-symbol list, for names that become
+/// LLVM symbols.
+fn check_symbol_name(name: &str, context: &str) -> Result<(), HirError> {
+    check_identifier(name, context)?;
+    if RESERVED_SYMBOLS.contains(&name) {
         return Err(HirError::Semantic(format!(
             "{context} `{name}` conflicts with a built-in intrinsic or runtime symbol"
         )));
     }
-    // Reserved label name
+    Ok(())
+}
+
+/// Labels additionally avoid `entry`, the name lowering gives the function's
+/// own entry block.
+fn check_label(name: &str, loc: &str) -> Result<(), HirError> {
+    check_identifier(name, &format!("{loc}: label name"))?;
     if name == "entry" {
         return Err(HirError::Semantic(format!(
-            "{context} `{name}` is a reserved compiler symbol"
+            "{loc}: label `entry` is a reserved compiler symbol"
         )));
     }
     Ok(())
@@ -792,208 +1067,500 @@ fn check_value_ty(ty: &Ty, context: &str) -> Result<(), HirError> {
     }
 }
 
-/// Run semantic checks over an already-deserialized module: every call
-/// target resolves to a known function (module-local, imported, or the
-/// `print` intrinsic) with matching arity; every variable reference and
-/// assignment resolves to an in-scope, correctly-typed binding; every
-/// binary operator's operands agree in type and the node's declared result
-/// type matches what the operator actually produces; and every literal's
-/// declared type matches its own kind.
-pub fn validate(module: &Module) -> Result<(), HirError> {
-    check_identifier(&module.name, "module name")?;
+fn message(err: HirError) -> String {
+    match err {
+        HirError::Semantic(msg) | HirError::Parse(msg) => msg,
+    }
+}
 
-    let mut adt_sigs: HashMap<&str, &AdtDef> = HashMap::new();
+fn push_if_err(errs: &mut Vec<String>, result: Result<(), HirError>) {
+    if let Err(err) = result {
+        errs.push(message(err));
+    }
+}
+
+/// The closest candidate to `name` when it is a plausible typo, as a
+/// `; did you mean ...?` suffix. Empty when none is close.
+fn did_you_mean<'a>(name: &str, candidates: impl Iterator<Item = &'a str>) -> String {
+    let limit = if name.chars().count() <= 4 { 1 } else { 2 };
+    match candidates
+        .map(|c| (edit_distance(name, c), c))
+        .filter(|(d, _)| *d <= limit)
+        .min()
+    {
+        Some((_, close)) => format!("; did you mean `{close}`?"),
+        None => String::new(),
+    }
+}
+
+/// Levenshtein distance over chars.
+fn edit_distance(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.chars().enumerate() {
+        let mut cur = vec![i + 1];
+        for (j, cb) in b.iter().enumerate() {
+            let cost = usize::from(ca != *cb);
+            cur.push((prev[j] + cost).min(prev[j + 1] + 1).min(cur[j] + 1));
+        }
+        prev = cur;
+    }
+    prev[b.len()]
+}
+
+/// Module-level declarations visible to every function body. Keys borrow
+/// from the module; the first declaration of a duplicate name wins.
+struct Env<'m> {
+    adts: HashMap<&'m str, &'m AdtDef>,
+    /// Module-local functions: name -> (param types, return type).
+    locals: HashMap<&'m str, (Vec<Ty>, Ty)>,
+    /// Imports: name -> (param types, return type).
+    imports: HashMap<&'m str, (Vec<Ty>, Ty)>,
+}
+
+/// Run semantic checks over an already-deserialized module, collecting every
+/// independent error into one message, one error per line (capped; see
+/// [`MAX_REPORTED_ERRORS`]). Checking continues past an error: a `let` with
+/// a bad initializer still declares its name, so later uses don't cascade.
+///
+/// Checks: identifiers and reserved symbols; ADT layout and self-reference;
+/// exports and imports; function signatures and `main`'s shape; per-statement
+/// typing, scoping, jumps, termination, ownership moves; and `extern` symbols.
+pub fn validate(module: &Module) -> Result<(), HirError> {
+    let mut errs = Vec::new();
+    validate_module(module, &mut errs);
+    match join_capped(errs) {
+        None => Ok(()),
+        Some(msg) => Err(HirError::Semantic(msg)),
+    }
+}
+
+fn validate_module(module: &Module, errs: &mut Vec<String>) {
+    push_if_err(errs, check_identifier(&module.name, "module name"));
+
+    let mut env = Env {
+        adts: HashMap::new(),
+        locals: HashMap::new(),
+        imports: HashMap::new(),
+    };
     for def in &module.adts {
-        check_identifier(&def.name, "ADT name")?;
-        if adt_sigs.insert(def.name.as_str(), def).is_some() {
-            return Err(HirError::Semantic(format!(
-                "duplicate ADT definition `{}`",
-                def.name
-            )));
+        push_if_err(errs, check_identifier(&def.name, "ADT name"));
+        if env.adts.contains_key(def.name.as_str()) {
+            errs.push(format!("duplicate ADT definition `{}`", def.name));
+        } else {
+            env.adts.insert(def.name.as_str(), def);
         }
 
         let mut variant_names: HashSet<&str> = HashSet::new();
         for variant in &def.variants {
-            check_identifier(&variant.name, &format!("ADT `{}` variant name", def.name))?;
+            push_if_err(
+                errs,
+                check_identifier(&variant.name, &format!("ADT `{}` variant name", def.name)),
+            );
             if !variant_names.insert(variant.name.as_str()) {
-                return Err(HirError::Semantic(format!(
+                errs.push(format!(
                     "ADT `{}`: duplicate variant `{}`",
                     def.name, variant.name
-                )));
+                ));
             }
             let mut field_names: HashSet<&str> = HashSet::new();
             for field in &variant.fields {
-                check_identifier(
-                    &field.name,
-                    &format!("ADT `{}` variant `{}` field name", def.name, variant.name),
-                )?;
-                check_value_ty(
-                    &field.ty,
-                    &format!(
-                        "ADT `{}` variant `{}` field `{}`",
-                        def.name, variant.name, field.name
+                let ctx = format!(
+                    "ADT `{}` variant `{}` field `{}`",
+                    def.name, variant.name, field.name
+                );
+                push_if_err(
+                    errs,
+                    check_identifier(
+                        &field.name,
+                        &format!("ADT `{}` variant `{}` field name", def.name, variant.name),
                     ),
-                )?;
+                );
+                push_if_err(errs, check_value_ty(&field.ty, &ctx));
                 if !field_names.insert(field.name.as_str()) {
-                    return Err(HirError::Semantic(format!(
+                    errs.push(format!(
                         "ADT `{}` variant `{}`: duplicate field `{}`",
                         def.name, variant.name, field.name
-                    )));
+                    ));
                 }
             }
         }
     }
 
+    // Resolution and self-reference need every ADT name declared first.
     for def in &module.adts {
         for variant in &def.variants {
             for field in &variant.fields {
-                check_ty_resolves(
-                    &field.ty,
-                    &adt_sigs,
-                    &format!(
-                        "ADT `{}` variant `{}` field `{}`",
-                        def.name, variant.name, field.name
+                push_if_err(
+                    errs,
+                    check_ty_resolves(
+                        &field.ty,
+                        &env.adts,
+                        &format!(
+                            "ADT `{}` variant `{}` field `{}`",
+                            def.name, variant.name, field.name
+                        ),
                     ),
-                )?;
+                );
             }
         }
-    }
-    for def in &module.adts {
-        check_no_self_reference(&def.name, &adt_sigs)?;
+        push_if_err(errs, check_no_self_reference(&def.name, &env.adts));
     }
 
-    let mut export_names: HashSet<&str> = HashSet::new();
+    let defined: HashSet<&str> = module.functions.iter().map(|f| f.name.as_str()).collect();
+    let mut exported: HashSet<&str> = HashSet::new();
     for export in &module.exports {
-        check_identifier(export, "export name")?;
-        if !export_names.insert(export.as_str()) {
-            return Err(HirError::Semantic(format!("duplicate export `{export}`")));
+        if let Err(err) = check_symbol_name(export, "export name") {
+            errs.push(message(err));
+        } else if !exported.insert(export.as_str()) {
+            errs.push(format!("duplicate export `{export}`"));
+        } else if !defined.contains(export.as_str()) {
+            errs.push(format!(
+                "exports `{export}` but defines no function with that name"
+            ));
         }
     }
 
-    let mut import_names: HashSet<&str> = HashSet::new();
-    let mut import_sigs: HashMap<&str, (Vec<Ty>, Ty)> = HashMap::new();
     for import in &module.imports {
-        check_identifier(&import.name, "import name")?;
+        push_if_err(errs, check_symbol_name(&import.name, "import name"));
         for param_ty in &import.params {
-            check_value_ty(param_ty, &format!("import `{}` parameter", import.name))?;
-            check_ty_resolves(
-                param_ty,
-                &adt_sigs,
-                &format!("import `{}` parameter", import.name),
-            )?;
+            let ctx = format!("import `{}` parameter", import.name);
+            push_if_err(errs, check_value_ty(param_ty, &ctx));
+            push_if_err(errs, check_ty_resolves(param_ty, &env.adts, &ctx));
         }
-        check_ty_resolves(
-            &import.ret_ty,
-            &adt_sigs,
-            &format!("import `{}` return type", import.name),
-        )?;
-
-        if import_names.insert(import.name.as_str()) {
-            import_sigs.insert(
+        push_if_err(
+            errs,
+            check_ty_resolves(
+                &import.ret_ty,
+                &env.adts,
+                &format!("import `{}` return type", import.name),
+            ),
+        );
+        if env.imports.contains_key(import.name.as_str()) {
+            errs.push(format!("duplicate import `{}`", import.name));
+        } else {
+            env.imports.insert(
                 import.name.as_str(),
                 (import.params.clone(), import.ret_ty.clone()),
             );
-        } else {
-            return Err(HirError::Semantic(format!(
-                "duplicate import `{}`",
-                import.name
-            )));
         }
     }
 
-    let mut function_names: HashSet<&str> = HashSet::new();
-    let mut local_sigs: HashMap<&str, (Vec<Ty>, Ty)> = HashMap::new();
     for f in &module.functions {
-        if f.name != "main" {
-            check_identifier(&f.name, "function name")?;
-        }
-        if !function_names.insert(f.name.as_str()) {
-            return Err(HirError::Semantic(format!(
-                "duplicate function `{}`",
-                f.name
-            )));
-        }
-        if import_names.contains(f.name.as_str()) {
-            return Err(HirError::Semantic(format!(
+        push_if_err(errs, check_symbol_name(&f.name, "function name"));
+        if env.imports.contains_key(f.name.as_str()) {
+            errs.push(format!(
                 "function `{}` collides with an import of the same name",
                 f.name
-            )));
+            ));
         }
-        local_sigs.insert(
-            f.name.as_str(),
-            (
-                f.params.iter().map(|p| p.ty.clone()).collect(),
-                f.ret_ty.clone(),
-            ),
-        );
+        if env.locals.contains_key(f.name.as_str()) {
+            errs.push(format!("duplicate function `{}`", f.name));
+        } else {
+            env.locals.insert(
+                f.name.as_str(),
+                (
+                    f.params.iter().map(|p| p.ty.clone()).collect(),
+                    f.ret_ty.clone(),
+                ),
+            );
+        }
     }
 
     for function in &module.functions {
-        let mut parameter_names: HashSet<&str> = HashSet::new();
-        for param in &function.params {
-            check_identifier(
-                &param.name,
-                &format!("function `{}` parameter name", function.name),
-            )?;
-            if !parameter_names.insert(param.name.as_str()) {
-                return Err(HirError::Semantic(format!(
-                    "function `{}`: duplicate parameter `{}`",
-                    function.name, param.name
-                )));
-            }
-            check_value_ty(
-                &param.ty,
-                &format!("function `{}` param `{}`", function.name, param.name),
-            )?;
-            check_ty_resolves(
-                &param.ty,
-                &adt_sigs,
-                &format!("function `{}` param `{}`", function.name, param.name),
-            )?;
+        validate_function(function, &env, errs);
+    }
+}
+
+fn validate_function(function: &Function, env: &Env<'_>, errs: &mut Vec<String>) {
+    let fname = function.name.as_str();
+    let mut param_names: HashSet<&str> = HashSet::new();
+    let mut scope: HashMap<&str, Ty> = HashMap::new();
+    for param in &function.params {
+        push_if_err(
+            errs,
+            check_identifier(&param.name, &format!("function `{fname}` parameter name")),
+        );
+        if !param_names.insert(param.name.as_str()) {
+            errs.push(format!(
+                "function `{fname}`: duplicate parameter `{}`",
+                param.name
+            ));
         }
-        // `main`'s params are sourced from the compiled binary's own CLI
-        // `argv` (see `lower.rs`), which only has a defined conversion for
-        // scalar numeric/string types -- there's no established CLI
-        // convention yet for a `bool`/array/ADT argument, so reject it
-        // here rather than guess one.
-        if function.name == "main" {
-            for param in &function.params {
-                if !matches!(param.ty, Ty::I64 | Ty::F64 | Ty::Str) {
-                    return Err(HirError::Semantic(format!(
-                        "in function `main`: param `{}` has type {:?}, but `main`'s CLI-sourced params must be i64, f64, or str",
-                        param.name, param.ty
-                    )));
+        let ctx = format!("function `{fname}` param `{}`", param.name);
+        push_if_err(errs, check_value_ty(&param.ty, &ctx));
+        push_if_err(errs, check_ty_resolves(&param.ty, &env.adts, &ctx));
+        scope
+            .entry(param.name.as_str())
+            .or_insert_with(|| param.ty.clone());
+    }
+    // `main`'s params are sourced from the compiled binary's own CLI `argv`
+    // (see `lower.rs`), which only has a defined conversion for scalar
+    // numeric/string types -- there's no established CLI convention yet for
+    // a `bool`/array/ADT argument, so reject it here rather than guess one.
+    // Its LLVM signature also differs from its HIR one, so calling it is
+    // rejected too (see `Expr::Call`).
+    if fname == "main" {
+        for param in &function.params {
+            if !matches!(param.ty, Ty::I64 | Ty::F64 | Ty::Str) {
+                errs.push(format!(
+                    "in function `main`: param `{}` has type {}, but `main`'s CLI-sourced params must be i64, f64, or str",
+                    param.name, param.ty
+                ));
+            }
+        }
+        if function.ret_ty != Ty::I64 {
+            errs.push(format!(
+                "function `main` must return i64, got {}",
+                function.ret_ty
+            ));
+        }
+    }
+    push_if_err(
+        errs,
+        check_ty_resolves(
+            &function.ret_ty,
+            &env.adts,
+            &format!("function `{fname}` return type"),
+        ),
+    );
+
+    let mut body = BodyCheck {
+        env,
+        fname,
+        ret_ty: &function.ret_ty,
+        labels: HashSet::new(),
+        moved: HashSet::new(),
+        scope,
+        errs: Vec::new(),
+    };
+    body.run(&function.body);
+    errs.append(&mut body.errs);
+}
+
+/// "in function `f`: body[3] (let `x`)": the statement's location, 0-based
+/// to match the JSON `body` array.
+fn stmt_loc(fname: &str, index: usize, stmt: &Stmt) -> String {
+    let what = match stmt {
+        Stmt::Expr { .. } => "expr".to_string(),
+        Stmt::Return { .. } => "return".to_string(),
+        Stmt::Let { name, .. } => format!("let `{name}`"),
+        Stmt::Assign { name, .. } => format!("assign `{name}`"),
+        Stmt::Label { name } => format!("label `{name}`"),
+        Stmt::Jump { .. } => "jump".to_string(),
+        Stmt::CondJump { .. } => "cond_jump".to_string(),
+        Stmt::Defer { .. } => "defer".to_string(),
+        Stmt::Store { .. } => "store".to_string(),
+    };
+    format!("in function `{fname}`: body[{index}] ({what})")
+}
+
+/// Per-function state for checking a flat statement body. Every error is
+/// pushed to `errs`; the walk never stops early.
+struct BodyCheck<'a, 'm> {
+    env: &'a Env<'m>,
+    fname: &'a str,
+    ret_ty: &'a Ty,
+    /// Every `label` in the body, collected before any statement is checked
+    /// so forward and backward jumps both resolve.
+    labels: HashSet<&'m str>,
+    /// `Ty::Owned` locals already moved, in flat program order.
+    moved: HashSet<&'m str>,
+    scope: HashMap<&'m str, Ty>,
+    errs: Vec<String>,
+}
+
+impl<'m> BodyCheck<'_, 'm> {
+    /// Checks a flat body (see [`Stmt`]): labels first, then each statement
+    /// in order, then termination discipline.
+    fn run(&mut self, body: &'m [Stmt]) {
+        for (i, stmt) in body.iter().enumerate() {
+            if let Stmt::Label { name } = stmt {
+                let loc = stmt_loc(self.fname, i, stmt);
+                push_if_err(&mut self.errs, check_label(name, &loc));
+                if !self.labels.insert(name.as_str()) {
+                    self.errs.push(format!("{loc}: duplicate label `{name}`"));
                 }
             }
         }
-        if function.name == "main" && function.ret_ty != Ty::I64 {
-            return Err(HirError::Semantic(format!(
-                "function `main` must return i64, got {:?}",
-                function.ret_ty
-            )));
-        }
-        check_ty_resolves(
-            &function.ret_ty,
-            &adt_sigs,
-            &format!("function `{}` return type", function.name),
-        )?;
 
-        let mut scope: HashMap<&str, Ty> = function
-            .params
-            .iter()
-            .map(|p| (p.name.as_str(), p.ty.clone()))
-            .collect();
-        validate_function_body(
-            &function.body,
-            &mut scope,
-            &local_sigs,
-            &import_sigs,
-            &adt_sigs,
-            &function.name,
-            &function.ret_ty,
-        )?;
+        for (i, stmt) in body.iter().enumerate() {
+            self.check_stmt(stmt, &stmt_loc(self.fname, i, stmt));
+            if is_terminator_stmt(stmt)
+                && let Some(next) = body.get(i + 1)
+                && !matches!(next, Stmt::Label { .. })
+            {
+                self.errs.push(format!(
+                    "{}: unreachable statement immediately follows a terminator without an intervening label",
+                    stmt_loc(self.fname, i + 1, next)
+                ));
+            }
+        }
+
+        match body.last() {
+            Some(stmt) if is_terminator_stmt(stmt) => {}
+            _ => self.errs.push(format!(
+                "in function `{}`: function body must end in return, jump, cond_jump",
+                self.fname
+            )),
+        }
     }
-    Ok(())
+
+    /// Checks one expression: its own typing and scoping, then the move check.
+    fn check_expr(&mut self, expr: &'m Expr, loc: &str) {
+        push_if_err(
+            &mut self.errs,
+            validate_expr(expr, &self.scope, self.env, loc),
+        );
+        push_if_err(
+            &mut self.errs,
+            check_owned_moves(expr, &mut self.moved, loc, true),
+        );
+    }
+
+    fn check_stmt(&mut self, stmt: &'m Stmt, loc: &str) {
+        match stmt {
+            Stmt::Label { .. } => {}
+            Stmt::Jump { target } => {
+                if !self.labels.contains(target.as_str()) {
+                    self.errs
+                        .push(format!("{loc}: jump to unresolved label `{target}`"));
+                }
+            }
+            Stmt::CondJump {
+                cond,
+                if_true,
+                if_false,
+            } => {
+                self.check_expr(cond, loc);
+                if cond.ty() != Ty::Bool {
+                    self.errs.push(format!(
+                        "{loc}: cond_jump condition must be bool, got {}",
+                        cond.ty()
+                    ));
+                }
+                for target in [if_true, if_false] {
+                    if !self.labels.contains(target.as_str()) {
+                        self.errs.push(format!(
+                            "{loc}: cond_jump target `{target}` is not a label in this function"
+                        ));
+                    }
+                }
+            }
+            Stmt::Expr { expr } => {
+                self.check_expr(expr, loc);
+                if !returns_unit_call(expr) {
+                    self.errs.push(format!(
+                        "{loc}: expression statement must be a call to a function that returns unit"
+                    ));
+                }
+            }
+            Stmt::Defer { expr } => {
+                self.check_expr(expr, loc);
+                if !returns_unit_call(expr) {
+                    self.errs.push(format!(
+                        "{loc}: defer must be a call to a function that returns unit"
+                    ));
+                }
+            }
+            Stmt::Return { value: Some(expr) } => {
+                self.check_expr(expr, loc);
+                if *self.ret_ty == Ty::Unit {
+                    self.errs
+                        .push(format!("{loc}: returning a value in a unit function"));
+                } else if expr.ty() != *self.ret_ty {
+                    self.errs.push(format!(
+                        "{loc}: returned value of type {} does not match function return type {}",
+                        expr.ty(),
+                        self.ret_ty
+                    ));
+                }
+            }
+            Stmt::Return { value: None } => {
+                if *self.ret_ty != Ty::Unit {
+                    self.errs.push(format!(
+                        "{loc}: expected return value of type {}",
+                        self.ret_ty
+                    ));
+                }
+            }
+            Stmt::Let { name, ty, value } => {
+                push_if_err(
+                    &mut self.errs,
+                    check_identifier(name, &format!("{loc}: local name")),
+                );
+                let duplicate = self.scope.contains_key(name.as_str());
+                if duplicate {
+                    self.errs.push(format!("{loc}: duplicate local `{name}`"));
+                }
+                push_if_err(&mut self.errs, check_value_ty(ty, &format!("{loc}: let")));
+                push_if_err(&mut self.errs, check_ty_resolves(ty, &self.env.adts, loc));
+                self.check_expr(value, loc);
+                if *ty != Ty::Unit && value.ty() != *ty {
+                    self.errs.push(format!(
+                        "{loc}: declared as {ty} but initializer has type {}",
+                        value.ty()
+                    ));
+                }
+                // Declared even when the initializer is bad, so later uses of
+                // `name` don't add a cascading "unresolved variable".
+                if !duplicate {
+                    self.scope.insert(name.as_str(), ty.clone());
+                }
+            }
+            Stmt::Assign { name, value } => {
+                self.check_expr(value, loc);
+                match self.scope.get(name.as_str()).cloned() {
+                    None => {
+                        let hint = did_you_mean(name, self.scope.keys().copied());
+                        self.errs.push(format!(
+                            "{loc}: assignment to undeclared variable `{name}`{hint}"
+                        ));
+                    }
+                    Some(declared) if value.ty() != declared => {
+                        self.errs.push(format!(
+                            "{loc}: cannot assign {} to `{name}` of type {declared}",
+                            value.ty()
+                        ));
+                    }
+                    Some(_) => {}
+                }
+                // `name` now holds a completely fresh value -- if it was
+                // previously moved, that's no longer true (matches the same
+                // "reassigning a moved-from binding makes it usable again"
+                // behavior real ownership systems have).
+                self.moved.remove(name.as_str());
+            }
+            Stmt::Store { ptr, offset, value } => {
+                self.check_expr(ptr, loc);
+                self.check_expr(offset, loc);
+                self.check_expr(value, loc);
+                if ptr.ty() != Ty::Ptr {
+                    self.errs.push(format!(
+                        "{loc}: store pointer has type {}, expected ptr",
+                        ptr.ty()
+                    ));
+                }
+                if offset.ty() != Ty::I64 {
+                    self.errs.push(format!(
+                        "{loc}: store offset has type {}, expected i64",
+                        offset.ty()
+                    ));
+                }
+                if !is_load_store_representable(&value.ty()) {
+                    self.errs.push(format!(
+                        "{loc}: store value type {} is not representable (unit, box, and owned are excluded -- use dealloc for a checked pointer)",
+                        value.ty()
+                    ));
+                }
+            }
+        }
+    }
+}
+
+/// `expr`/`defer` may only be a call (or extern call) returning `unit`.
+fn returns_unit_call(expr: &Expr) -> bool {
+    matches!(expr, Expr::Call { ty, .. } | Expr::Extern { ty, .. } if *ty == Ty::Unit)
 }
 
 /// If `ty` (or, for an array, its element type, recursively) names a
@@ -1034,15 +1601,14 @@ fn referenced_adt(ty: &Ty) -> Option<&str> {
     }
 }
 
-/// Walks the field-type graph reachable from `start` (assumed already
-/// resolved -- see `check_ty_resolves`), rejecting an ADT that contains
-/// itself, directly or transitively (A -> A, or A -> B -> A), through an
-/// unboxed field of any variant. `visited` guards against revisiting an
-/// ADT reachable by more than one path, which is legal (e.g. two fields of
-/// the same ADT type) and must not be mistaken for a cycle. A `Ty::Box`
-/// field never contributes an edge here (see `referenced_adt`) -- that's
-/// the mechanism that legalizes a recursive type like `Cons(i64,
-/// Box<List>)`.
+/// Walks the field-type graph reachable from `start`, rejecting an ADT that
+/// contains itself, directly or transitively (A -> A, or A -> B -> A),
+/// through an unboxed field of any variant. `visited` guards against
+/// revisiting an ADT reachable by more than one path, which is legal (e.g.
+/// two fields of the same ADT type) and must not be mistaken for a cycle. A
+/// `Ty::Box` field never contributes an edge here (see `referenced_adt`) --
+/// that's the mechanism that legalizes a recursive type like `Cons(i64,
+/// Box<List>)`. An unresolved name is skipped; it is reported where it is used.
 fn check_no_self_reference(start: &str, adt_sigs: &HashMap<&str, &AdtDef>) -> Result<(), HirError> {
     fn visit<'a>(
         name: &'a str,
@@ -1053,7 +1619,9 @@ fn check_no_self_reference(start: &str, adt_sigs: &HashMap<&str, &AdtDef>) -> Re
         if !visited.insert(name) {
             return Ok(());
         }
-        let def = adt_sigs[name];
+        let Some(def) = adt_sigs.get(name) else {
+            return Ok(());
+        };
         for variant in &def.variants {
             for field in &variant.fields {
                 if let Some(referenced) = referenced_adt(&field.ty) {
@@ -1098,7 +1666,7 @@ fn check_no_self_reference(start: &str, adt_sigs: &HashMap<&str, &AdtDef>) -> Re
 fn check_owned_moves<'a>(
     expr: &'a Expr,
     moved: &mut HashSet<&'a str>,
-    in_function: &str,
+    loc: &str,
     consuming: bool,
 ) -> Result<(), HirError> {
     match expr {
@@ -1106,7 +1674,7 @@ fn check_owned_moves<'a>(
             if matches!(ty, Ty::Owned(_)) {
                 if moved.contains(name.as_str()) {
                     return Err(HirError::Semantic(format!(
-                        "in function `{in_function}`: use of already-moved value `{name}`"
+                        "{loc}: use of already-moved value `{name}`"
                     )));
                 }
                 if consuming {
@@ -1119,10 +1687,10 @@ fn check_owned_moves<'a>(
         | Expr::FloatLit { .. }
         | Expr::BoolLit { .. }
         | Expr::StrLit { .. } => Ok(()),
-        Expr::Unbox { value, .. } => check_owned_moves(value, moved, in_function, false),
+        Expr::Unbox { value, .. } => check_owned_moves(value, moved, loc, false),
         Expr::Call { args, .. } | Expr::ArrayLit { elements: args, .. } => args
             .iter()
-            .try_for_each(|arg| check_owned_moves(arg, moved, in_function, true)),
+            .try_for_each(|arg| check_owned_moves(arg, moved, loc, true)),
         Expr::Extern {
             args,
             variadic_args,
@@ -1130,28 +1698,28 @@ fn check_owned_moves<'a>(
         } => args
             .iter()
             .chain(variadic_args.iter())
-            .try_for_each(|arg| check_owned_moves(arg, moved, in_function, true)),
+            .try_for_each(|arg| check_owned_moves(arg, moved, loc, true)),
         Expr::Binary { lhs, rhs, .. } => {
-            check_owned_moves(lhs, moved, in_function, true)?;
-            check_owned_moves(rhs, moved, in_function, true)
+            check_owned_moves(lhs, moved, loc, true)?;
+            check_owned_moves(rhs, moved, loc, true)
         }
-        Expr::Unary { value, .. } => check_owned_moves(value, moved, in_function, true),
+        Expr::Unary { value, .. } => check_owned_moves(value, moved, loc, true),
         Expr::Index { array, index, .. } => {
-            check_owned_moves(array, moved, in_function, true)?;
-            check_owned_moves(index, moved, in_function, true)
+            check_owned_moves(array, moved, loc, true)?;
+            check_owned_moves(index, moved, loc, true)
         }
         Expr::AdtLit { fields, .. } => fields
             .iter()
-            .try_for_each(|f| check_owned_moves(&f.value, moved, in_function, true)),
+            .try_for_each(|f| check_owned_moves(&f.value, moved, loc, true)),
         Expr::AdtTag { value, .. } | Expr::AdtField { value, .. } | Expr::Box { value, .. } => {
-            check_owned_moves(value, moved, in_function, true)
+            check_owned_moves(value, moved, loc, true)
         }
-        Expr::Alloc { size, .. } => check_owned_moves(size, moved, in_function, true),
+        Expr::Alloc { size, .. } => check_owned_moves(size, moved, loc, true),
         Expr::Load { ptr, offset, .. } => {
-            check_owned_moves(ptr, moved, in_function, true)?;
-            check_owned_moves(offset, moved, in_function, true)
+            check_owned_moves(ptr, moved, loc, true)?;
+            check_owned_moves(offset, moved, loc, true)
         }
-        Expr::Cast { value, .. } => check_owned_moves(value, moved, in_function, true),
+        Expr::Cast { value, .. } => check_owned_moves(value, moved, loc, true),
     }
 }
 
@@ -1168,487 +1736,239 @@ fn is_terminator_stmt(stmt: &Stmt) -> bool {
     )
 }
 
-/// Validates a function's flat statement body. Two passes, since a
-/// `Jump`/`CondJump` target may be a `Label` appearing later in the list
-/// (a backward jump, e.g. a loop's back-edge, is exactly as legal as a
-/// forward one) — pass 1 collects every `Label` name up front (erroring on
-/// a duplicate); pass 2 walks the body in declaration order, validating
-/// each statement's own expressions (`scope` threads straight through,
-/// unlike the old per-branch scope-cloning this replaced — there is no
-/// nesting left to clone a scope for), resolving jump targets against the
-/// pass-1 label set, and enforcing termination discipline: a
-/// `Return`/`Jump`/`CondJump` must be immediately followed by a `Label` or
-/// the end of the body, and the body itself must end in one of those
-/// three (no implicit fallthrough return, no dead code after a
-/// terminator).
-///
-/// None of a statement's own expressions (a let/assign value, a cond_jump
-/// condition, a return value, or a bare expression statement) are
-/// themselves "inside a print call's argument" -- that context only
-/// starts once `validate_expr` recognizes it's looking at `print`'s own
-/// argument, so every call from here passes `in_print_arg: false`.
-fn validate_function_body<'a>(
-    body: &'a [Stmt],
-    scope: &mut HashMap<&'a str, Ty>,
-    local_sigs: &HashMap<&str, (Vec<Ty>, Ty)>,
-    import_sigs: &HashMap<&str, (Vec<Ty>, Ty)>,
-    adt_sigs: &HashMap<&str, &AdtDef>,
-    in_function: &str,
-    ret_ty_ctx: &Ty,
-) -> Result<(), HirError> {
-    let mut labels: HashSet<&str> = HashSet::new();
-    for stmt in body {
-        if let Stmt::Label { name } = stmt {
-            check_identifier(name, &format!("in function `{in_function}`: label"))?;
-            if !labels.insert(name.as_str()) {
-                return Err(HirError::Semantic(format!(
-                    "in function `{in_function}`: duplicate label `{name}`"
-                )));
-            }
-        }
-    }
-
-    // Tracks which `Ty::Owned` locals have already been moved, in flat
-    // program order across the whole function -- see `check_owned_moves`.
-    let mut moved: HashSet<&str> = HashSet::new();
-
-    for (i, stmt) in body.iter().enumerate() {
-        match stmt {
-            Stmt::Label { .. } => {}
-            Stmt::Jump { target } => {
-                if !labels.contains(target.as_str()) {
-                    return Err(HirError::Semantic(format!(
-                        "in function `{in_function}`: jump to unresolved label `{target}`"
-                    )));
-                }
-            }
-            Stmt::CondJump {
-                cond,
-                if_true,
-                if_false,
-            } => {
-                validate_expr(cond, scope, local_sigs, import_sigs, adt_sigs, in_function)?;
-                check_owned_moves(cond, &mut moved, in_function, true)?;
-                if cond.ty() != Ty::Bool {
-                    return Err(HirError::Semantic(format!(
-                        "in function `{in_function}`: cond_jump condition must be bool, got {:?}",
-                        cond.ty()
-                    )));
-                }
-                for target in [if_true, if_false] {
-                    if !labels.contains(target.as_str()) {
-                        return Err(HirError::Semantic(format!(
-                            "in function `{in_function}`: cond_jump target `{target}` is not a label in this function"
-                        )));
-                    }
-                }
-            }
-            Stmt::Expr { expr } => {
-                validate_expr(expr, scope, local_sigs, import_sigs, adt_sigs, in_function)?;
-                check_owned_moves(expr, &mut moved, in_function, true)?;
-                match expr {
-                    Expr::Call { ty, .. } | Expr::Extern { ty, .. } if *ty == Ty::Unit => {}
-                    _ => {
-                        return Err(HirError::Semantic(format!(
-                            "in function `{in_function}`: expression statement must be a call to a function that returns unit"
-                        )));
-                    }
-                }
-            }
-            Stmt::Defer { expr } => {
-                validate_expr(expr, scope, local_sigs, import_sigs, adt_sigs, in_function)?;
-                check_owned_moves(expr, &mut moved, in_function, true)?;
-                match expr {
-                    Expr::Call { ty, .. } | Expr::Extern { ty, .. } if *ty == Ty::Unit => {}
-                    _ => {
-                        return Err(HirError::Semantic(format!(
-                            "in function `{in_function}`: defer must be a call to a function that returns unit"
-                        )));
-                    }
-                }
-            }
-            Stmt::Return { value: Some(expr) } => {
-                if *ret_ty_ctx == Ty::Unit {
-                    return Err(HirError::Semantic(format!(
-                        "in function `{in_function}`: returning a value in a unit function"
-                    )));
-                }
-                validate_expr(expr, scope, local_sigs, import_sigs, adt_sigs, in_function)?;
-                check_owned_moves(expr, &mut moved, in_function, true)?;
-                if expr.ty() != *ret_ty_ctx {
-                    return Err(HirError::Semantic(format!(
-                        "in function `{in_function}`: returned value of type {:?} does not match function return type {:?}",
-                        expr.ty(),
-                        ret_ty_ctx
-                    )));
-                }
-            }
-            Stmt::Return { value: None } => {
-                if *ret_ty_ctx != Ty::Unit {
-                    return Err(HirError::Semantic(format!(
-                        "in function `{in_function}`: expected return value of type {:?}",
-                        ret_ty_ctx
-                    )));
-                }
-            }
-            Stmt::Let { name, ty, value } => {
-                check_identifier(name, &format!("in function `{in_function}`: let `{name}`"))?;
-                if scope.contains_key(name.as_str()) {
-                    return Err(HirError::Semantic(format!(
-                        "in function `{in_function}`: duplicate local `{name}`"
-                    )));
-                }
-                check_value_ty(ty, &format!("in function `{in_function}`: let `{name}`"))?;
-                check_ty_resolves(
-                    ty,
-                    adt_sigs,
-                    &format!("in function `{in_function}`: let `{name}`"),
-                )?;
-                validate_expr(value, scope, local_sigs, import_sigs, adt_sigs, in_function)?;
-                check_owned_moves(value, &mut moved, in_function, true)?;
-                if *ty == Ty::Unit {
-                    return Err(HirError::Semantic(format!(
-                        "in function `{in_function}`: let `{name}` cannot have type unit"
-                    )));
-                }
-                if value.ty() != *ty {
-                    return Err(HirError::Semantic(format!(
-                        "in function `{in_function}`: let `{name}` declared as {:?} but initializer has type {:?}",
-                        ty,
-                        value.ty()
-                    )));
-                }
-                scope.insert(name.as_str(), ty.clone());
-            }
-            Stmt::Assign { name, value } => {
-                validate_expr(value, scope, local_sigs, import_sigs, adt_sigs, in_function)?;
-                check_owned_moves(value, &mut moved, in_function, true)?;
-                let declared_ty = scope.get(name.as_str()).cloned().ok_or_else(|| {
-                    HirError::Semantic(format!(
-                        "in function `{in_function}`: assignment to undeclared variable `{name}`"
-                    ))
-                })?;
-                if value.ty() != declared_ty {
-                    return Err(HirError::Semantic(format!(
-                        "in function `{in_function}`: cannot assign {:?} to `{name}` of type {:?}",
-                        value.ty(),
-                        declared_ty
-                    )));
-                }
-                // `name` now holds a completely fresh value -- if it was
-                // previously moved, that's no longer true (matches the
-                // same "reassigning a moved-from binding makes it usable
-                // again" behavior real ownership systems have).
-                moved.remove(name.as_str());
-            }
-            Stmt::Store { ptr, offset, value } => {
-                validate_expr(ptr, scope, local_sigs, import_sigs, adt_sigs, in_function)?;
-                validate_expr(
-                    offset,
-                    scope,
-                    local_sigs,
-                    import_sigs,
-                    adt_sigs,
-                    in_function,
-                )?;
-                validate_expr(value, scope, local_sigs, import_sigs, adt_sigs, in_function)?;
-                check_owned_moves(ptr, &mut moved, in_function, true)?;
-                check_owned_moves(offset, &mut moved, in_function, true)?;
-                check_owned_moves(value, &mut moved, in_function, true)?;
-                if ptr.ty() != Ty::Ptr {
-                    return Err(HirError::Semantic(format!(
-                        "in function `{in_function}`: store pointer has type {:?}, expected ptr",
-                        ptr.ty()
-                    )));
-                }
-                if offset.ty() != Ty::I64 {
-                    return Err(HirError::Semantic(format!(
-                        "in function `{in_function}`: store offset has type {:?}, expected i64",
-                        offset.ty()
-                    )));
-                }
-                if !is_load_store_representable(&value.ty()) {
-                    return Err(HirError::Semantic(format!(
-                        "in function `{in_function}`: store value type {:?} is not representable (unit, box, and owned are excluded -- use dealloc for a checked pointer)",
-                        value.ty()
-                    )));
-                }
-            }
-        }
-
-        if is_terminator_stmt(stmt) {
-            match body.get(i + 1) {
-                None | Some(Stmt::Label { .. }) => {}
-                Some(_) => {
-                    return Err(HirError::Semantic(format!(
-                        "in function `{in_function}`: unreachable statement immediately follows a terminator without an intervening label"
-                    )));
-                }
-            }
-        }
-    }
-
-    match body.last() {
-        Some(stmt) if is_terminator_stmt(stmt) => Ok(()),
-        _ => Err(HirError::Semantic(format!(
-            "in function `{in_function}`: function body must end in return, jump, cond_jump"
-        ))),
-    }
-}
-
+/// Validates one expression's typing and scoping. Returns the first error
+/// found in it; sibling subexpressions after that point are not checked.
+/// `loc` names the enclosing statement.
 fn validate_expr(
     expr: &Expr,
     scope: &HashMap<&str, Ty>,
-    local_sigs: &HashMap<&str, (Vec<Ty>, Ty)>,
-    import_sigs: &HashMap<&str, (Vec<Ty>, Ty)>,
-    adt_sigs: &HashMap<&str, &AdtDef>,
-    in_function: &str,
+    env: &Env<'_>,
+    loc: &str,
 ) -> Result<(), HirError> {
+    let fail =
+        |msg: String| -> Result<(), HirError> { Err(HirError::Semantic(format!("{loc}: {msg}"))) };
     match expr {
         Expr::IntLit { ty, value } if *ty == Ty::Byte => {
             if !(-128..=127).contains(value) {
-                return Err(HirError::Semantic(format!(
-                    "in function `{in_function}`: byte literal value {value} out of range for i8 (-128..=127)"
-                )));
+                return fail(format!(
+                    "byte literal value {value} out of range for i8 (-128..=127)"
+                ));
             }
             Ok(())
         }
-        Expr::IntLit { ty, .. } if *ty != Ty::I64 => Err(HirError::Semantic(format!(
-            "in function `{in_function}`: integer literal declared as {ty:?}, expected i64 or byte"
-        ))),
+        Expr::IntLit { ty, .. } if *ty != Ty::I64 => fail(format!(
+            "integer literal declared as {ty}, expected i64 or byte"
+        )),
         Expr::IntLit { .. } => Ok(()),
-        Expr::FloatLit { ty, .. } if *ty != Ty::F64 => Err(HirError::Semantic(format!(
-            "in function `{in_function}`: float literal declared as {ty:?}, expected f64"
-        ))),
+        Expr::FloatLit { ty, .. } if *ty != Ty::F64 => {
+            fail(format!("float literal declared as {ty}, expected f64"))
+        }
         Expr::FloatLit { .. } => Ok(()),
-        Expr::BoolLit { ty, .. } if *ty != Ty::Bool => Err(HirError::Semantic(format!(
-            "in function `{in_function}`: bool literal declared as {ty:?}, expected bool"
-        ))),
+        Expr::BoolLit { ty, .. } if *ty != Ty::Bool => {
+            fail(format!("bool literal declared as {ty}, expected bool"))
+        }
         Expr::BoolLit { .. } => Ok(()),
-        Expr::StrLit { ty, .. } if *ty != Ty::Str => Err(HirError::Semantic(format!(
-            "in function `{in_function}`: string literal declared as {ty:?}, expected str"
-        ))),
+        Expr::StrLit { ty, .. } if *ty != Ty::Str => {
+            fail(format!("string literal declared as {ty}, expected str"))
+        }
+        Expr::StrLit { value, .. } if value.contains('\0') => {
+            fail("string literal contains a NUL byte, which would silently truncate it".to_string())
+        }
         Expr::StrLit { .. } => Ok(()),
         Expr::Var { name, ty } => match scope.get(name.as_str()) {
-            None => Err(HirError::Semantic(format!(
-                "in function `{in_function}`: unresolved variable `{name}`"
-            ))),
-            Some(actual_ty) if *actual_ty != *ty => Err(HirError::Semantic(format!(
-                "in function `{in_function}`: variable `{name}` referenced as {ty:?} but declared as {actual_ty:?}"
-            ))),
+            None => fail(format!(
+                "unresolved variable `{name}`{}",
+                did_you_mean(name, scope.keys().copied())
+            )),
+            Some(actual_ty) if actual_ty != ty => fail(format!(
+                "variable `{name}` referenced as {ty} but declared as {actual_ty}"
+            )),
             Some(_) => Ok(()),
         },
         Expr::Call { callee, args, ty } => {
             if callee == DEALLOC_INTRINSIC {
                 if args.len() != 1 {
-                    return Err(HirError::Semantic(format!(
-                        "in function `{in_function}`: `{DEALLOC_INTRINSIC}` expects 1 argument(s), got {}",
+                    return fail(format!(
+                        "`{DEALLOC_INTRINSIC}` expects 1 argument(s), got {}",
                         args.len()
-                    )));
+                    ));
                 }
-                validate_expr(
-                    &args[0],
-                    scope,
-                    local_sigs,
-                    import_sigs,
-                    adt_sigs,
-                    in_function,
-                )?;
+                validate_expr(&args[0], scope, env, loc)?;
                 if !matches!(args[0].ty(), Ty::Box(_) | Ty::Owned(_) | Ty::Ptr) {
-                    return Err(HirError::Semantic(format!(
-                        "in function `{in_function}`: `{DEALLOC_INTRINSIC}` does not support arguments of type {:?}",
+                    return fail(format!(
+                        "`{DEALLOC_INTRINSIC}` does not support arguments of type {}",
                         args[0].ty()
-                    )));
+                    ));
                 }
                 if *ty != Ty::Unit {
-                    return Err(HirError::Semantic(format!(
-                        "in function `{in_function}`: `{DEALLOC_INTRINSIC}` call declared as returning {ty:?}, expected unit"
-                    )));
+                    return fail(format!(
+                        "`{DEALLOC_INTRINSIC}` call declared as returning {ty}, expected unit"
+                    ));
                 }
                 return Ok(());
             }
-
-            for arg in args {
-                check_value_ty(
-                    &arg.ty(),
-                    &format!("in function `{in_function}`: call argument"),
-                )?;
-                validate_expr(arg, scope, local_sigs, import_sigs, adt_sigs, in_function)?;
+            if callee == "main" {
+                return fail("`main` cannot be called: it is the program entry point".to_string());
             }
 
-            let (param_tys, ret_ty) = local_sigs
+            for arg in args {
+                check_value_ty(&arg.ty(), &format!("{loc}: call argument"))?;
+                validate_expr(arg, scope, env, loc)?;
+            }
+
+            let Some((param_tys, ret_ty)) = env
+                .locals
                 .get(callee.as_str())
-                .or_else(|| import_sigs.get(callee.as_str()))
-                .ok_or_else(|| {
-                    HirError::Semantic(format!(
-                        "in function `{in_function}`: call to unresolved function `{callee}`"
-                    ))
-                })?;
+                .or_else(|| env.imports.get(callee.as_str()))
+            else {
+                let hint = if STDLIB_CALLEES.contains(&callee.as_str()) {
+                    format!("; `{callee}` must be declared in \"imports\"")
+                } else {
+                    did_you_mean(callee, env.locals.keys().chain(env.imports.keys()).copied())
+                };
+                return fail(format!("call to unresolved function `{callee}`{hint}"));
+            };
 
             if param_tys.len() != args.len() {
-                return Err(HirError::Semantic(format!(
-                    "in function `{in_function}`: `{callee}` expects {} argument(s), got {}",
+                return fail(format!(
+                    "`{callee}` expects {} argument(s), got {}",
                     param_tys.len(),
                     args.len()
-                )));
+                ));
             }
             for (i, (arg, expected_ty)) in args.iter().zip(param_tys).enumerate() {
                 if arg.ty() != *expected_ty {
-                    return Err(HirError::Semantic(format!(
-                        "in function `{in_function}`: `{callee}` argument {} has type {:?}, expected {:?}",
+                    return fail(format!(
+                        "`{callee}` argument {} has type {}, expected {expected_ty}",
                         i + 1,
-                        arg.ty(),
-                        expected_ty
-                    )));
+                        arg.ty()
+                    ));
                 }
             }
             if *ty != *ret_ty {
-                return Err(HirError::Semantic(format!(
-                    "in function `{in_function}`: call to `{callee}` declared as returning {:?} but `{callee}` returns {:?}",
-                    ty, ret_ty
-                )));
+                return fail(format!(
+                    "call to `{callee}` declared as returning {ty} but `{callee}` returns {ret_ty}"
+                ));
             }
             Ok(())
         }
         Expr::Binary { op, lhs, rhs, ty } => {
-            validate_expr(lhs, scope, local_sigs, import_sigs, adt_sigs, in_function)?;
-            validate_expr(rhs, scope, local_sigs, import_sigs, adt_sigs, in_function)?;
+            validate_expr(lhs, scope, env, loc)?;
+            validate_expr(rhs, scope, env, loc)?;
 
             let (lhs_ty, rhs_ty) = (lhs.ty(), rhs.ty());
             if lhs_ty != rhs_ty {
-                return Err(HirError::Semantic(format!(
-                    "in function `{in_function}`: `{op:?}` operands have mismatched types {lhs_ty:?} and {rhs_ty:?}"
-                )));
+                return fail(format!(
+                    "`{op}` operands have mismatched types {lhs_ty} and {rhs_ty}"
+                ));
             }
 
             let expected_result_ty = match op {
                 BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem => {
                     if !matches!(lhs_ty, Ty::I64 | Ty::F64 | Ty::Byte) {
-                        return Err(HirError::Semantic(format!(
-                            "in function `{in_function}`: `{op:?}` requires numeric operands, got {lhs_ty:?}"
-                        )));
+                        return fail(format!("`{op}` requires numeric operands, got {lhs_ty}"));
                     }
                     lhs_ty
                 }
                 BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
                     if !matches!(lhs_ty, Ty::I64 | Ty::F64 | Ty::Str | Ty::Byte) {
-                        return Err(HirError::Semantic(format!(
-                            "in function `{in_function}`: `{op:?}` requires numeric or str operands, got {lhs_ty:?}"
-                        )));
+                        return fail(format!(
+                            "`{op}` requires numeric or str operands, got {lhs_ty}"
+                        ));
                     }
                     Ty::Bool
                 }
                 BinOp::And | BinOp::Or => {
                     if lhs_ty != Ty::Bool {
-                        return Err(HirError::Semantic(format!(
-                            "in function `{in_function}`: `{op:?}` requires bool operands, got {lhs_ty:?}"
-                        )));
+                        return fail(format!("`{op}` requires bool operands, got {lhs_ty}"));
                     }
                     Ty::Bool
                 }
                 BinOp::Concat => {
                     if lhs_ty != Ty::Str {
-                        return Err(HirError::Semantic(format!(
-                            "in function `{in_function}`: `concat` requires str operands, got {lhs_ty:?}"
-                        )));
+                        return fail(format!("`concat` requires str operands, got {lhs_ty}"));
                     }
                     Ty::Str
                 }
             };
 
             if *ty != expected_result_ty {
-                return Err(HirError::Semantic(format!(
-                    "in function `{in_function}`: `{op:?}` result declared as {ty:?} but should be {expected_result_ty:?}"
-                )));
+                return fail(format!(
+                    "`{op}` result declared as {ty} but should be {expected_result_ty}"
+                ));
             }
             Ok(())
         }
         Expr::Unary { op, value, ty } => {
-            validate_expr(value, scope, local_sigs, import_sigs, adt_sigs, in_function)?;
+            validate_expr(value, scope, env, loc)?;
             let value_ty = value.ty();
             let expected_result_ty = match op {
                 UnaryOp::Neg => {
                     if !matches!(value_ty, Ty::I64 | Ty::F64) {
-                        return Err(HirError::Semantic(format!(
-                            "in function `{in_function}`: `{op:?}` requires a numeric operand, got {value_ty:?}"
-                        )));
+                        return fail(format!("`{op}` requires a numeric operand, got {value_ty}"));
                     }
-                    value_ty.clone()
+                    value_ty
                 }
                 UnaryOp::Not => {
                     if value_ty != Ty::Bool {
-                        return Err(HirError::Semantic(format!(
-                            "in function `{in_function}`: `{op:?}` requires a bool operand, got {value_ty:?}"
-                        )));
+                        return fail(format!("`{op}` requires a bool operand, got {value_ty}"));
                     }
                     Ty::Bool
                 }
             };
             if *ty != expected_result_ty {
-                return Err(HirError::Semantic(format!(
-                    "in function `{in_function}`: `{op:?}` result declared as {ty:?} but should be {expected_result_ty:?}"
-                )));
+                return fail(format!(
+                    "`{op}` result declared as {ty} but should be {expected_result_ty}"
+                ));
             }
             Ok(())
         }
         Expr::ArrayLit { elements, ty } => {
             let Ty::Array { elem, len } = ty else {
-                return Err(HirError::Semantic(format!(
-                    "in function `{in_function}`: array literal declared as non-array type {ty:?}"
-                )));
+                return fail(format!("array literal declared as non-array type {ty}"));
             };
             if elements.len() as u32 != *len {
-                return Err(HirError::Semantic(format!(
-                    "in function `{in_function}`: array literal has {} element(s), expected {len}",
+                return fail(format!(
+                    "array literal has {} element(s), expected {len}",
                     elements.len()
-                )));
+                ));
             }
             for (i, element) in elements.iter().enumerate() {
-                validate_expr(
-                    element,
-                    scope,
-                    local_sigs,
-                    import_sigs,
-                    adt_sigs,
-                    in_function,
-                )?;
+                validate_expr(element, scope, env, loc)?;
                 if element.ty() != **elem {
-                    return Err(HirError::Semantic(format!(
-                        "in function `{in_function}`: array element {} has type {:?}, expected {elem:?}",
+                    return fail(format!(
+                        "array element {} has type {}, expected {elem}",
                         i + 1,
                         element.ty()
-                    )));
+                    ));
                 }
             }
             Ok(())
         }
         Expr::Index { array, index, ty } => {
-            validate_expr(array, scope, local_sigs, import_sigs, adt_sigs, in_function)?;
-            validate_expr(index, scope, local_sigs, import_sigs, adt_sigs, in_function)?;
+            validate_expr(array, scope, env, loc)?;
+            validate_expr(index, scope, env, loc)?;
 
             let Ty::Array { elem, len } = array.ty() else {
-                return Err(HirError::Semantic(format!(
-                    "in function `{in_function}`: cannot index a value of type {:?}, expected an array",
+                return fail(format!(
+                    "cannot index a value of type {}, expected an array",
                     array.ty()
-                )));
+                ));
             };
             if index.ty() != Ty::I64 {
-                return Err(HirError::Semantic(format!(
-                    "in function `{in_function}`: array index must be i64, got {:?}",
-                    index.ty()
-                )));
+                return fail(format!("array index must be i64, got {}", index.ty()));
             }
             if *ty != *elem {
-                return Err(HirError::Semantic(format!(
-                    "in function `{in_function}`: index result declared as {ty:?} but array element type is {elem:?}"
-                )));
+                return fail(format!(
+                    "index result declared as {ty} but array element type is {elem}"
+                ));
             }
             if let Expr::IntLit { value, .. } = index.as_ref()
                 && (*value < 0 || *value as u64 >= u64::from(len))
             {
-                return Err(HirError::Semantic(format!(
-                    "in function `{in_function}`: array index {value} out of range for array of length {len}"
-                )));
+                return fail(format!(
+                    "array index {value} out of range for array of length {len}"
+                ));
             }
             Ok(())
         }
@@ -1658,57 +1978,45 @@ fn validate_expr(
             fields,
             ty,
         } => {
-            let def = adt_sigs.get(adt.as_str()).ok_or_else(|| {
-                HirError::Semantic(format!(
-                    "in function `{in_function}`: ADT literal references unresolved ADT `{adt}`"
-                ))
-            })?;
-            let variant_def = def
-                .variants
-                .iter()
-                .find(|v| &v.name == variant)
-                .ok_or_else(|| {
-                    HirError::Semantic(format!(
-                        "in function `{in_function}`: ADT `{adt}` has no variant `{variant}`"
-                    ))
-                })?;
+            let Some(def) = env.adts.get(adt.as_str()) else {
+                return fail(format!("ADT literal references unresolved ADT `{adt}`"));
+            };
+            let Some(variant_def) = def.variants.iter().find(|v| &v.name == variant) else {
+                return fail(format!("ADT `{adt}` has no variant `{variant}`"));
+            };
             if *ty != Ty::Adt(adt.clone()) {
-                return Err(HirError::Semantic(format!(
-                    "in function `{in_function}`: ADT literal for `{adt}`::`{variant}` declared as {ty:?}, expected {:?}",
+                return fail(format!(
+                    "ADT literal for `{adt}`::`{variant}` declared as {ty}, expected {}",
                     Ty::Adt(adt.clone())
-                )));
+                ));
             }
 
             let mut seen: HashSet<&str> = HashSet::new();
             for field_init in fields {
-                validate_expr(
-                    &field_init.value,
-                    scope,
-                    local_sigs,
-                    import_sigs,
-                    adt_sigs,
-                    in_function,
-                )?;
-                let field_def =
-                    variant_def.fields.iter().find(|f| f.name == field_init.name).ok_or_else(|| {
-                        HirError::Semantic(format!(
-                            "in function `{in_function}`: ADT `{adt}` variant `{variant}` has no field `{}` (extra field in literal)",
-                            field_init.name
-                        ))
-                    })?;
-                if !seen.insert(field_init.name.as_str()) {
-                    return Err(HirError::Semantic(format!(
-                        "in function `{in_function}`: ADT literal for `{adt}`::`{variant}` initializes field `{}` more than once",
+                validate_expr(&field_init.value, scope, env, loc)?;
+                let Some(field_def) = variant_def
+                    .fields
+                    .iter()
+                    .find(|f| f.name == field_init.name)
+                else {
+                    return fail(format!(
+                        "ADT `{adt}` variant `{variant}` has no field `{}` (extra field in literal)",
                         field_init.name
-                    )));
+                    ));
+                };
+                if !seen.insert(field_init.name.as_str()) {
+                    return fail(format!(
+                        "ADT literal for `{adt}`::`{variant}` initializes field `{}` more than once",
+                        field_init.name
+                    ));
                 }
                 if field_init.value.ty() != field_def.ty {
-                    return Err(HirError::Semantic(format!(
-                        "in function `{in_function}`: ADT `{adt}` variant `{variant}` field `{}` has type {:?}, expected {:?}",
+                    return fail(format!(
+                        "ADT `{adt}` variant `{variant}` field `{}` has type {}, expected {}",
                         field_init.name,
                         field_init.value.ty(),
                         field_def.ty
-                    )));
+                    ));
                 }
             }
             if seen.len() != variant_def.fields.len() {
@@ -1718,25 +2026,23 @@ fn validate_expr(
                     .map(|f| f.name.as_str())
                     .filter(|n| !seen.contains(n))
                     .collect();
-                return Err(HirError::Semantic(format!(
-                    "in function `{in_function}`: ADT literal for `{adt}`::`{variant}` is missing field(s): {}",
+                return fail(format!(
+                    "ADT literal for `{adt}`::`{variant}` is missing field(s): {}",
                     missing.join(", ")
-                )));
+                ));
             }
             Ok(())
         }
         Expr::AdtTag { value, ty } => {
-            validate_expr(value, scope, local_sigs, import_sigs, adt_sigs, in_function)?;
+            validate_expr(value, scope, env, loc)?;
             if !matches!(value.ty(), Ty::Adt(_)) {
-                return Err(HirError::Semantic(format!(
-                    "in function `{in_function}`: cannot read the variant tag of non-ADT type {:?}",
+                return fail(format!(
+                    "cannot read the variant tag of non-ADT type {}",
                     value.ty()
-                )));
+                ));
             }
             if *ty != Ty::I64 {
-                return Err(HirError::Semantic(format!(
-                    "in function `{in_function}`: adt_tag declared as {ty:?}, expected i64"
-                )));
+                return fail(format!("adt_tag declared as {ty}, expected i64"));
             }
             Ok(())
         }
@@ -1746,176 +2052,151 @@ fn validate_expr(
             field,
             ty,
         } => {
-            validate_expr(value, scope, local_sigs, import_sigs, adt_sigs, in_function)?;
+            validate_expr(value, scope, env, loc)?;
 
             let Ty::Adt(adt_name) = value.ty() else {
-                return Err(HirError::Semantic(format!(
-                    "in function `{in_function}`: cannot access field `{field}` on non-ADT type {:?}",
+                return fail(format!(
+                    "cannot access field `{field}` on non-ADT type {}",
                     value.ty()
-                )));
+                ));
             };
-            let def = adt_sigs.get(adt_name.as_str()).ok_or_else(|| {
-                HirError::Semantic(format!(
-                    "in function `{in_function}`: adt_field base has unresolved ADT type `{adt_name}`"
-                ))
-            })?;
-            let variant_def = def.variants.iter().find(|v| &v.name == variant).ok_or_else(|| {
-                HirError::Semantic(format!(
-                    "in function `{in_function}`: ADT `{adt_name}` has no variant `{variant}` (unknown variant in adt_field)"
-                ))
-            })?;
-            let field_def = variant_def.fields.iter().find(|f| &f.name == field).ok_or_else(|| {
-                HirError::Semantic(format!(
-                    "in function `{in_function}`: ADT `{adt_name}` variant `{variant}` has no field `{field}` (unknown field access)"
-                ))
-            })?;
+            let Some(def) = env.adts.get(adt_name.as_str()) else {
+                return fail(format!(
+                    "adt_field base has unresolved ADT type `{adt_name}`"
+                ));
+            };
+            let Some(variant_def) = def.variants.iter().find(|v| &v.name == variant) else {
+                return fail(format!(
+                    "ADT `{adt_name}` has no variant `{variant}` (unknown variant in adt_field)"
+                ));
+            };
+            let Some(field_def) = variant_def.fields.iter().find(|f| &f.name == field) else {
+                return fail(format!(
+                    "ADT `{adt_name}` variant `{variant}` has no field `{field}` (unknown field access)"
+                ));
+            };
             if *ty != field_def.ty {
-                return Err(HirError::Semantic(format!(
-                    "in function `{in_function}`: adt_field `.{field}` declared as {ty:?}, expected {:?}",
+                return fail(format!(
+                    "adt_field `.{field}` declared as {ty}, expected {}",
                     field_def.ty
-                )));
+                ));
             }
             Ok(())
         }
         Expr::Box { value, ty } => {
-            validate_expr(value, scope, local_sigs, import_sigs, adt_sigs, in_function)?;
-            check_value_ty(
-                &value.ty(),
-                &format!("in function `{in_function}`: boxed value"),
-            )?;
+            validate_expr(value, scope, env, loc)?;
+            check_value_ty(&value.ty(), &format!("{loc}: boxed value"))?;
             let raw = Ty::Box(Box::new(value.ty()));
             let owned = Ty::Owned(Box::new(value.ty()));
             if *ty != raw && *ty != owned {
-                return Err(HirError::Semantic(format!(
-                    "in function `{in_function}`: box declared as {ty:?}, expected {raw:?} or {owned:?}"
-                )));
+                return fail(format!("box declared as {ty}, expected {raw} or {owned}"));
             }
             Ok(())
         }
         Expr::Unbox { value, ty } => {
-            validate_expr(value, scope, local_sigs, import_sigs, adt_sigs, in_function)?;
+            validate_expr(value, scope, env, loc)?;
             let inner = match value.ty() {
                 Ty::Box(inner) | Ty::Owned(inner) => inner,
-                other => {
-                    return Err(HirError::Semantic(format!(
-                        "in function `{in_function}`: cannot unbox non-box type {other:?}"
-                    )));
-                }
+                other => return fail(format!("cannot unbox non-box type {other}")),
             };
             if *ty != *inner {
-                return Err(HirError::Semantic(format!(
-                    "in function `{in_function}`: unbox declared as {ty:?}, expected {:?}",
-                    *inner
-                )));
+                return fail(format!("unbox declared as {ty}, expected {inner}"));
             }
             Ok(())
         }
         Expr::Extern {
-            symbol: _,
+            symbol,
             args,
             param_tys,
             variadic_args,
             ty,
         } => {
+            if !is_identifier(symbol) {
+                return fail(format!(
+                    "extern symbol `{symbol}` is not a valid C identifier; expected [A-Za-z_][A-Za-z0-9_]*"
+                ));
+            }
             for arg in args {
-                validate_expr(arg, scope, local_sigs, import_sigs, adt_sigs, in_function)?;
+                validate_expr(arg, scope, env, loc)?;
             }
             for arg in variadic_args {
-                validate_expr(arg, scope, local_sigs, import_sigs, adt_sigs, in_function)?;
+                validate_expr(arg, scope, env, loc)?;
                 if !is_extern_representable(&arg.ty()) {
-                    return Err(HirError::Semantic(format!(
-                        "in function `{in_function}`: extern call variadic argument type {:?} is not representable across the extern boundary (only i64, f64, bool, str, ptr are allowed)",
+                    return fail(format!(
+                        "extern call variadic argument type {} is not representable across the extern boundary (only i64, f64, bool, str, ptr are allowed)",
                         arg.ty()
-                    )));
+                    ));
                 }
             }
             if args.len() != param_tys.len() {
-                return Err(HirError::Semantic(format!(
-                    "in function `{in_function}`: extern call expects {} argument(s), got {}",
+                return fail(format!(
+                    "extern call expects {} argument(s), got {}",
                     param_tys.len(),
                     args.len()
-                )));
+                ));
             }
             for (i, (arg, expected_ty)) in args.iter().zip(param_tys).enumerate() {
                 if arg.ty() != *expected_ty {
-                    return Err(HirError::Semantic(format!(
-                        "in function `{in_function}`: extern call argument {} has type {:?}, expected {:?}",
+                    return fail(format!(
+                        "extern call argument {} has type {}, expected {expected_ty}",
                         i + 1,
-                        arg.ty(),
-                        expected_ty
-                    )));
+                        arg.ty()
+                    ));
                 }
             }
             for param_ty in param_tys {
                 if !is_extern_representable(param_ty) || *param_ty == Ty::Unit {
-                    return Err(HirError::Semantic(format!(
-                        "in function `{in_function}`: extern call parameter type {param_ty:?} is not representable across the extern boundary (only i64, f64, bool, str, ptr are allowed)"
-                    )));
+                    return fail(format!(
+                        "extern call parameter type {param_ty} is not representable across the extern boundary (only i64, f64, bool, str, ptr are allowed)"
+                    ));
                 }
             }
             if !is_extern_representable(ty) {
-                return Err(HirError::Semantic(format!(
-                    "in function `{in_function}`: extern call return type {ty:?} is not representable across the extern boundary (only i64, f64, bool, str, unit, ptr are allowed)"
-                )));
+                return fail(format!(
+                    "extern call return type {ty} is not representable across the extern boundary (only i64, f64, bool, str, unit, ptr are allowed)"
+                ));
             }
             Ok(())
         }
         Expr::Alloc { size, ty } => {
-            validate_expr(size, scope, local_sigs, import_sigs, adt_sigs, in_function)?;
+            validate_expr(size, scope, env, loc)?;
             if size.ty() != Ty::I64 {
-                return Err(HirError::Semantic(format!(
-                    "in function `{in_function}`: alloc size has type {:?}, expected i64",
-                    size.ty()
-                )));
+                return fail(format!("alloc size has type {}, expected i64", size.ty()));
             }
             if *ty != Ty::Ptr {
-                return Err(HirError::Semantic(format!(
-                    "in function `{in_function}`: alloc declared as {ty:?}, expected ptr"
-                )));
+                return fail(format!("alloc declared as {ty}, expected ptr"));
             }
             Ok(())
         }
         Expr::Load { ptr, offset, ty } => {
-            validate_expr(ptr, scope, local_sigs, import_sigs, adt_sigs, in_function)?;
-            validate_expr(
-                offset,
-                scope,
-                local_sigs,
-                import_sigs,
-                adt_sigs,
-                in_function,
-            )?;
+            validate_expr(ptr, scope, env, loc)?;
+            validate_expr(offset, scope, env, loc)?;
             if ptr.ty() != Ty::Ptr {
-                return Err(HirError::Semantic(format!(
-                    "in function `{in_function}`: load pointer has type {:?}, expected ptr",
-                    ptr.ty()
-                )));
+                return fail(format!("load pointer has type {}, expected ptr", ptr.ty()));
             }
             if offset.ty() != Ty::I64 {
-                return Err(HirError::Semantic(format!(
-                    "in function `{in_function}`: load offset has type {:?}, expected i64",
+                return fail(format!(
+                    "load offset has type {}, expected i64",
                     offset.ty()
-                )));
+                ));
             }
             if !is_load_store_representable(ty) {
-                return Err(HirError::Semantic(format!(
-                    "in function `{in_function}`: load type {ty:?} is not representable (unit, box, and owned are excluded -- use unbox for a checked pointer)"
-                )));
+                return fail(format!(
+                    "load type {ty} is not representable (unit, box, and owned are excluded -- use unbox for a checked pointer)"
+                ));
             }
             Ok(())
         }
         Expr::Cast { value, to, ty } => {
-            validate_expr(value, scope, local_sigs, import_sigs, adt_sigs, in_function)?;
+            validate_expr(value, scope, env, loc)?;
             let from = value.ty();
             if !is_supported_cast(&from, to) {
-                return Err(HirError::Semantic(format!(
-                    "in function `{in_function}`: cannot cast {from:?} to {to:?} (only i64/f64/byte conversions are supported)"
-                )));
+                return fail(format!(
+                    "cannot cast {from} to {to} (only i64/f64/byte conversions are supported)"
+                ));
             }
             if *ty != *to {
-                return Err(HirError::Semantic(format!(
-                    "in function `{in_function}`: cast declared as {ty:?}, expected {to:?}"
-                )));
+                return fail(format!("cast declared as {ty}, expected {to}"));
             }
             Ok(())
         }
