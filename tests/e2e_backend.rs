@@ -951,3 +951,12 @@ fn missing_main_produces_a_clear_compile_error_not_clang_gibberish() {
         "should surface our own message, not a raw clang/linker error: {stderr}"
     );
 }
+
+#[test]
+fn a_long_loop_with_a_let_and_an_index_does_not_grow_the_stack() {
+    let Some((stdout, code)) = compile_and_run("loop_stack.nir") else {
+        return;
+    };
+    assert_eq!(stdout, "1999999\n");
+    assert_eq!(code, 0);
+}

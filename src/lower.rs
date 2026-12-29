@@ -370,6 +370,14 @@ fn lower_function(
         "internal "
     };
 
+    // Every `alloca` moves to the entry block: one executed inside a loop
+    // grows the stack on each iteration. Always legal -- an `alloca` here has
+    // only a constant type as input, so it depends on no other value.
+    let (mut body, rest): (Vec<_>, Vec<_>) = instructions
+        .into_iter()
+        .partition(|line| line.contains(" = alloca "));
+    body.extend(rest);
+
     Ok(format!(
         "define {linkage}{} @{}({param_list}) {{\nentry:\n{}\n}}\n",
         if is_entry {
@@ -378,7 +386,7 @@ fn lower_function(
             map_ty(&function.ret_ty)?
         },
         function.name,
-        instructions.join("\n")
+        body.join("\n")
     ))
 }
 
@@ -649,14 +657,15 @@ fn lower_stmts(
                     instructions.push(format!("  br label %{skip_label}"));
                     instructions.push(format!("{skip_label}:"));
                 }
-                instructions.push(lower_return(
+                lower_return(
                     value,
                     fn_state.is_entry,
                     fn_state.ret_ty,
                     ctx,
+                    instructions,
                     reg,
                     locals,
-                )?);
+                )?;
                 block_open = false;
             }
             Stmt::Defer { .. } => {
@@ -800,19 +809,19 @@ fn lower_return(
     is_entry: bool,
     ret_ty: &Ty,
     ctx: &mut LowerCtx,
+    instructions: &mut Vec<String>,
     reg: &mut usize,
     locals: &Locals,
-) -> Result<String, LowerError> {
+) -> Result<(), LowerError> {
     match value {
-        None => Ok("  ret void".to_string()),
+        None => instructions.push("  ret void".to_string()),
         Some(expr) => {
             if is_entry && expr.ty() != Ty::I64 {
                 return Err(LowerError::Unsupported(
                     "`main` must return an i64 value".to_string(),
                 ));
             }
-            let mut instructions = Vec::new();
-            let operand = lower_expr(expr, ctx, &mut instructions, reg, locals)?;
+            let operand = lower_expr(expr, ctx, instructions, reg, locals)?;
             let final_operand = if is_entry {
                 let truncated = next_reg(reg);
                 instructions.push(format!("  {truncated} = trunc i64 {operand} to i32"));
@@ -826,9 +835,9 @@ fn lower_return(
                 map_ty(ret_ty)?
             };
             instructions.push(format!("  ret {llvm_ty} {final_operand}"));
-            Ok(instructions.join("\n"))
         }
     }
+    Ok(())
 }
 
 fn lower_expr(

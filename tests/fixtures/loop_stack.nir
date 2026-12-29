@@ -1,0 +1,238 @@
+{
+  "name": "loop_stack",
+  "exports": [],
+  "imports": [
+    {
+      "name": "print",
+      "params": [
+        "str"
+      ],
+      "ret_ty": "unit"
+    },
+    {
+      "name": "int_to_str",
+      "params": [
+        "i64"
+      ],
+      "ret_ty": "str"
+    }
+  ],
+  "adts": [],
+  "functions": [
+    {
+      "name": "main",
+      "params": [],
+      "ret_ty": "i64",
+      "body": [
+        {
+          "kind": "let",
+          "name": "a",
+          "ty": {
+            "array": {
+              "elem": "i64",
+              "len": 3
+            }
+          },
+          "value": {
+            "kind": "array_lit",
+            "elements": [
+              {
+                "kind": "int_lit",
+                "value": 1,
+                "ty": "i64"
+              },
+              {
+                "kind": "int_lit",
+                "value": 2,
+                "ty": "i64"
+              },
+              {
+                "kind": "int_lit",
+                "value": 3,
+                "ty": "i64"
+              }
+            ],
+            "ty": {
+              "array": {
+                "elem": "i64",
+                "len": 3
+              }
+            }
+          }
+        },
+        {
+          "kind": "let",
+          "name": "s",
+          "ty": "i64",
+          "value": {
+            "kind": "int_lit",
+            "value": 0,
+            "ty": "i64"
+          }
+        },
+        {
+          "kind": "let",
+          "name": "i",
+          "ty": "i64",
+          "value": {
+            "kind": "int_lit",
+            "value": 0,
+            "ty": "i64"
+          }
+        },
+        {
+          "kind": "jump",
+          "target": "c"
+        },
+        {
+          "kind": "label",
+          "name": "c"
+        },
+        {
+          "kind": "cond_jump",
+          "cond": {
+            "kind": "binary",
+            "op": "lt",
+            "lhs": {
+              "kind": "var",
+              "name": "i",
+              "ty": "i64"
+            },
+            "rhs": {
+              "kind": "int_lit",
+              "value": 1000000,
+              "ty": "i64"
+            },
+            "ty": "bool"
+          },
+          "if_true": "b",
+          "if_false": "e"
+        },
+        {
+          "kind": "label",
+          "name": "b"
+        },
+        {
+          "kind": "let",
+          "name": "x",
+          "ty": "i64",
+          "value": {
+            "kind": "index",
+            "array": {
+              "kind": "var",
+              "name": "a",
+              "ty": {
+                "array": {
+                  "elem": "i64",
+                  "len": 3
+                }
+              }
+            },
+            "index": {
+              "kind": "binary",
+              "op": "rem",
+              "lhs": {
+                "kind": "var",
+                "name": "i",
+                "ty": "i64"
+              },
+              "rhs": {
+                "kind": "int_lit",
+                "value": 3,
+                "ty": "i64"
+              },
+              "ty": "i64"
+            },
+            "ty": "i64"
+          }
+        },
+        {
+          "kind": "assign",
+          "name": "s",
+          "value": {
+            "kind": "binary",
+            "op": "add",
+            "lhs": {
+              "kind": "var",
+              "name": "s",
+              "ty": "i64"
+            },
+            "rhs": {
+              "kind": "var",
+              "name": "x",
+              "ty": "i64"
+            },
+            "ty": "i64"
+          }
+        },
+        {
+          "kind": "assign",
+          "name": "i",
+          "value": {
+            "kind": "binary",
+            "op": "add",
+            "lhs": {
+              "kind": "var",
+              "name": "i",
+              "ty": "i64"
+            },
+            "rhs": {
+              "kind": "int_lit",
+              "value": 1,
+              "ty": "i64"
+            },
+            "ty": "i64"
+          }
+        },
+        {
+          "kind": "jump",
+          "target": "c"
+        },
+        {
+          "kind": "label",
+          "name": "e"
+        },
+        {
+          "kind": "expr",
+          "expr": {
+            "kind": "call",
+            "callee": "print",
+            "args": [
+              {
+                "kind": "binary",
+                "op": "concat",
+                "lhs": {
+                  "kind": "call",
+                  "callee": "int_to_str",
+                  "args": [
+                    {
+                      "kind": "var",
+                      "name": "s",
+                      "ty": "i64"
+                    }
+                  ],
+                  "ty": "str"
+                },
+                "rhs": {
+                  "kind": "str_lit",
+                  "value": "\n",
+                  "ty": "str"
+                },
+                "ty": "str"
+              }
+            ],
+            "ty": "unit"
+          }
+        },
+        {
+          "kind": "return",
+          "value": {
+            "kind": "int_lit",
+            "value": 0,
+            "ty": "i64"
+          }
+        }
+      ]
+    }
+  ]
+}
