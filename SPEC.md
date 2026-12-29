@@ -1734,8 +1734,9 @@ boundaries on variable scoping and on this section's own move-check).
   Each `Stmt::Defer` lowers to a hidden `i1` flag, `alloca`'d and
   initialized `false` at function entry, set to `true` at the point the
   `defer` statement itself executes. Every `Stmt::Return` in the function
-  emits, for each defer registered before it in the function (in reverse
-  order), a conditional check-and-call: branch on the flag, call the
+  emits, for each `defer` in the function, including ones written after it
+  (a jump can reach a `return` textually above a `defer` that already ran),
+  in reverse order, a conditional check-and-call: branch on the flag, call the
   deferred expression only if it's `true`. This is correct regardless of
   how convoluted the jump graph is, because "was this defer actually
   reached" is answered by an actual runtime write, not a static
