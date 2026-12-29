@@ -48,7 +48,12 @@ const RUNTIME_DECLS: &[(&str, &str)] = &[
     ("strlen", "declare i64 @strlen(ptr)"),
     ("strcpy", "declare ptr @strcpy(ptr, ptr)"),
     ("strcat", "declare ptr @strcat(ptr, ptr)"),
+    // `f64` -> integer casts.
+    (FPTOSI_I64, "declare i64 @llvm.fptosi.sat.i64.f64(double)"),
+    (FPTOSI_I8, "declare i8 @llvm.fptosi.sat.i8.f64(double)"),
 ];
+const FPTOSI_I64: &str = "llvm.fptosi.sat.i64.f64";
+const FPTOSI_I8: &str = "llvm.fptosi.sat.i8.f64";
 
 /// Errors produced while lowering HIR to LLVM IR text.
 #[derive(Debug, Error)]
@@ -1246,11 +1251,23 @@ fn lower_expr(
             }
             let from_llvm = map_ty(&from_ty)?;
             let to_llvm = map_ty(to)?;
+            // Saturating (NaN -> 0): plain `fptosi` is poison out of range.
+            if from_ty == Ty::F64 && matches!(to, Ty::I64 | Ty::Byte) {
+                let intrinsic = if *to == Ty::I64 {
+                    FPTOSI_I64
+                } else {
+                    FPTOSI_I8
+                };
+                ctx.need(intrinsic);
+                let dest = next_reg(reg);
+                instructions.push(format!(
+                    "  {dest} = call {to_llvm} @{intrinsic}(double {operand})"
+                ));
+                return Ok(dest);
+            }
             let opcode = match (&from_ty, to) {
                 (Ty::I64, Ty::F64) => "sitofp",
-                (Ty::F64, Ty::I64) => "fptosi",
                 (Ty::I64, Ty::Byte) => "trunc",
-                (Ty::F64, Ty::Byte) => "fptosi",
                 (Ty::Byte, Ty::I64) => "sext",
                 (Ty::Byte, Ty::F64) => "sitofp",
                 (f, t) => {
@@ -1542,7 +1559,8 @@ fn binary_instruction(op: BinOp, ty: &Ty, l: &str, r: &str) -> Result<String, Lo
         (BinOp::Gt, Ty::I64 | Ty::Byte) => format!("icmp sgt {llvm_ty} {l}, {r}"),
         (BinOp::Ge, Ty::I64 | Ty::Byte) => format!("icmp sge {llvm_ty} {l}, {r}"),
         (BinOp::Eq, Ty::F64) => format!("fcmp oeq {llvm_ty} {l}, {r}"),
-        (BinOp::Ne, Ty::F64) => format!("fcmp one {llvm_ty} {l}, {r}"),
+        // `une`, not `one`: NaN != anything (itself included) is true.
+        (BinOp::Ne, Ty::F64) => format!("fcmp une {llvm_ty} {l}, {r}"),
         (BinOp::Lt, Ty::F64) => format!("fcmp olt {llvm_ty} {l}, {r}"),
         (BinOp::Le, Ty::F64) => format!("fcmp ole {llvm_ty} {l}, {r}"),
         (BinOp::Gt, Ty::F64) => format!("fcmp ogt {llvm_ty} {l}, {r}"),
@@ -1850,10 +1868,10 @@ mod tests {
         let ir = lower_module(&module).expect("should lower");
 
         assert!(ir.contains("sitofp i64 7 to double"));
-        assert!(ir.contains("fptosi double 7.9 to i64"));
+        assert!(ir.contains("call i64 @llvm.fptosi.sat.i64.f64(double 7.9)"));
         assert!(ir.contains("trunc i64 65 to i8"));
         assert!(ir.contains("sext i8") && ir.contains("to i64"));
-        assert!(ir.contains("fptosi double 9.0 to i8"));
+        assert!(ir.contains("call i8 @llvm.fptosi.sat.i8.f64(double 9.0)"));
         assert!(ir.contains("sitofp i8") && ir.contains("to double"));
     }
 

@@ -1036,3 +1036,17 @@ fn and_or_skip_the_right_operand_once_the_left_decides() {
     );
     assert_eq!(code, 0);
 }
+
+#[test]
+fn f64_ne_is_true_for_nan_and_int_casts_saturate() {
+    let Some((stdout, code)) = compile_and_run("float_ne_and_saturating_casts.nir") else {
+        return;
+    };
+    assert_eq!(
+        stdout,
+        "true false false true \
+         0\n9223372036854775807\n-9223372036854775808\n-7\n\
+         0\n127\n-128\n65\n"
+    );
+    assert_eq!(code, 0);
+}
