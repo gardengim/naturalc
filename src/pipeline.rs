@@ -13,12 +13,12 @@
 //!     request, for a failure that has nothing to do with what the model
 //!     produced (a dropped connection, a 5xx, a rate limit).
 //!   - **Semantic repair** ([`compile_skeleton_with_repair`],
-//!     [`compile_hir_with_repair`], [`lower_with_repair`], bounded by
-//!     [`MAX_SEMANTIC_REPAIR_ATTEMPTS`]) -- triggered by a *deterministic*
-//!     compiler diagnosis of what the model produced (a schema violation,
-//!     a `hir::validate` failure, or a lowering failure on otherwise-valid
-//!     HIR), feeding that diagnosis back so the model can fix its own
-//!     output. Every individual repair attempt still goes through
+//!     [`compile_hir_with_repair`], [`repair_linkage`], [`lower_with_repair`],
+//!     bounded by [`MAX_SEMANTIC_REPAIR_ATTEMPTS`]) -- triggered by a
+//!     *deterministic* compiler diagnosis of what the model produced (a
+//!     schema violation, a `hir::validate` failure, a cross-module linkage
+//!     mismatch, or a lowering failure on otherwise-valid HIR), feeding that
+//!     diagnosis back so the model can fix its own output. Every individual repair attempt still goes through
 //!     `retry_frontend_call` for transport retries -- the two budgets
 //!     compose rather than substitute for each other.
 
@@ -825,7 +825,7 @@ pub fn compile_modules_to_hir_with_extra_skeletons<F: Frontend + ?Sized>(
     // the modules being linked together.
     let main_modules: Vec<&str> = modules
         .iter()
-        .filter(|m| m.functions.iter().any(|f| f.name == "main"))
+        .filter(|m| has_main(m))
         .map(|m| m.name.as_str())
         .collect();
     match main_modules.len() {
