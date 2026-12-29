@@ -1024,3 +1024,15 @@ fn division_with_safe_divisors_still_computes() {
     assert_eq!(stdout, "-3\n-1\n-7\n0\n3\n0\n");
     assert_eq!(code, 0);
 }
+
+#[test]
+fn and_or_skip_the_right_operand_once_the_left_decides() {
+    let Some((stdout, code)) = compile_and_run("and_or_short_circuit.nir") else {
+        return;
+    };
+    assert_eq!(
+        stdout,
+        "falsetruefalsefalsefalsefalsetruetruefalsetruetruetruetruetrue"
+    );
+    assert_eq!(code, 0);
+}

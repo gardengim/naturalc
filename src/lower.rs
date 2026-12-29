@@ -876,6 +876,40 @@ fn lower_expr(
             instructions.push(format!("  {dest} = load {llvm_ty}, ptr {ptr}"));
             Ok(dest)
         }
+        // `and`/`or` short-circuit: the right operand runs only if the left
+        // one hasn't already decided the result (`i < len and a[i] == x`).
+        // An entry-block slot holds the result, so no `phi` needs to know
+        // which block each operand ended in.
+        Expr::Binary {
+            op: op @ (BinOp::And | BinOp::Or),
+            lhs,
+            rhs,
+            ..
+        } => {
+            let id = next_id(reg);
+            let rhs_label = format!("logic.rhs.{id}");
+            let end_label = format!("logic.end.{id}");
+            let slot = next_reg(reg);
+            instructions.push(format!("  {slot} = alloca i1"));
+            let l = lower_expr(lhs, ctx, instructions, reg, locals)?;
+            instructions.push(format!("  store i1 {l}, ptr {slot}"));
+            let (if_true, if_false) = if *op == BinOp::And {
+                (&rhs_label, &end_label)
+            } else {
+                (&end_label, &rhs_label)
+            };
+            instructions.push(format!(
+                "  br i1 {l}, label %{if_true}, label %{if_false}"
+            ));
+            instructions.push(format!("{rhs_label}:"));
+            let r = lower_expr(rhs, ctx, instructions, reg, locals)?;
+            instructions.push(format!("  store i1 {r}, ptr {slot}"));
+            instructions.push(format!("  br label %{end_label}"));
+            instructions.push(format!("{end_label}:"));
+            let dest = next_reg(reg);
+            instructions.push(format!("  {dest} = load i1, ptr {slot}"));
+            Ok(dest)
+        }
         Expr::Binary { op, lhs, rhs, .. } => {
             let l = lower_expr(lhs, ctx, instructions, reg, locals)?;
             let r = lower_expr(rhs, ctx, instructions, reg, locals)?;
@@ -1489,8 +1523,6 @@ fn binary_instruction(op: BinOp, ty: &Ty, l: &str, r: &str) -> Result<String, Lo
         (BinOp::Div, Ty::F64) => format!("fdiv {llvm_ty} {l}, {r}"),
         (BinOp::Rem, Ty::I64 | Ty::Byte) => format!("srem {llvm_ty} {l}, {r}"),
         (BinOp::Rem, Ty::F64) => format!("frem {llvm_ty} {l}, {r}"),
-        (BinOp::And, Ty::Bool) => format!("and {llvm_ty} {l}, {r}"),
-        (BinOp::Or, Ty::Bool) => format!("or {llvm_ty} {l}, {r}"),
         (BinOp::Eq, Ty::I64 | Ty::Byte) => format!("icmp eq {llvm_ty} {l}, {r}"),
         (BinOp::Ne, Ty::I64 | Ty::Byte) => format!("icmp ne {llvm_ty} {l}, {r}"),
         (BinOp::Lt, Ty::I64 | Ty::Byte) => format!("icmp slt {llvm_ty} {l}, {r}"),
