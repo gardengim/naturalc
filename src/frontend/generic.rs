@@ -526,7 +526,8 @@ pub(super) fn handle_skeleton_response_openai_compatible(
     if verbose {
         super::print_verbose_reply(file, &text, None, usage);
     }
-    let (skeleton, diagnostics) = super::parse_skeleton_envelope(&text, file).map_err(|e| e.with_usage(usage))?;
+    let (skeleton, diagnostics) =
+        super::parse_skeleton_envelope(&text, file).map_err(|e| e.with_usage(usage))?;
     Ok(SkeletonOutput {
         skeleton,
         diagnostics,
@@ -995,7 +996,8 @@ pub(super) fn handle_skeleton_response_anthropic_compatible(
     if verbose {
         super::print_verbose_reply(file, &text, thinking.as_deref(), usage);
     }
-    let (skeleton, diagnostics) = super::parse_skeleton_envelope(&text, file).map_err(|e| e.with_usage(usage))?;
+    let (skeleton, diagnostics) =
+        super::parse_skeleton_envelope(&text, file).map_err(|e| e.with_usage(usage))?;
     Ok(SkeletonOutput {
         skeleton,
         diagnostics,
@@ -1993,8 +1995,7 @@ mod tests {
             handle_response_openai_compatible(200, &openai, "f", false).unwrap_err(),
             handle_skeleton_response_openai_compatible(200, &openai, "f", false).unwrap_err(),
             handle_response_anthropic_compatible(200, &anthropic, "f", false).unwrap_err(),
-            handle_skeleton_response_anthropic_compatible(200, &anthropic, "f", false)
-                .unwrap_err(),
+            handle_skeleton_response_anthropic_compatible(200, &anthropic, "f", false).unwrap_err(),
         ] {
             let FrontendError::InvalidHir { usage, .. } = error else {
                 panic!("expected InvalidHir, got {error:?}");

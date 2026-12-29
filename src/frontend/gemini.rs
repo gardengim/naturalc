@@ -544,7 +544,8 @@ fn handle_skeleton_response(
     if verbose {
         super::print_verbose_reply(file, &text, thinking.as_deref(), usage);
     }
-    let (skeleton, diagnostics) = super::parse_skeleton_envelope(&text, file).map_err(|e| e.with_usage(usage))?;
+    let (skeleton, diagnostics) =
+        super::parse_skeleton_envelope(&text, file).map_err(|e| e.with_usage(usage))?;
     Ok(SkeletonOutput {
         skeleton,
         diagnostics,
@@ -1084,7 +1085,10 @@ mod tests {
             let FrontendError::InvalidHir { usage, .. } = error else {
                 panic!("expected InvalidHir, got {error:?}");
             };
-            assert_eq!(usage.map(|u| (u.input_tokens, u.output_tokens)), Some((7, 3)));
+            assert_eq!(
+                usage.map(|u| (u.input_tokens, u.output_tokens)),
+                Some((7, 3))
+            );
         }
     }
 

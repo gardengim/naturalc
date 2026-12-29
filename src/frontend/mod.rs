@@ -556,6 +556,11 @@ pub trait Frontend {
     /// from being cached and silently replayed on the next run instead of
     /// giving the model another chance.
     fn commit(&self, _file: &str) {}
+
+    /// Drops what [`commit`](Self::commit) would persist for `file`'s body:
+    /// the pipeline rejected the reply it just got, but may still succeed
+    /// with the one it had before.
+    fn discard_hir(&self, _file: &str) {}
 }
 
 /// Forwards every [`Frontend`] method to the boxed value's own
@@ -613,6 +618,10 @@ impl Frontend for Box<dyn Frontend> {
 
     fn commit(&self, file: &str) {
         self.as_ref().commit(file)
+    }
+
+    fn discard_hir(&self, file: &str) {
+        self.as_ref().discard_hir(file)
     }
 }
 

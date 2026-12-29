@@ -377,11 +377,13 @@ fn repair_linkage<T: PartialEq + Serialize>(
                 None => serde_json::to_string(&items[i]).unwrap_or_default(),
             };
             match repair(i, items, &prior, &messages) {
-                Ok((item, _)) if item == items[i] => stuck[i] = true,
+                // An unchanged item's diagnostics still count: they may
+                // be an error saying why it won't change.
                 Ok((item, new_diagnostics)) => {
+                    stuck[i] = item == items[i];
+                    progressed |= !stuck[i];
                     items[i] = item;
                     diagnostics[i] = new_diagnostics;
-                    progressed = true;
                 }
                 Err(TerminalFailure::InvalidHir { message, raw_reply }) => {
                     rejected[i] = Some((raw_reply, message));
@@ -408,16 +410,19 @@ fn compile_skeleton_with_repair<F: Frontend + ?Sized>(
     other_skeletons: &[ModuleSkeleton],
     usage: &mut UsageTotals,
 ) -> Result<(ModuleSkeleton, Vec<Diagnostic>), PipelineError> {
-    let (mut raw_reply, mut diagnostics) = match retry_frontend_call(file, &mut usage.initial, || {
-        frontend.compile_to_skeleton(source, file, other_skeletons)
-    }) {
-        Ok(output) => {
-            accumulate_usage(&mut usage.initial, output.usage);
-            return Ok((output.skeleton, output.diagnostics));
-        }
-        Err(TerminalFailure::Frontend(message)) => return Err(PipelineError::Frontend(message)),
-        Err(TerminalFailure::InvalidHir { message, raw_reply }) => (raw_reply, vec![message]),
-    };
+    let (mut raw_reply, mut diagnostics) =
+        match retry_frontend_call(file, &mut usage.initial, || {
+            frontend.compile_to_skeleton(source, file, other_skeletons)
+        }) {
+            Ok(output) => {
+                accumulate_usage(&mut usage.initial, output.usage);
+                return Ok((output.skeleton, output.diagnostics));
+            }
+            Err(TerminalFailure::Frontend(message)) => {
+                return Err(PipelineError::Frontend(message));
+            }
+            Err(TerminalFailure::InvalidHir { message, raw_reply }) => (raw_reply, vec![message]),
+        };
 
     let mut attempts = 0;
     while attempts < MAX_SEMANTIC_REPAIR_ATTEMPTS {
@@ -511,22 +516,25 @@ fn compile_hir_with_repair<F: Frontend + ?Sized>(
     confirmed_skeleton: &ModuleSkeleton,
     usage: &mut UsageTotals,
 ) -> Result<(Module, Vec<Diagnostic>), PipelineError> {
-    let (mut raw_reply, mut diagnostics) = match retry_frontend_call(file, &mut usage.initial, || {
-        frontend.compile_to_hir(source, file, other_skeletons)
-    }) {
-        Ok(output) => {
-            accumulate_usage(&mut usage.initial, output.usage);
-            match own_skeleton_mismatch(confirmed_skeleton, &output.hir) {
-                None => return Ok((output.hir, output.diagnostics)),
-                Some(message) => (
-                    serde_json::to_string(&output.hir).unwrap_or_default(),
-                    vec![message],
-                ),
+    let (mut raw_reply, mut diagnostics) =
+        match retry_frontend_call(file, &mut usage.initial, || {
+            frontend.compile_to_hir(source, file, other_skeletons)
+        }) {
+            Ok(output) => {
+                accumulate_usage(&mut usage.initial, output.usage);
+                match own_skeleton_mismatch(confirmed_skeleton, &output.hir) {
+                    None => return Ok((output.hir, output.diagnostics)),
+                    Some(message) => (
+                        serde_json::to_string(&output.hir).unwrap_or_default(),
+                        vec![message],
+                    ),
+                }
             }
-        }
-        Err(TerminalFailure::Frontend(message)) => return Err(PipelineError::Frontend(message)),
-        Err(TerminalFailure::InvalidHir { message, raw_reply }) => (raw_reply, vec![message]),
-    };
+            Err(TerminalFailure::Frontend(message)) => {
+                return Err(PipelineError::Frontend(message));
+            }
+            Err(TerminalFailure::InvalidHir { message, raw_reply }) => (raw_reply, vec![message]),
+        };
 
     let mut attempts = 0;
     while attempts < MAX_SEMANTIC_REPAIR_ATTEMPTS {
@@ -582,7 +590,11 @@ fn repaired_module_problems(
     candidate[i] = module.to_skeleton();
     let mut problems: Vec<String> = own_skeleton_mismatch(confirmed_skeleton, module)
         .into_iter()
-        .chain(hir::linkage_issues(&candidate).into_iter().map(|i| i.message))
+        .chain(
+            hir::linkage_issues(&candidate)
+                .into_iter()
+                .map(|i| i.message),
+        )
         .collect();
     match (had_main, has_main(module)) {
         (true, false) => problems.push("this module must still define `main`".to_string()),
@@ -794,10 +806,15 @@ pub fn compile_modules_to_hir_with_extra_skeletons<F: Frontend + ?Sized>(
                 accumulate_usage(&mut usage.repair, output.usage);
                 match own_skeleton_mismatch(&skeletons[i], &output.hir) {
                     None => Ok((output.hir, output.diagnostics)),
-                    Some(message) => Err(TerminalFailure::InvalidHir {
-                        message,
-                        raw_reply: serde_json::to_string(&output.hir).unwrap_or_default(),
-                    }),
+                    Some(message) => {
+                        // Another file's repair may still save the compile,
+                        // and this reply must not be what gets cached.
+                        frontend.discard_hir(file);
+                        Err(TerminalFailure::InvalidHir {
+                            message,
+                            raw_reply: serde_json::to_string(&output.hir).unwrap_or_default(),
+                        })
+                    }
                 }
             },
         )?;
@@ -1666,6 +1683,8 @@ mod tests {
     struct Scripted {
         /// Returned with every Pass 1 reply.
         skeleton_diagnostics: Vec<Diagnostic>,
+        /// Returned with every Pass 1 repair reply.
+        repair_diagnostics: Vec<Diagnostic>,
         skeletons: Replies,
         bodies: Replies,
         calls: std::cell::RefCell<Vec<Call>>,
@@ -1736,7 +1755,11 @@ mod tests {
         }
 
         fn count(&self, kind: &str) -> usize {
-            self.calls.borrow().iter().filter(|c| c.kind == kind).count()
+            self.calls
+                .borrow()
+                .iter()
+                .filter(|c| c.kind == kind)
+                .count()
         }
 
         fn skeleton_output(module: Module) -> crate::frontend::SkeletonOutput {
@@ -1788,8 +1811,11 @@ mod tests {
             diagnostics: &[String],
             others: &[ModuleSkeleton],
         ) -> Result<crate::frontend::SkeletonOutput, FrontendError> {
-            self.reply("repair_skeleton", file, prior, diagnostics, others)
-                .map(Self::skeleton_output)
+            let mut output = self
+                .reply("repair_skeleton", file, prior, diagnostics, others)
+                .map(Self::skeleton_output)?;
+            output.diagnostics = self.repair_diagnostics.clone();
+            Ok(output)
         }
 
         fn repair_hir(
@@ -1949,10 +1975,10 @@ mod tests {
             ("main.md", std::slice::from_ref(&right)),
             ("player.md", std::slice::from_ref(&player)),
         ]);
-        frontend
-            .skeletons
-            .get_mut()
-            .insert("main.md".into(), [Ok(wrong), Err("junk".into()), Ok(right)].into());
+        frontend.skeletons.get_mut().insert(
+            "main.md".into(),
+            [Ok(wrong), Err("junk".into()), Ok(right)].into(),
+        );
 
         compile_modules_to_hir(&frontend, &sources(&["main.md", "player.md"]))
             .expect("the second repair round should succeed");
@@ -1961,7 +1987,9 @@ mod tests {
         let last = calls.iter().rfind(|c| c.kind == "repair_skeleton").unwrap();
         assert_eq!(last.prior, "junk");
         assert!(
-            last.diagnostics.iter().any(|d| d.contains("rejected reply")),
+            last.diagnostics
+                .iter()
+                .any(|d| d.contains("rejected reply")),
             "{:?}",
             last.diagnostics
         );
@@ -1982,9 +2010,8 @@ mod tests {
             ("player.md", std::slice::from_ref(&player)),
         ]);
 
-        let (modules, ..) =
-            compile_modules_to_hir(&frontend, &sources(&["main.md", "player.md"]))
-                .expect("the body's import should be repaired");
+        let (modules, ..) = compile_modules_to_hir(&frontend, &sources(&["main.md", "player.md"]))
+            .expect("the body's import should be repaired");
 
         assert_eq!(modules[0].1, main);
         let calls = frontend.calls.borrow();
@@ -2015,15 +2042,16 @@ mod tests {
             ("player.md", std::slice::from_ref(&player)),
         ]);
 
-        let (modules, ..) =
-            compile_modules_to_hir(&frontend, &sources(&["main.md", "player.md"]))
-                .expect("the second repair honours the skeleton");
+        let (modules, ..) = compile_modules_to_hir(&frontend, &sources(&["main.md", "player.md"]))
+            .expect("the second repair honours the skeleton");
 
         assert_eq!(modules[0].1, promised);
         let calls = frontend.calls.borrow();
         let last = calls.iter().rfind(|c| c.kind == "repair_hir").unwrap();
         assert!(
-            last.diagnostics.iter().any(|d| d.contains("Pass 1 skeleton")),
+            last.diagnostics
+                .iter()
+                .any(|d| d.contains("Pass 1 skeleton")),
             "{:?}",
             last.diagnostics
         );
@@ -2062,7 +2090,11 @@ mod tests {
 
         let line = "x.md: error: incomprehensible input";
         assert_eq!(err.to_string(), format!("{line}\n{line}"));
-        assert_eq!(frontend.count("skeleton"), 2, "every file still gets Pass 1");
+        assert_eq!(
+            frontend.count("skeleton"),
+            2,
+            "every file still gets Pass 1"
+        );
         assert_eq!(frontend.count("repair_skeleton"), 0);
         assert_eq!(frontend.count("body"), 0);
     }
@@ -2106,10 +2138,8 @@ mod tests {
 
     #[test]
     fn an_invalid_lowering_repair_reply_consumes_an_attempt_and_is_fed_back() {
-        let (frontend, _) = lowering_repair(&[
-            Err("junk".into()),
-            Ok(module("helper", &["helper"], &[])),
-        ]);
+        let (frontend, _) =
+            lowering_repair(&[Err("junk".into()), Ok(module("helper", &["helper"], &[]))]);
 
         assert_eq!(frontend.count("repair_hir"), 2);
         assert!(last_repair_diagnostics(&frontend).contains("rejected reply"));
@@ -2132,12 +2162,14 @@ mod tests {
     fn a_lowering_repair_that_adds_a_second_main_or_a_bad_import_is_rejected() {
         let mut bad = module("helper", &["helper"], &["nope"]);
         bad.functions.extend(hello_world_module().functions);
-        let (frontend, _) =
-            lowering_repair(&[Ok(bad), Ok(module("helper", &["helper"], &[]))]);
+        let (frontend, _) = lowering_repair(&[Ok(bad), Ok(module("helper", &["helper"], &[]))]);
 
         let diagnostics = last_repair_diagnostics(&frontend);
         assert!(diagnostics.contains("nope"), "{diagnostics}");
-        assert!(diagnostics.contains("must not define `main`"), "{diagnostics}");
+        assert!(
+            diagnostics.contains("must not define `main`"),
+            "{diagnostics}"
+        );
     }
 
     #[test]
@@ -2255,5 +2287,108 @@ mod tests {
             let repairs = calls.iter().filter(|c| c.kind.starts_with("repair"));
             assert_eq!(repairs.count(), 1, "{kind}");
         }
+    }
+
+    #[test]
+    fn an_error_diagnostic_on_an_unchanged_linkage_repair_is_reported() {
+        let mut frontend = Scripted::new(&[("main.md", &[module("main", &[], &["nope"])])]);
+        frontend.repair_diagnostics = vec![Diagnostic::error("main.md", "cannot resolve")];
+
+        let err = compile_modules_to_hir(&frontend, &sources(&["main.md"])).unwrap_err();
+
+        assert_eq!(err.to_string(), "main.md: error: cannot resolve");
+    }
+
+    // -- Caching across repairs --
+
+    /// One compile through a `CachingFrontend` over `frontend`, committing
+    /// on success as the real drivers do.
+    fn cached_compile(
+        frontend: Scripted,
+        cache_dir: &Path,
+    ) -> (
+        Vec<(String, Module)>,
+        crate::frontend::CachingFrontend<Scripted>,
+    ) {
+        let cached =
+            crate::frontend::CachingFrontend::new(frontend, cache_dir, false, "prompt".into());
+        let sources =
+            ["main.md", "player.md"].map(|file| (file.to_string(), format!("source of {file}")));
+        let (modules, ..) = compile_modules_to_hir(&cached, &sources).expect("should compile");
+        for (file, _) in &sources {
+            cached.commit(file);
+        }
+        (modules, cached)
+    }
+
+    #[test]
+    fn a_second_run_after_a_linkage_repair_reaches_the_same_modules() {
+        let main = module("main", &[], &["create_player"]);
+        let player = module("player", &["create_player"], &[]);
+        let frontend = || {
+            let mut frontend = Scripted::new(&[
+                ("main.md", std::slice::from_ref(&main)),
+                ("player.md", std::slice::from_ref(&player)),
+            ]);
+            frontend.skeletons = script(&[
+                (
+                    "main.md",
+                    &[module("main", &[], &["player_create"]), main.clone()],
+                ),
+                ("player.md", std::slice::from_ref(&player)),
+            ]);
+            frontend
+        };
+        let cache = tempfile::tempdir().unwrap();
+
+        let (first, _) = cached_compile(frontend(), cache.path());
+        let (second, _) = cached_compile(frontend(), cache.path());
+
+        assert_eq!(first, second);
+        assert_eq!(second[0].1, main);
+    }
+
+    #[test]
+    fn a_rejected_linkage_repair_reply_is_never_cached() {
+        // Both bodies import something unresolved. main's repair is rejected
+        // (drops its promised export), but player's repair happens to supply
+        // what main's first body wanted, so the compile succeeds with it.
+        let promised = module("main", &["helper"], &[]);
+        let player = module("player", &[], &[]);
+        let frontend = || {
+            let mut frontend = Scripted::new(&[
+                ("main.md", std::slice::from_ref(&promised)),
+                ("player.md", std::slice::from_ref(&player)),
+            ]);
+            frontend.bodies = script(&[
+                (
+                    "main.md",
+                    &[
+                        module("main", &["helper"], &["z"]),
+                        module("main", &[], &[]),
+                    ],
+                ),
+                (
+                    "player.md",
+                    &[
+                        module("player", &[], &["nope"]),
+                        module("player", &["z"], &[]),
+                    ],
+                ),
+            ]);
+            frontend
+        };
+        let cache = tempfile::tempdir().unwrap();
+
+        let (first, _) = cached_compile(frontend(), cache.path());
+        assert!(first[0].1.exports.contains(&"helper".to_string()));
+
+        let (second, cached) = cached_compile(frontend(), cache.path());
+
+        assert_eq!(first, second);
+        assert_eq!(
+            cached.outcome_for("main.md"),
+            Some(crate::frontend::CacheOutcome::Miss)
+        );
     }
 }
