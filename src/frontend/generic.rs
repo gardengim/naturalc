@@ -278,7 +278,7 @@ struct ResponseFormat<'a> {
     kind: &'a str,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 struct ChatCompletionsResponse {
     #[serde(default)]
     choices: Vec<Choice>,
@@ -436,11 +436,16 @@ fn extract_openai_compatible_text(
     body_json: &str,
     file: &str,
 ) -> Result<(String, Option<TokenUsage>), FrontendError> {
-    let body: ChatCompletionsResponse = serde_json::from_str(body_json).map_err(|e| {
-        FrontendError::Failed(format!(
-            "{file}: error: failed to parse OpenAI API response: {e}"
-        ))
-    })?;
+    let body: ChatCompletionsResponse = match serde_json::from_str(body_json) {
+        Ok(body) => body,
+        // A proxy's HTML 502 page, say: the status alone decides below.
+        Err(_) if !(200..300).contains(&status) => Default::default(),
+        Err(e) => {
+            return Err(FrontendError::Failed(format!(
+                "{file}: error: failed to parse OpenAI API response: {e}"
+            )));
+        }
+    };
 
     if !(200..300).contains(&status) {
         let message = body
@@ -696,7 +701,7 @@ struct MessageParam<'a> {
     content: &'a str,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 struct MessagesResponse {
     #[serde(default)]
     content: Vec<ContentBlock>,
@@ -889,11 +894,16 @@ fn extract_anthropic_compatible_text(
     body_json: &str,
     file: &str,
 ) -> Result<(String, Option<TokenUsage>, Option<String>), FrontendError> {
-    let body: MessagesResponse = serde_json::from_str(body_json).map_err(|e| {
-        FrontendError::Failed(format!(
-            "{file}: error: failed to parse Claude API response: {e}"
-        ))
-    })?;
+    let body: MessagesResponse = match serde_json::from_str(body_json) {
+        Ok(body) => body,
+        // A proxy's HTML 502 page, say: the status alone decides below.
+        Err(_) if !(200..300).contains(&status) => Default::default(),
+        Err(e) => {
+            return Err(FrontendError::Failed(format!(
+                "{file}: error: failed to parse Claude API response: {e}"
+            )));
+        }
+    };
 
     if !(200..300).contains(&status) {
         let message = body
@@ -2015,5 +2025,33 @@ mod tests {
         let (_, usage, _) = extract_anthropic_compatible_text(200, &body, "f").unwrap();
 
         assert_eq!(usage.unwrap().input_tokens, 1105);
+    }
+
+    #[test]
+    fn an_http_error_with_a_non_json_body_is_still_classified_by_status() {
+        type Extract = fn(u16, &str) -> Option<FrontendError>;
+        let extractors: [Extract; 2] = [
+            |status, body| extract_openai_compatible_text(status, body, "f").err(),
+            |status, body| extract_anthropic_compatible_text(status, body, "f").err(),
+        ];
+        for extract in extractors {
+            for status in [408, 429, 502, 503, 529] {
+                let error = extract(status, "<html>Bad Gateway</html>").unwrap();
+                assert!(
+                    matches!(&error, FrontendError::Retryable(m) if m.contains(&status.to_string())),
+                    "{status}: {error:?}"
+                );
+            }
+            let error = extract(403, "<html>Forbidden</html>").unwrap();
+            assert!(
+                matches!(&error, FrontendError::Failed(m) if m.contains("HTTP 403")),
+                "{error:?}"
+            );
+            let error = extract(200, "<html>captive portal</html>").unwrap();
+            assert!(
+                matches!(&error, FrontendError::Failed(m) if m.contains("failed to parse")),
+                "{error:?}"
+            );
+        }
     }
 }

@@ -286,7 +286,7 @@ struct SystemInstruction<'a> {
     parts: Vec<Part<'a>>,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 struct GenerateContentResponse {
     #[serde(default)]
     candidates: Vec<Candidate>,
@@ -438,11 +438,16 @@ fn extract_text(
     body_json: &str,
     file: &str,
 ) -> Result<(String, Option<TokenUsage>, Option<String>), FrontendError> {
-    let body: GenerateContentResponse = serde_json::from_str(body_json).map_err(|e| {
-        FrontendError::Failed(format!(
-            "{file}: error: failed to parse Gemini API response: {e}"
-        ))
-    })?;
+    let body: GenerateContentResponse = match serde_json::from_str(body_json) {
+        Ok(body) => body,
+        // A proxy's HTML 502 page, say: the status alone decides below.
+        Err(_) if !(200..300).contains(&status) => Default::default(),
+        Err(e) => {
+            return Err(FrontendError::Failed(format!(
+                "{file}: error: failed to parse Gemini API response: {e}"
+            )));
+        }
+    };
 
     if !(200..300).contains(&status) {
         let message = body
@@ -1081,5 +1086,21 @@ mod tests {
             };
             assert_eq!(usage.map(|u| (u.input_tokens, u.output_tokens)), Some((7, 3)));
         }
+    }
+
+    #[test]
+    fn an_http_error_with_a_non_json_body_is_still_classified_by_status() {
+        for status in [408, 429, 502, 503] {
+            let error = handle_response(status, "<html></html>", "f", false).unwrap_err();
+            assert!(
+                matches!(&error, FrontendError::Retryable(m) if m.contains(&status.to_string())),
+                "{status}: {error:?}"
+            );
+        }
+        let error = handle_response(403, "<html></html>", "f", false).unwrap_err();
+        assert!(
+            matches!(&error, FrontendError::Failed(m) if m.contains("HTTP 403")),
+            "{error:?}"
+        );
     }
 }
