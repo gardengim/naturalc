@@ -14,11 +14,41 @@
 //! already rejects the one place such a value could otherwise land: a
 //! `let`/`assign` of type `unit`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use thiserror::Error;
 
 use crate::hir::{AdtDef, BinOp, DEALLOC_INTRINSIC, Expr, Function, Module, Stmt, Ty, UnaryOp};
+
+/// Every libc function the compiler itself calls, as `(symbol, declaration)`.
+/// A module declares only the ones its own lowering asked for
+/// ([`LowerCtx::need`]), so "no `@malloc` in the IR" stays a real proof that
+/// nothing heap-allocates.
+const RUNTIME_DECLS: &[(&str, &str)] = &[
+    // The runtime traps (bounds, ADT tag, freed box, integer division).
+    ("abort", "declare void @abort() noreturn"),
+    // `main`'s CLI-argument errors. Deliberately `_exit`, not libc `exit`:
+    // `exit` is an ordinary function `lib/std/process.nir` exports, and the
+    // two must not share a symbol.
+    ("_exit", "declare void @_exit(i32) noreturn"),
+    // `main`'s CLI-argument parsing for i64/f64 params.
+    ("strtoll", "declare i64 @strtoll(ptr, ptr, i32)"),
+    ("strtod", "declare double @strtod(ptr, ptr)"),
+    // `main`'s CLI-argument error messages. `dprintf(2, ...)` rather than
+    // `fprintf(stderr, ...)`: `stderr`'s symbol name differs between glibc
+    // and Darwin libc.
+    ("dprintf", "declare i32 @dprintf(i32, ptr, ...)"),
+    // `str` comparison.
+    ("strcmp", "declare i32 @strcmp(ptr, ptr)"),
+    // `box`, `alloc` and `concat` -- the only heap allocations.
+    ("malloc", "declare ptr @malloc(i64)"),
+    // The `dealloc` intrinsic.
+    ("free", "declare void @free(ptr)"),
+    // `concat`.
+    ("strlen", "declare i64 @strlen(ptr)"),
+    ("strcpy", "declare ptr @strcpy(ptr, ptr)"),
+    ("strcat", "declare ptr @strcat(ptr, ptr)"),
+];
 
 /// Errors produced while lowering HIR to LLVM IR text.
 #[derive(Debug, Error)]
@@ -65,6 +95,7 @@ pub fn lower_module(module: &Module) -> Result<String, LowerError> {
         function_sigs,
         adt_defs,
         extern_decls: Vec::new(),
+        runtime: HashSet::new(),
     };
     let mut function_bodies = String::new();
 
@@ -94,71 +125,18 @@ pub fn lower_module(module: &Module) -> Result<String, LowerError> {
         ));
     }
 
-    // Format strings backing the `print` intrinsic: printf("%s"/"%lld"/"%f", v)
-    // rather than printf(v) directly, so a literal containing '%' can never
-    // be misinterpreted as a format specifier.
-    for (global, spec) in [(".fmt.s", "%s"), (".fmt.i64", "%lld"), (".fmt.f64", "%f")] {
-        let (escaped, len) = escape_llvm_string(spec);
-        out.push_str(&format!(
-            "@{global} = private unnamed_addr constant [{len} x i8] c\"{escaped}\"\n"
-        ));
-    }
-
     for (name, escaped, len) in &ctx.string_constants {
         out.push_str(&format!(
             "@{name} = private unnamed_addr constant [{len} x i8] c\"{escaped}\"\n"
         ));
     }
 
-    out.push_str("\ndeclare i32 @printf(ptr, ...)\n");
-    // Used only for the array-index bounds trap -- `noreturn` lets LLVM
-    // treat the block after a call to it as genuinely unreachable.
-    out.push_str("declare void @abort() noreturn\n");
-    // Backs `main`'s own CLI-argument-count validation error path (below),
-    // unconditional in every module regardless of content. Deliberately
-    // `_exit`, not the ordinary libc `exit` -- `exit` is no longer a
-    // compiler-reserved name (SPEC.md "Native Primitives, Part 4a": it's
-    // an ordinary naturalc function `lib/std/process.nir` exports), so a
-    // module importing it would `declare @exit` with its own signature;
-    // using a different native symbol here means the two declarations of
-    // the *naturalc* name "exit" (this internal one, and any user
-    // `imports`) never collide, even in the same module.
-    out.push_str("declare void @_exit(i32) noreturn\n");
-    // Backs `main`'s CLI-argument parsing for i64/f64-typed params.
-    out.push_str("declare i64 @strtoll(ptr, ptr, i32)\n");
-    out.push_str("declare double @strtod(ptr, ptr)\n");
-    // Backs `main`'s CLI-argument validation error messages. `dprintf(fd,
-    // ...)` writes formatted output straight to a file descriptor (2 =
-    // stderr here) -- unlike `fprintf(stderr, ...)`, it needs no directly
-    // linked `stderr` symbol, which differs between glibc (`stderr`) and
-    // Darwin/BSD libc (`__stderrp`); it's POSIX and variadic exactly like
-    // the already-declared `printf`, reusing the same format-string-
-    // constant machinery.
-    out.push_str("declare i32 @dprintf(i32, ptr, ...)\n");
-    // Backs `str` comparison (`Eq`..`Ge`): content/lexicographic comparison
-    // of the two null-terminated buffers, the same semantics as Rust's
-    // `str` `PartialEq`/`PartialOrd`.
-    out.push_str("declare i32 @strcmp(ptr, ptr)\n");
-    // Backs `box` -- the only heap allocation in the language. Emitted
-    // only when the module actually uses `box` -- several existing tests
-    // assert "no malloc anywhere in the IR" as their proof that arrays/
-    // structs/ADTs-without-`box` never heap-allocate, so an unconditional
-    // declaration would make that assertion meaningless.
-    if module_uses_box(module) || module_uses_alloc(module) || module_uses_concat(module) {
-        out.push_str("declare ptr @malloc(i64)\n");
-    }
-    // Backs the `free` intrinsic (SPEC.md "Memory Control", resolving
-    // Open Question 6). Emitted only when the module actually calls
-    // `free`, same rationale as `malloc`'s gating above.
-    if module_uses_dealloc(module) {
-        out.push_str("declare void @free(ptr)\n");
-    }
-    // Backs `BinOp::Concat`'s real materialization -- `strlen` sizes the
-    // destination buffer, `strcpy`/`strcat` build the result.
-    if module_uses_concat(module) {
-        out.push_str("declare i64 @strlen(ptr)\n");
-        out.push_str("declare ptr @strcpy(ptr, ptr)\n");
-        out.push_str("declare ptr @strcat(ptr, ptr)\n");
+    out.push('\n');
+    for (symbol, decl) in RUNTIME_DECLS {
+        if ctx.runtime.contains(symbol) {
+            out.push_str(decl);
+            out.push('\n');
+        }
     }
 
     // One `declare` per distinct native symbol reached via `Expr::Extern`
@@ -227,9 +205,17 @@ struct LowerCtx {
     /// truly variadic C function (fixed-prototype-prefix + trailing
     /// `...`) differs from a plain fixed-arity call.
     extern_decls: Vec<(String, Vec<Ty>, Ty, bool)>,
+    /// [`RUNTIME_DECLS`] symbols the emitted bodies call.
+    runtime: HashSet<&'static str>,
 }
 
 impl LowerCtx {
+    /// Records that the module calls the [`RUNTIME_DECLS`] function `symbol`.
+    fn need(&mut self, symbol: &'static str) {
+        debug_assert!(RUNTIME_DECLS.iter().any(|(s, _)| *s == symbol));
+        self.runtime.insert(symbol);
+    }
+
     fn intern_string(&mut self, value: &str) -> String {
         let id = self.string_constants.len();
         let name = format!(".str.{id}");
@@ -447,6 +433,8 @@ fn lower_main_cli_args(
         "  br i1 {argc_matches}, label %{argc_ok_label}, label %{argc_err_label}"
     ));
 
+    ctx.need("dprintf");
+    ctx.need("_exit");
     instructions.push(format!("{argc_err_label}:"));
     let actual_args = next_reg(reg);
     instructions.push(format!("  {actual_args} = sub i32 %.argc, 1"));
@@ -476,6 +464,7 @@ fn lower_main_cli_args(
                 let endptr_slot = next_reg(reg);
                 instructions.push(format!("  {endptr_slot} = alloca ptr"));
                 let val = next_reg(reg);
+                ctx.need("strtoll");
                 instructions.push(format!(
                     "  {val} = call i64 @strtoll(ptr {arg_str}, ptr {endptr_slot}, i32 10)"
                 ));
@@ -495,6 +484,7 @@ fn lower_main_cli_args(
                 let endptr_slot = next_reg(reg);
                 instructions.push(format!("  {endptr_slot} = alloca ptr"));
                 let val = next_reg(reg);
+                ctx.need("strtod");
                 instructions.push(format!(
                     "  {val} = call double @strtod(ptr {arg_str}, ptr {endptr_slot})"
                 ));
@@ -742,6 +732,7 @@ fn lower_stmt_expr(
                 )));
             }
             let ptr_operand = lower_expr(&args[0], ctx, instructions, reg, locals)?;
+            ctx.need("free");
             if args[0].ty() == Ty::Ptr {
                 // A raw `Ty::Ptr` (from `Expr::Alloc`) never had a header
                 // word written -- there is nothing to check, so this calls
@@ -753,7 +744,7 @@ fn lower_stmt_expr(
                 instructions.push(format!("  call void @free(ptr {ptr_operand})"));
                 return Ok(false);
             }
-            let header_ptr = emit_liveness_check(&ptr_operand, instructions, reg);
+            let header_ptr = emit_liveness_check(&ptr_operand, ctx, instructions, reg);
             // Mark freed before handing the block back to libc's `free` --
             // a later `Unbox`/`free` on this same pointer must trap, not
             // silently corrupt memory.
@@ -914,14 +905,15 @@ fn lower_expr(
             let l = lower_expr(lhs, ctx, instructions, reg, locals)?;
             let r = lower_expr(rhs, ctx, instructions, reg, locals)?;
             if *op == BinOp::Concat {
-                return Ok(lower_concat(&l, &r, instructions, reg));
+                return Ok(lower_concat(&l, &r, ctx, instructions, reg));
             }
             if lhs.ty() == Ty::Str {
+                ctx.need("strcmp");
                 return lower_str_comparison(*op, &l, &r, instructions, reg);
             }
             let instr = binary_instruction(*op, &lhs.ty(), &l, &r)?;
             if matches!(op, BinOp::Div | BinOp::Rem) && matches!(lhs.ty(), Ty::I64 | Ty::Byte) {
-                emit_division_check(&l, &r, rhs, instructions, reg)?;
+                emit_division_check(&l, &r, rhs, ctx, instructions, reg)?;
             }
             let dest = next_reg(reg);
             instructions.push(format!("  {dest} = {instr}"));
@@ -1014,7 +1006,7 @@ fn lower_expr(
             ));
             let in_bounds = next_reg(reg);
             instructions.push(format!("  {in_bounds} = and i1 {above_zero}, {below_len}"));
-            emit_trap_unless(&in_bounds, "index", instructions, reg);
+            emit_trap_unless(&in_bounds, "index", ctx, instructions, reg);
 
             let elem_ptr = next_reg(reg);
             instructions.push(format!(
@@ -1142,7 +1134,7 @@ fn lower_expr(
             instructions.push(format!(
                 "  {tag_matches} = icmp eq i32 {tag}, {variant_index}"
             ));
-            emit_trap_unless(&tag_matches, "adt_field", instructions, reg);
+            emit_trap_unless(&tag_matches, "adt_field", ctx, instructions, reg);
 
             let payload_ptr = adt_payload_ptr(&adt_llvm_ty, &temp_ptr, instructions, reg);
             let field_ptr = next_reg(reg);
@@ -1173,6 +1165,7 @@ fn lower_expr(
             let alloc_size = checked_layout_add(size, 8, "sizing a box allocation's header")?;
             let value_operand = lower_expr(value, ctx, instructions, reg, locals)?;
             let raw = next_reg(reg);
+            ctx.need("malloc");
             instructions.push(format!("  {raw} = call ptr @malloc(i64 {alloc_size})"));
             instructions.push(format!("  store i64 1, ptr {raw}"));
             let ptr = next_reg(reg);
@@ -1184,7 +1177,7 @@ fn lower_expr(
         }
         Expr::Unbox { value, ty } => {
             let ptr_operand = lower_expr(value, ctx, instructions, reg, locals)?;
-            emit_liveness_check(&ptr_operand, instructions, reg);
+            emit_liveness_check(&ptr_operand, ctx, instructions, reg);
             let inner_llvm_ty = map_ty(ty)?;
             let dest = next_reg(reg);
             instructions.push(format!(
@@ -1228,6 +1221,7 @@ fn lower_expr(
         Expr::Alloc { size, .. } => {
             let size_operand = lower_expr(size, ctx, instructions, reg, locals)?;
             let dest = next_reg(reg);
+            ctx.need("malloc");
             instructions.push(format!("  {dest} = call ptr @malloc(i64 {size_operand})"));
             Ok(dest)
         }
@@ -1348,7 +1342,14 @@ fn lower_ptr_offset(
 
 /// Branches on the `i1` `ok`: false calls `abort()`, true falls through into
 /// a fresh `{name}.ok.N` block. The one shape of every runtime check here.
-fn emit_trap_unless(ok: &str, name: &str, instructions: &mut Vec<String>, reg: &mut usize) {
+fn emit_trap_unless(
+    ok: &str,
+    name: &str,
+    ctx: &mut LowerCtx,
+    instructions: &mut Vec<String>,
+    reg: &mut usize,
+) {
+    ctx.need("abort");
     let id = next_id(reg);
     instructions.push(format!(
         "  br i1 {ok}, label %{name}.ok.{id}, label %{name}.trap.{id}"
@@ -1366,6 +1367,7 @@ fn emit_division_check(
     l: &str,
     r: &str,
     rhs: &Expr,
+    ctx: &mut LowerCtx,
     instructions: &mut Vec<String>,
     reg: &mut usize,
 ) -> Result<(), LowerError> {
@@ -1389,7 +1391,7 @@ fn emit_division_check(
     let not_minus_one = emit(format!("icmp ne {llvm_ty} {r}, -1"));
     let no_overflow = emit(format!("or i1 {not_min}, {not_minus_one}"));
     let ok = emit(format!("and i1 {non_zero}, {no_overflow}"));
-    emit_trap_unless(&ok, "div", instructions, reg);
+    emit_trap_unless(&ok, "div", ctx, instructions, reg);
     Ok(())
 }
 
@@ -1401,6 +1403,7 @@ fn emit_division_check(
 /// both `Unbox` and `free`'s lowering (`lower_stmt_expr`).
 fn emit_liveness_check(
     ptr_operand: &str,
+    ctx: &mut LowerCtx,
     instructions: &mut Vec<String>,
     reg: &mut usize,
 ) -> String {
@@ -1412,7 +1415,7 @@ fn emit_liveness_check(
     instructions.push(format!("  {live} = load i64, ptr {header_ptr}"));
     let is_live = next_reg(reg);
     instructions.push(format!("  {is_live} = icmp eq i64 {live}, 1"));
-    emit_trap_unless(&is_live, "box_live", instructions, reg);
+    emit_trap_unless(&is_live, "box_live", ctx, instructions, reg);
     header_ptr
 }
 
@@ -1492,7 +1495,16 @@ fn lower_str_comparison(
 /// usable anywhere. Infallible (unlike `lower_str_comparison`, `Concat`
 /// has no other operator to reject here -- `hir::validate` already
 /// guarantees both operands are `str`).
-fn lower_concat(l: &str, r: &str, instructions: &mut Vec<String>, reg: &mut usize) -> String {
+fn lower_concat(
+    l: &str,
+    r: &str,
+    ctx: &mut LowerCtx,
+    instructions: &mut Vec<String>,
+    reg: &mut usize,
+) -> String {
+    for symbol in ["strlen", "malloc", "strcpy", "strcat"] {
+        ctx.need(symbol);
+    }
     let len_l = next_reg(reg);
     instructions.push(format!("  {len_l} = call i64 @strlen(ptr {l})"));
     let len_r = next_reg(reg);
@@ -1584,234 +1596,6 @@ fn next_id(reg: &mut usize) -> usize {
 /// dot (never part of a HIR identifier) is what makes a clash impossible.
 fn next_reg(reg: &mut usize) -> String {
     format!("%t.{}", next_id(reg))
-}
-
-/// Whether any function body in `module` contains an `Expr::Alloc` --
-/// used, alongside `module_uses_box`, to decide whether `malloc` needs
-/// declaring at all (see `lower_module`; SPEC.md "Native Primitives,
-/// Part 2"). Kept as its own named gate rather than folded into
-/// `module_uses_box`'s meaning, since `box` and raw `alloc` are
-/// different features that happen to share `malloc` as an implementation
-/// detail.
-fn module_uses_alloc(module: &Module) -> bool {
-    module
-        .functions
-        .iter()
-        .any(|f| f.body.iter().any(stmt_uses_alloc))
-}
-
-fn stmt_uses_alloc(stmt: &Stmt) -> bool {
-    match stmt {
-        Stmt::Expr { expr } | Stmt::Let { value: expr, .. } | Stmt::Assign { value: expr, .. } => {
-            expr_uses_alloc(expr)
-        }
-        Stmt::Defer { expr } => expr_uses_alloc(expr),
-        Stmt::Return { value: Some(expr) } => expr_uses_alloc(expr),
-        Stmt::Return { value: None } | Stmt::Label { .. } | Stmt::Jump { .. } => false,
-        Stmt::CondJump { cond, .. } => expr_uses_alloc(cond),
-        Stmt::Store { ptr, offset, value } => {
-            expr_uses_alloc(ptr) || expr_uses_alloc(offset) || expr_uses_alloc(value)
-        }
-    }
-}
-
-fn expr_uses_alloc(expr: &Expr) -> bool {
-    match expr {
-        Expr::Alloc { .. } => true,
-        Expr::IntLit { .. }
-        | Expr::FloatLit { .. }
-        | Expr::BoolLit { .. }
-        | Expr::StrLit { .. }
-        | Expr::Var { .. } => false,
-        Expr::Call { args, .. } | Expr::ArrayLit { elements: args, .. } => {
-            args.iter().any(expr_uses_alloc)
-        }
-        Expr::Extern {
-            args,
-            variadic_args,
-            ..
-        } => args.iter().chain(variadic_args.iter()).any(expr_uses_alloc),
-        Expr::Binary { lhs, rhs, .. } => expr_uses_alloc(lhs) || expr_uses_alloc(rhs),
-        Expr::Unary { value, .. } => expr_uses_alloc(value),
-        Expr::Index { array, index, .. } => expr_uses_alloc(array) || expr_uses_alloc(index),
-        Expr::AdtLit { fields, .. } => fields.iter().any(|f| expr_uses_alloc(&f.value)),
-        Expr::AdtTag { value, .. }
-        | Expr::AdtField { value, .. }
-        | Expr::Unbox { value, .. }
-        | Expr::Box { value, .. } => expr_uses_alloc(value),
-        Expr::Load { ptr, offset, .. } => expr_uses_alloc(ptr) || expr_uses_alloc(offset),
-        Expr::Cast { value, .. } => expr_uses_alloc(value),
-    }
-}
-
-/// Whether any function body in `module` contains a `box` expression
-/// anywhere in its expression trees -- used to decide whether `malloc`
-/// needs declaring at all (see `lower_module`).
-fn module_uses_box(module: &Module) -> bool {
-    module
-        .functions
-        .iter()
-        .any(|f| f.body.iter().any(stmt_uses_box))
-}
-
-/// Whether any function body in `module` calls the `free` intrinsic --
-/// used to decide whether `free` needs declaring at all (see
-/// `lower_module`), same gating rationale as `module_uses_box`/`malloc`.
-fn module_uses_dealloc(module: &Module) -> bool {
-    module
-        .functions
-        .iter()
-        .any(|f| f.body.iter().any(stmt_uses_free))
-}
-
-fn stmt_uses_free(stmt: &Stmt) -> bool {
-    match stmt {
-        Stmt::Expr { expr } | Stmt::Let { value: expr, .. } | Stmt::Assign { value: expr, .. } => {
-            expr_uses_dealloc(expr)
-        }
-        Stmt::Defer { expr } => expr_uses_dealloc(expr),
-        Stmt::Return { value: Some(expr) } => expr_uses_dealloc(expr),
-        Stmt::Return { value: None } | Stmt::Label { .. } | Stmt::Jump { .. } => false,
-        Stmt::CondJump { cond, .. } => expr_uses_dealloc(cond),
-        Stmt::Store { ptr, offset, value } => {
-            expr_uses_dealloc(ptr) || expr_uses_dealloc(offset) || expr_uses_dealloc(value)
-        }
-    }
-}
-
-fn expr_uses_dealloc(expr: &Expr) -> bool {
-    match expr {
-        Expr::Call { callee, args, .. } => {
-            callee == DEALLOC_INTRINSIC || args.iter().any(expr_uses_dealloc)
-        }
-        Expr::IntLit { .. }
-        | Expr::FloatLit { .. }
-        | Expr::BoolLit { .. }
-        | Expr::StrLit { .. }
-        | Expr::Var { .. } => false,
-        Expr::ArrayLit { elements: args, .. } => args.iter().any(expr_uses_dealloc),
-        Expr::Extern {
-            args,
-            variadic_args,
-            ..
-        } => args
-            .iter()
-            .chain(variadic_args.iter())
-            .any(expr_uses_dealloc),
-        Expr::Binary { lhs, rhs, .. } => expr_uses_dealloc(lhs) || expr_uses_dealloc(rhs),
-        Expr::Unary { value, .. } => expr_uses_dealloc(value),
-        Expr::Index { array, index, .. } => expr_uses_dealloc(array) || expr_uses_dealloc(index),
-        Expr::AdtLit { fields, .. } => fields.iter().any(|f| expr_uses_dealloc(&f.value)),
-        Expr::AdtTag { value, .. }
-        | Expr::AdtField { value, .. }
-        | Expr::Unbox { value, .. }
-        | Expr::Box { value, .. } => expr_uses_dealloc(value),
-        Expr::Alloc { size, .. } => expr_uses_dealloc(size),
-        Expr::Load { ptr, offset, .. } => expr_uses_dealloc(ptr) || expr_uses_dealloc(offset),
-        Expr::Cast { value, .. } => expr_uses_dealloc(value),
-    }
-}
-
-/// Whether any function body in `module` uses `BinOp::Concat` -- gates
-/// `malloc`/`strlen`/`strcpy`/`strcat`'s declarations (see
-/// `lower_module`), same rationale and shape as `module_uses_dealloc`.
-fn module_uses_concat(module: &Module) -> bool {
-    module
-        .functions
-        .iter()
-        .any(|f| f.body.iter().any(stmt_uses_concat))
-}
-
-fn stmt_uses_concat(stmt: &Stmt) -> bool {
-    match stmt {
-        Stmt::Expr { expr } | Stmt::Let { value: expr, .. } | Stmt::Assign { value: expr, .. } => {
-            expr_uses_concat(expr)
-        }
-        Stmt::Defer { expr } => expr_uses_concat(expr),
-        Stmt::Return { value: Some(expr) } => expr_uses_concat(expr),
-        Stmt::Return { value: None } | Stmt::Label { .. } | Stmt::Jump { .. } => false,
-        Stmt::CondJump { cond, .. } => expr_uses_concat(cond),
-        Stmt::Store { ptr, offset, value } => {
-            expr_uses_concat(ptr) || expr_uses_concat(offset) || expr_uses_concat(value)
-        }
-    }
-}
-
-fn expr_uses_concat(expr: &Expr) -> bool {
-    match expr {
-        Expr::Call { args, .. } => args.iter().any(expr_uses_concat),
-        Expr::IntLit { .. }
-        | Expr::FloatLit { .. }
-        | Expr::BoolLit { .. }
-        | Expr::StrLit { .. }
-        | Expr::Var { .. } => false,
-        Expr::ArrayLit { elements: args, .. } => args.iter().any(expr_uses_concat),
-        Expr::Extern {
-            args,
-            variadic_args,
-            ..
-        } => args
-            .iter()
-            .chain(variadic_args.iter())
-            .any(expr_uses_concat),
-        Expr::Binary { op, lhs, rhs, .. } => {
-            *op == BinOp::Concat || expr_uses_concat(lhs) || expr_uses_concat(rhs)
-        }
-        Expr::Unary { value, .. } => expr_uses_concat(value),
-        Expr::Index { array, index, .. } => expr_uses_concat(array) || expr_uses_concat(index),
-        Expr::AdtLit { fields, .. } => fields.iter().any(|f| expr_uses_concat(&f.value)),
-        Expr::AdtTag { value, .. }
-        | Expr::AdtField { value, .. }
-        | Expr::Unbox { value, .. }
-        | Expr::Box { value, .. } => expr_uses_concat(value),
-        Expr::Alloc { size, .. } => expr_uses_concat(size),
-        Expr::Load { ptr, offset, .. } => expr_uses_concat(ptr) || expr_uses_concat(offset),
-        Expr::Cast { value, .. } => expr_uses_concat(value),
-    }
-}
-
-fn stmt_uses_box(stmt: &Stmt) -> bool {
-    match stmt {
-        Stmt::Expr { expr } | Stmt::Let { value: expr, .. } | Stmt::Assign { value: expr, .. } => {
-            expr_uses_box(expr)
-        }
-        Stmt::Defer { expr } => expr_uses_box(expr),
-        Stmt::Return { value: Some(expr) } => expr_uses_box(expr),
-        Stmt::Return { value: None } | Stmt::Label { .. } | Stmt::Jump { .. } => false,
-        Stmt::CondJump { cond, .. } => expr_uses_box(cond),
-        Stmt::Store { ptr, offset, value } => {
-            expr_uses_box(ptr) || expr_uses_box(offset) || expr_uses_box(value)
-        }
-    }
-}
-
-fn expr_uses_box(expr: &Expr) -> bool {
-    match expr {
-        Expr::Box { .. } => true,
-        Expr::IntLit { .. }
-        | Expr::FloatLit { .. }
-        | Expr::BoolLit { .. }
-        | Expr::StrLit { .. }
-        | Expr::Var { .. } => false,
-        Expr::Call { args, .. } | Expr::ArrayLit { elements: args, .. } => {
-            args.iter().any(expr_uses_box)
-        }
-        Expr::Extern {
-            args,
-            variadic_args,
-            ..
-        } => args.iter().chain(variadic_args.iter()).any(expr_uses_box),
-        Expr::Binary { lhs, rhs, .. } => expr_uses_box(lhs) || expr_uses_box(rhs),
-        Expr::Unary { value, .. } => expr_uses_box(value),
-        Expr::Index { array, index, .. } => expr_uses_box(array) || expr_uses_box(index),
-        Expr::AdtLit { fields, .. } => fields.iter().any(|f| expr_uses_box(&f.value)),
-        Expr::AdtTag { value, .. } | Expr::AdtField { value, .. } | Expr::Unbox { value, .. } => {
-            expr_uses_box(value)
-        }
-        Expr::Alloc { size, .. } => expr_uses_box(size),
-        Expr::Load { ptr, offset, .. } => expr_uses_box(ptr) || expr_uses_box(offset),
-        Expr::Cast { value, .. } => expr_uses_box(value),
-    }
 }
 
 /// The byte size of a value of type `ty` when packed into an ADT's raw
@@ -2126,6 +1910,22 @@ mod tests {
         assert!(ir.contains("call void @abort()"));
         assert!(ir.contains("store i64 0, ptr"));
         assert!(ir.contains("call void @free(ptr"));
+    }
+
+    #[test]
+    fn a_runtime_function_is_declared_only_when_the_module_calls_it() {
+        let ir = lower_module(&fixture_module("hello_world.nir")).unwrap();
+        for (_, declaration) in RUNTIME_DECLS {
+            assert!(!ir.contains(declaration), "{declaration}");
+        }
+        let ir = lower_module(&fixture_module("concat_stored_in_a_let.nir")).unwrap();
+        for symbol in ["malloc", "strlen", "strcpy", "strcat"] {
+            let declared = RUNTIME_DECLS
+                .iter()
+                .any(|(s, d)| *s == symbol && ir.contains(d));
+            assert!(declared, "{symbol}");
+        }
+        assert!(!ir.contains("@free"));
     }
 
     #[test]
