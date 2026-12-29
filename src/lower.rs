@@ -312,6 +312,26 @@ fn lower_function(
             .join(", ")
     };
 
+    // Every `let` gets its slot up front (names are unique per function),
+    // zero-initialized, so the slot is defined on every path: a `return` can
+    // lower a later `defer` that reads it, and a `let` skipped by a jump reads
+    // as zero. A `str` starts as "", not null. ponytail: `str`s nested inside
+    // arrays/ADTs still zero to null; fill them in if that ever bites.
+    for stmt in &function.body {
+        if let Stmt::Let { name, ty, .. } = stmt {
+            let llvm_ty = map_ty(ty)?;
+            let zero = if *ty == Ty::Str {
+                format!("@{}", ctx.intern_string(""))
+            } else {
+                "zeroinitializer".to_string()
+            };
+            let ptr_reg = next_reg(&mut reg);
+            instructions.push(format!("  {ptr_reg} = alloca {llvm_ty}"));
+            instructions.push(format!("  store {llvm_ty} {zero}, ptr {ptr_reg}"));
+            locals.insert(name.clone(), (ptr_reg, ty.clone()));
+        }
+    }
+
     // One hidden `i1` "reached" flag per `defer`, allocated up front and
     // initialized `false` -- set `true` when its `Stmt::Defer` actually
     // executes (see `lower_stmts`'s `Stmt::Defer` arm), checked before
@@ -342,7 +362,7 @@ fn lower_function(
         ctx,
         &mut instructions,
         &mut reg,
-        &mut locals,
+        &locals,
         &mut fn_state,
     )?;
 
@@ -573,10 +593,9 @@ fn lower_cli_parse_check(
 /// `Label` or the end of the body, so `block_open` is never `false` when a
 /// non-`Label` statement is reached.
 ///
-/// `locals` is shared (not cloned) — there is no nested scope left to
-/// clone; `hir::validate`'s scoping rules are its own concern, not
-/// re-derived here (the same division of responsibility already used for
-/// type-checking).
+/// `locals` already holds every param and `let` slot (see `lower_function`);
+/// `hir::validate`'s scoping rules are its own concern, not re-derived here
+/// (the same division of responsibility already used for type-checking).
 /// Per-function bookkeeping threaded through `lower_stmts` -- grouped into
 /// one struct purely to keep `lower_stmts`'s own argument count small;
 /// `is_entry`/`ret_ty` govern `Stmt::Return`'s lowering, `defer_registry`/
@@ -594,7 +613,7 @@ fn lower_stmts(
     ctx: &mut LowerCtx,
     instructions: &mut Vec<String>,
     reg: &mut usize,
-    locals: &mut Locals,
+    locals: &Locals,
     fn_state: &mut FnLowerState,
 ) -> Result<bool, LowerError> {
     let mut block_open = true;
@@ -673,15 +692,8 @@ fn lower_stmts(
                 instructions.push(format!("  store i1 1, ptr {flag}"));
                 *fn_state.defer_index += 1;
             }
-            Stmt::Let { name, ty, value } => {
-                let operand = lower_expr(value, ctx, instructions, reg, locals)?;
-                let llvm_ty = map_ty(ty)?;
-                let ptr_reg = next_reg(reg);
-                instructions.push(format!("  {ptr_reg} = alloca {llvm_ty}"));
-                instructions.push(format!("  store {llvm_ty} {operand}, ptr {ptr_reg}"));
-                locals.insert(name.clone(), (ptr_reg, ty.clone()));
-            }
-            Stmt::Assign { name, value } => {
+            // A `let`'s slot already exists (see `lower_function`).
+            Stmt::Let { name, value, .. } | Stmt::Assign { name, value } => {
                 let operand = lower_expr(value, ctx, instructions, reg, locals)?;
                 let (ptr_reg, ty) = locals.get(name).cloned().ok_or_else(|| {
                     LowerError::Unsupported(format!(

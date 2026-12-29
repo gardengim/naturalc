@@ -960,3 +960,30 @@ fn a_long_loop_with_a_let_and_an_index_does_not_grow_the_stack() {
     assert_eq!(stdout, "1999999\n");
     assert_eq!(code, 0);
 }
+
+#[test]
+fn a_return_before_a_later_defer_lowers_and_skips_it() {
+    let Some((stdout, code)) = compile_and_run("early_return_before_defer.nir") else {
+        return;
+    };
+    assert_eq!(stdout, "early\n");
+    assert_eq!(code, 0);
+}
+
+#[test]
+fn a_let_in_one_branch_is_readable_after_the_join() {
+    let Some((stdout, code)) = compile_and_run("let_in_branch.nir") else {
+        return;
+    };
+    assert_eq!(stdout, "7\n");
+    assert_eq!(code, 0);
+}
+
+#[test]
+fn a_str_let_the_taken_path_skipped_reads_as_empty() {
+    let Some((stdout, code)) = compile_and_run("let_skipped_str_is_empty.nir") else {
+        return;
+    };
+    assert_eq!(stdout, "[]\n");
+    assert_eq!(code, 0);
+}
