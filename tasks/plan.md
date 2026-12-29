@@ -4646,56 +4646,67 @@ garbage at runtime. `Ty` gains a `Display` spelled as HIR JSON.
 
 ## Task 91: back-end correctness (`src/lower.rs`, `tests/e2e_backend.rs`)
 
-- [ ] Loops don't grow the stack: every `alloca` lives in the entry block
+- [x] Loops don't grow the stack: every `alloca` lives in the entry block
       (1M-iteration loops with an index or a `let` segfaulted)
-- [ ] Every `let` slot is allocated and zero-initialized up front, so a
+- [x] Every `let` slot is allocated and zero-initialized up front, so a
       `return` before a later `defer` lowers, and a `let` in one branch read
       after the join is defined instead of an LLVM verifier failure. No
       dominance analysis (still "ask first")
-- [ ] A label named like a register (`t0`) compiles
-- [ ] `div`/`rem` by zero, and `MIN / -1`, trap instead of being LLVM UB
-- [ ] `and`/`or` short-circuit (`i < len and a[i] == x` aborted)
-- [ ] `f64` `ne` is true for NaN; `f64` -> int casts saturate, never poison
-- [ ] A user function or `extern` sharing a runtime symbol's name compiles
-- [ ] The four `module_uses_*` walkers are replaced by one simpler check
+- [x] A label named like a register (`t0`) compiles
+- [x] `div`/`rem` by zero, and `MIN / -1`, trap instead of being LLVM UB
+- [x] `and`/`or` short-circuit (`i < len and a[i] == x` aborted)
+- [x] `f64` `ne` is true for NaN; `f64` -> int casts saturate, never poison
+- [x] A user function or `extern` sharing a runtime symbol's name compiles
+- [x] The four `module_uses_*` walkers are replaced by one simpler check
+- [x] A return value is evaluated before the defers run; freed-box traps
+      survive `-O2`; ADT sizes include tail padding (found while fixing)
+- [x] An export that would take over another module's native call is
+      rejected (checked in `pipeline.rs`, which sees every module)
 
 ## Task 92: every validation error at once (`src/hir.rs`, `tests/hir_validate.rs`)
 
 The repair loop allows two attempts, and `validate` stopped at the first
 error, so a reply with three mistakes could never be repaired.
 
-- [ ] `validate` reports every independent error (capped), one per line,
+- [x] `validate` reports every independent error (capped), one per line,
       without cascades from one bad declaration
-- [ ] A schema error names the function, statement, and field at fault
-- [ ] Types in messages are spelled as HIR JSON
-- [ ] Reserved names apply only where they collide (a local named `entry`
+- [x] A schema error names the function, statement, and field at fault
+- [x] Types in messages are spelled as HIR JSON
+- [x] Reserved names apply only where they collide (a local named `entry`
       was rejected)
-- [ ] Bad `extern` symbols and calls to `main` are rejected here, not by
+- [x] Bad `extern` symbols and calls to `main` are rejected here, not by
       `clang`
 
 ## Task 93: repair more, waste less (`src/pipeline.rs`, `src/frontend/`, `src/main.rs`)
 
-- [ ] A linkage mismatch after Pass 1 or Pass 2 goes back to the file at
+- [x] A linkage mismatch after Pass 1 or Pass 2 goes back to the file at
       fault within the existing repair budget (was an immediate failure)
-- [ ] An error diagnostic in Pass 1 stops before Pass 2 spends tokens
-- [ ] A repaired module is re-checked against its own skeleton and linkage
+- [x] An error diagnostic in Pass 1 stops before Pass 2 spends tokens
+- [x] A repaired module is re-checked against its own skeleton and linkage
       before lowering
-- [ ] Usage counts replies that were rejected
-- [ ] An unresolved stdlib import names the `lib/std/*.nir` file to pass
-- [ ] Hand-written `.nir` failures don't claim repair attempts happened
+- [x] Usage counts replies that were rejected
+- [x] An unresolved stdlib import names the `lib/std/*.nir` file to pass
+- [x] Hand-written `.nir` failures don't claim repair attempts happened
 
 ## Task 94: ready-to-run live evaluation + docs (`scripts/`, `docs/`, `examples/`, `readme.md`, `FEATURES.md`)
 
-- [ ] `scripts/eval.py` runs every `*.expect.json` case and reports
+- [x] `scripts/eval.py` runs every `*.expect.json` case and reports
       pass/fail, repairs, tokens, and time (user-run; needs a key)
-- [ ] Expectations exist for the examples that lacked them
-- [ ] README commands actually work (they omitted the standard library)
-- [ ] `FEATURES.md` matches the compiler
+- [x] Expectations exist for the examples that lacked them
+- [x] README commands actually work (they omitted the standard library)
+- [x] `FEATURES.md` matches the compiler
+
+## Left open after Phase 24
+
+- A `str` inside an array or ADT, or a `box`/`ptr`, is null if a jump skipped
+  its `let`; reading it crashes. Fixing it needs dominance analysis (ask first).
+- `bool` passed to C is not promoted to `int`; no wrong output observed.
+- A Pass 2 linkage repair that drops `main` is not retried.
 
 ## Checkpoint AI: Phase 24 complete
 
-- [ ] `cargo test` offline-green, clippy and fmt clean
-- [ ] Every reproduced defect has a regression test
+- [x] `cargo test` offline-green, clippy and fmt clean
+- [x] Every reproduced defect has a regression test
 
 ## Risks and Mitigations
 

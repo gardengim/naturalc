@@ -400,9 +400,9 @@ Offline-provable work only; `SYSTEM_PROMPT` untouched. Details and
 acceptance criteria per task: `tasks/plan.md`.
 
 - [x] Task 90: linkage issues as data + cross-module ADT layout check (S)
-- [ ] Task 91: back-end correctness (L) -- depends on Task 90
-- [ ] Task 92: report every validation error at once (M) -- depends on Task 90
-- [ ] Task 93: linkage repair, early stop, honest usage (M) -- depends on Task 90
-- [ ] Task 94: evaluation script, expectations, docs (M)
-- [ ] **Checkpoint AI:** offline-green; clippy + fmt clean; every
+- [x] Task 91: back-end correctness (L) -- depends on Task 90
+- [x] Task 92: report every validation error at once (M) -- depends on Task 90
+- [x] Task 93: linkage repair, early stop, honest usage (M) -- depends on Task 90
+- [x] Task 94: evaluation script, expectations, docs (M)
+- [x] **Checkpoint AI:** offline-green; clippy + fmt clean; every
       reproduced defect has a regression test

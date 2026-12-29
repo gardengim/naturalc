@@ -29,13 +29,13 @@ For the full contract and rationale behind each row, see `SPEC.md`.
 
 | Operator | Support |
 |---|---|
-| Arithmetic: `+ - * / %` | ✅ `i64`/`f64`, no implicit coercion between them |
+| Arithmetic: `+ - * / %` | ✅ `i64`/`f64`, no implicit coercion between them; integer `/` and `%` by zero (and `MIN / -1`) abort |
 | Comparison: `== != < <= > >=` | ✅ `i64`/`f64`/`str` (`str` is content/lexicographic) |
 | Boolean: `&& \|\|` | ✅ short-circuiting |
 | Unary negation (`-x`) | ✅ `i64`/`f64` |
 | Unary not (`!x`) | ✅ `bool` |
 | String concatenation | ✅ anywhere a `str` is allowed |
-| Numeric conversion (`cast`) | ✅ explicit, between `i64`/`f64`/`byte` |
+| Numeric conversion (`cast`) | ✅ explicit, between `i64`/`f64`/`byte`; `f64` to integer saturates, NaN becomes 0 |
 | Bitwise (`& \| ^ << >>`, bitwise-not) | ❌ |
 
 ### Control flow
