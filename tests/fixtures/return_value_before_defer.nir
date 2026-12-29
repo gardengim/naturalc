@@ -1,0 +1,137 @@
+{
+  "name": "return_value_before_defer",
+  "exports": [],
+  "imports": [
+    {
+      "name": "print",
+      "params": [
+        "str"
+      ],
+      "ret_ty": "unit"
+    },
+    {
+      "name": "int_to_str",
+      "params": [
+        "i64"
+      ],
+      "ret_ty": "str"
+    }
+  ],
+  "adts": [],
+  "functions": [
+    {
+      "name": "get",
+      "params": [],
+      "ret_ty": "i64",
+      "body": [
+        {
+          "kind": "let",
+          "name": "p",
+          "ty": {
+            "box": "i64"
+          },
+          "value": {
+            "kind": "box",
+            "value": {
+              "kind": "int_lit",
+              "value": 41,
+              "ty": "i64"
+            },
+            "ty": {
+              "box": "i64"
+            }
+          }
+        },
+        {
+          "kind": "defer",
+          "expr": {
+            "kind": "call",
+            "callee": "dealloc",
+            "args": [
+              {
+                "kind": "var",
+                "name": "p",
+                "ty": {
+                  "box": "i64"
+                }
+              }
+            ],
+            "ty": "unit"
+          }
+        },
+        {
+          "kind": "return",
+          "value": {
+            "kind": "binary",
+            "op": "add",
+            "lhs": {
+              "kind": "unbox",
+              "value": {
+                "kind": "var",
+                "name": "p",
+                "ty": {
+                  "box": "i64"
+                }
+              },
+              "ty": "i64"
+            },
+            "rhs": {
+              "kind": "int_lit",
+              "value": 1,
+              "ty": "i64"
+            },
+            "ty": "i64"
+          }
+        }
+      ]
+    },
+    {
+      "name": "main",
+      "params": [],
+      "ret_ty": "i64",
+      "body": [
+        {
+          "kind": "expr",
+          "expr": {
+            "kind": "call",
+            "callee": "print",
+            "args": [
+              {
+                "kind": "binary",
+                "op": "concat",
+                "lhs": {
+                  "kind": "call",
+                  "callee": "int_to_str",
+                  "args": [
+                    {
+                      "kind": "call",
+                      "callee": "get",
+                      "args": [],
+                      "ty": "i64"
+                    }
+                  ],
+                  "ty": "str"
+                },
+                "rhs": {
+                  "kind": "str_lit",
+                  "value": "\n",
+                  "ty": "str"
+                },
+                "ty": "str"
+              }
+            ],
+            "ty": "unit"
+          }
+        },
+        {
+          "kind": "return",
+          "value": {
+            "kind": "int_lit",
+            "value": 0,
+            "ty": "i64"
+          }
+        }
+      ]
+    }
+  ]
+}

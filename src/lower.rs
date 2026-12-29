@@ -14,11 +14,46 @@
 //! already rejects the one place such a value could otherwise land: a
 //! `let`/`assign` of type `unit`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use thiserror::Error;
 
 use crate::hir::{AdtDef, BinOp, DEALLOC_INTRINSIC, Expr, Function, Module, Stmt, Ty, UnaryOp};
+
+/// Every libc function the compiler itself calls, as `(symbol, declaration)`.
+/// A module declares only the ones its own lowering asked for
+/// ([`LowerCtx::need`]), so "no `@malloc` in the IR" stays a real proof that
+/// nothing heap-allocates.
+const RUNTIME_DECLS: &[(&str, &str)] = &[
+    // The runtime traps (bounds, ADT tag, freed box, integer division).
+    ("abort", "declare void @abort() noreturn"),
+    // `main`'s CLI-argument errors. Deliberately `_exit`, not libc `exit`:
+    // `exit` is an ordinary function `lib/std/process.nir` exports, and the
+    // two must not share a symbol.
+    ("_exit", "declare void @_exit(i32) noreturn"),
+    // `main`'s CLI-argument parsing for i64/f64 params.
+    ("strtoll", "declare i64 @strtoll(ptr, ptr, i32)"),
+    ("strtod", "declare double @strtod(ptr, ptr)"),
+    // `main`'s CLI-argument error messages. `dprintf(2, ...)` rather than
+    // `fprintf(stderr, ...)`: `stderr`'s symbol name differs between glibc
+    // and Darwin libc.
+    ("dprintf", "declare i32 @dprintf(i32, ptr, ...)"),
+    // `str` comparison.
+    ("strcmp", "declare i32 @strcmp(ptr, ptr)"),
+    // `box`, `alloc` and `concat` -- the only heap allocations.
+    ("malloc", "declare ptr @malloc(i64)"),
+    // The `dealloc` intrinsic.
+    ("free", "declare void @free(ptr)"),
+    // `concat`.
+    ("strlen", "declare i64 @strlen(ptr)"),
+    ("strcpy", "declare ptr @strcpy(ptr, ptr)"),
+    ("strcat", "declare ptr @strcat(ptr, ptr)"),
+    // `f64` -> integer casts.
+    (FPTOSI_I64, "declare i64 @llvm.fptosi.sat.i64.f64(double)"),
+    (FPTOSI_I8, "declare i8 @llvm.fptosi.sat.i8.f64(double)"),
+];
+const FPTOSI_I64: &str = "llvm.fptosi.sat.i64.f64";
+const FPTOSI_I8: &str = "llvm.fptosi.sat.i8.f64";
 
 /// Errors produced while lowering HIR to LLVM IR text.
 #[derive(Debug, Error)]
@@ -27,6 +62,12 @@ pub enum LowerError {
     Unsupported(String),
     #[error("aggregate layout overflow while {0}")]
     LayoutOverflow(String),
+    #[error(
+        "`{0}` is exported or imported under that name, but the module also calls a native \
+         function with the same symbol (an `extern`, or a libc function the compiler needs) -- \
+         rename the exported function"
+    )]
+    SymbolClash(String),
 }
 
 /// Lower a validated HIR [`Module`] to LLVM IR text (a `.ll` file body).
@@ -65,13 +106,32 @@ pub fn lower_module(module: &Module) -> Result<String, LowerError> {
         function_sigs,
         adt_defs,
         extern_decls: Vec::new(),
+        runtime: HashSet::new(),
+        local_fns: module
+            .functions
+            .iter()
+            .map(|f| f.name.clone())
+            .filter(|name| name != "main" && !module.exports.contains(name))
+            .collect(),
     };
     let mut function_bodies = String::new();
 
     for function in &module.functions {
-        let is_exported = module.exports.iter().any(|name| name == &function.name);
-        function_bodies.push_str(&lower_function(function, is_exported, &mut ctx)?);
+        function_bodies.push_str(&lower_function(function, &mut ctx)?);
         function_bodies.push('\n');
+    }
+
+    // Exported and imported names are link symbols spelled as written, so one
+    // can't share a name with a native function this module calls: there is
+    // only one `@symbol`. (Local functions are renamed -- `llvm_name`.)
+    for name in module
+        .exports
+        .iter()
+        .chain(module.imports.iter().map(|i| &i.name))
+    {
+        if ctx.calls_native(name) {
+            return Err(LowerError::SymbolClash(name.clone()));
+        }
     }
 
     let mut out = String::new();
@@ -94,71 +154,18 @@ pub fn lower_module(module: &Module) -> Result<String, LowerError> {
         ));
     }
 
-    // Format strings backing the `print` intrinsic: printf("%s"/"%lld"/"%f", v)
-    // rather than printf(v) directly, so a literal containing '%' can never
-    // be misinterpreted as a format specifier.
-    for (global, spec) in [(".fmt.s", "%s"), (".fmt.i64", "%lld"), (".fmt.f64", "%f")] {
-        let (escaped, len) = escape_llvm_string(spec);
-        out.push_str(&format!(
-            "@{global} = private unnamed_addr constant [{len} x i8] c\"{escaped}\"\n"
-        ));
-    }
-
     for (name, escaped, len) in &ctx.string_constants {
         out.push_str(&format!(
             "@{name} = private unnamed_addr constant [{len} x i8] c\"{escaped}\"\n"
         ));
     }
 
-    out.push_str("\ndeclare i32 @printf(ptr, ...)\n");
-    // Used only for the array-index bounds trap -- `noreturn` lets LLVM
-    // treat the block after a call to it as genuinely unreachable.
-    out.push_str("declare void @abort() noreturn\n");
-    // Backs `main`'s own CLI-argument-count validation error path (below),
-    // unconditional in every module regardless of content. Deliberately
-    // `_exit`, not the ordinary libc `exit` -- `exit` is no longer a
-    // compiler-reserved name (SPEC.md "Native Primitives, Part 4a": it's
-    // an ordinary naturalc function `lib/std/process.nir` exports), so a
-    // module importing it would `declare @exit` with its own signature;
-    // using a different native symbol here means the two declarations of
-    // the *naturalc* name "exit" (this internal one, and any user
-    // `imports`) never collide, even in the same module.
-    out.push_str("declare void @_exit(i32) noreturn\n");
-    // Backs `main`'s CLI-argument parsing for i64/f64-typed params.
-    out.push_str("declare i64 @strtoll(ptr, ptr, i32)\n");
-    out.push_str("declare double @strtod(ptr, ptr)\n");
-    // Backs `main`'s CLI-argument validation error messages. `dprintf(fd,
-    // ...)` writes formatted output straight to a file descriptor (2 =
-    // stderr here) -- unlike `fprintf(stderr, ...)`, it needs no directly
-    // linked `stderr` symbol, which differs between glibc (`stderr`) and
-    // Darwin/BSD libc (`__stderrp`); it's POSIX and variadic exactly like
-    // the already-declared `printf`, reusing the same format-string-
-    // constant machinery.
-    out.push_str("declare i32 @dprintf(i32, ptr, ...)\n");
-    // Backs `str` comparison (`Eq`..`Ge`): content/lexicographic comparison
-    // of the two null-terminated buffers, the same semantics as Rust's
-    // `str` `PartialEq`/`PartialOrd`.
-    out.push_str("declare i32 @strcmp(ptr, ptr)\n");
-    // Backs `box` -- the only heap allocation in the language. Emitted
-    // only when the module actually uses `box` -- several existing tests
-    // assert "no malloc anywhere in the IR" as their proof that arrays/
-    // structs/ADTs-without-`box` never heap-allocate, so an unconditional
-    // declaration would make that assertion meaningless.
-    if module_uses_box(module) || module_uses_alloc(module) || module_uses_concat(module) {
-        out.push_str("declare ptr @malloc(i64)\n");
-    }
-    // Backs the `free` intrinsic (SPEC.md "Memory Control", resolving
-    // Open Question 6). Emitted only when the module actually calls
-    // `free`, same rationale as `malloc`'s gating above.
-    if module_uses_dealloc(module) {
-        out.push_str("declare void @free(ptr)\n");
-    }
-    // Backs `BinOp::Concat`'s real materialization -- `strlen` sizes the
-    // destination buffer, `strcpy`/`strcat` build the result.
-    if module_uses_concat(module) {
-        out.push_str("declare i64 @strlen(ptr)\n");
-        out.push_str("declare ptr @strcpy(ptr, ptr)\n");
-        out.push_str("declare ptr @strcat(ptr, ptr)\n");
+    out.push('\n');
+    for (symbol, decl) in RUNTIME_DECLS {
+        if ctx.runtime.contains(symbol) {
+            out.push_str(decl);
+            out.push('\n');
+        }
     }
 
     // One `declare` per distinct native symbol reached via `Expr::Extern`
@@ -166,6 +173,11 @@ pub fn lower_module(module: &Module) -> Result<String, LowerError> {
     // declare_extern`), so every call to the same symbol shares one
     // declaration regardless of how many times it's called.
     for (symbol, param_tys, ty, is_variadic) in &ctx.extern_decls {
+        // One declaration per symbol: a call may use another function type
+        // than the declaration (opaque pointers), so the runtime's stands.
+        if ctx.runtime.contains(symbol.as_str()) {
+            continue;
+        }
         let mut params = param_tys
             .iter()
             .map(map_ty)
@@ -227,9 +239,34 @@ struct LowerCtx {
     /// truly variadic C function (fixed-prototype-prefix + trailing
     /// `...`) differs from a plain fixed-arity call.
     extern_decls: Vec<(String, Vec<Ty>, Ty, bool)>,
+    /// [`RUNTIME_DECLS`] symbols the emitted bodies call.
+    runtime: HashSet<&'static str>,
+    /// Functions neither exported nor `main`, emitted as `@fn.<name>`.
+    local_fns: HashSet<String>,
 }
 
 impl LowerCtx {
+    /// Records that the module calls the [`RUNTIME_DECLS`] function `symbol`.
+    fn need(&mut self, symbol: &'static str) {
+        debug_assert!(RUNTIME_DECLS.iter().any(|(s, _)| *s == symbol));
+        self.runtime.insert(symbol);
+    }
+
+    /// A local function's LLVM name carries a dot, which no HIR identifier
+    /// or C symbol does, so it can't collide with `free`, an `extern`, etc.
+    fn llvm_name(&self, function: &str) -> String {
+        if self.local_fns.contains(function) {
+            format!("fn.{function}")
+        } else {
+            function.to_string()
+        }
+    }
+
+    /// Whether the emitted bodies call the native (C ABI) function `symbol`.
+    fn calls_native(&self, symbol: &str) -> bool {
+        self.runtime.contains(symbol) || self.extern_decls.iter().any(|(s, ..)| s == symbol)
+    }
+
     fn intern_string(&mut self, value: &str) -> String {
         let id = self.string_constants.len();
         let name = format!(".str.{id}");
@@ -278,11 +315,7 @@ impl LowerCtx {
 /// register) and declared type.
 type Locals = HashMap<String, (String, Ty)>;
 
-fn lower_function(
-    function: &Function,
-    is_exported: bool,
-    ctx: &mut LowerCtx,
-) -> Result<String, LowerError> {
+fn lower_function(function: &Function, ctx: &mut LowerCtx) -> Result<String, LowerError> {
     let is_entry = function.name == "main";
 
     let mut instructions = Vec::new();
@@ -291,7 +324,7 @@ fn lower_function(
 
     let param_list = if is_entry && !function.params.is_empty() {
         lower_main_cli_args(function, ctx, &mut instructions, &mut reg, &mut locals)?;
-        "i32 %argc, ptr %argv".to_string()
+        "i32 %.argc, ptr %.argv".to_string()
     } else {
         // Materialize each parameter into a stack slot so it behaves exactly
         // like a `let`-bound local for the rest of lowering (one uniform
@@ -311,6 +344,26 @@ fn lower_function(
             .collect::<Result<Vec<_>, LowerError>>()?
             .join(", ")
     };
+
+    // Every `let` gets its slot up front (names are unique per function),
+    // zero-initialized, so the slot is defined on every path: a `return` can
+    // lower a later `defer` that reads it, and a `let` skipped by a jump reads
+    // as zero. A `str` starts as "", not null. ponytail: `str`s nested inside
+    // arrays/ADTs still zero to null; fill them in if that ever bites.
+    for stmt in &function.body {
+        if let Stmt::Let { name, ty, .. } = stmt {
+            let llvm_ty = map_ty(ty)?;
+            let zero = if *ty == Ty::Str {
+                format!("@{}", ctx.intern_string(""))
+            } else {
+                "zeroinitializer".to_string()
+            };
+            let ptr_reg = next_reg(&mut reg);
+            instructions.push(format!("  {ptr_reg} = alloca {llvm_ty}"));
+            instructions.push(format!("  store {llvm_ty} {zero}, ptr {ptr_reg}"));
+            locals.insert(name.clone(), (ptr_reg, ty.clone()));
+        }
+    }
 
     // One hidden `i1` "reached" flag per `defer`, allocated up front and
     // initialized `false` -- set `true` when its `Stmt::Defer` actually
@@ -342,7 +395,7 @@ fn lower_function(
         ctx,
         &mut instructions,
         &mut reg,
-        &mut locals,
+        &locals,
         &mut fn_state,
     )?;
 
@@ -364,11 +417,19 @@ fn lower_function(
     // function is only externally linked if the module actually exports
     // it -- otherwise `internal`, so a same-named private helper in a
     // different module can never collide with it at link time.
-    let linkage = if is_entry || is_exported {
-        ""
-    } else {
+    let linkage = if ctx.local_fns.contains(&function.name) {
         "internal "
+    } else {
+        ""
     };
+
+    // Every `alloca` moves to the entry block: one executed inside a loop
+    // grows the stack on each iteration. Always legal -- an `alloca` here has
+    // only a constant type as input, so it depends on no other value.
+    let (mut body, rest): (Vec<_>, Vec<_>) = instructions
+        .into_iter()
+        .partition(|line| line.contains(" = alloca "));
+    body.extend(rest);
 
     Ok(format!(
         "define {linkage}{} @{}({param_list}) {{\nentry:\n{}\n}}\n",
@@ -377,14 +438,14 @@ fn lower_function(
         } else {
             map_ty(&function.ret_ty)?
         },
-        function.name,
-        instructions.join("\n")
+        ctx.llvm_name(&function.name),
+        body.join("\n")
     ))
 }
 
 /// Populates `main`'s declared params (assumed by `hir::validate` to be
 /// `i64`/`f64`/`str` only) from the real `argv` the linked binary's actual
-/// `main(i32 %argc, ptr %argv)` receives -- `argv[0]` is the program name,
+/// `main(i32 %.argc, ptr %.argv)` receives -- `argv[0]` is the program name,
 /// so declared param `i` reads `argv[i + 1]`.
 ///
 /// Validates first: a wrong `argc`, or a non-numeric string for an
@@ -413,15 +474,17 @@ fn lower_main_cli_args(
 
     let argc_matches = next_reg(reg);
     instructions.push(format!(
-        "  {argc_matches} = icmp eq i32 %argc, {expected_argc}"
+        "  {argc_matches} = icmp eq i32 %.argc, {expected_argc}"
     ));
     instructions.push(format!(
         "  br i1 {argc_matches}, label %{argc_ok_label}, label %{argc_err_label}"
     ));
 
+    ctx.need("dprintf");
+    ctx.need("_exit");
     instructions.push(format!("{argc_err_label}:"));
     let actual_args = next_reg(reg);
-    instructions.push(format!("  {actual_args} = sub i32 %argc, 1"));
+    instructions.push(format!("  {actual_args} = sub i32 %.argc, 1"));
     let argc_msg = ctx.intern_string(&format!(
         "error: expected {expected_args} argument(s), got %d\n"
     ));
@@ -437,7 +500,7 @@ fn lower_main_cli_args(
         let argv_index = i + 1;
         let elem_ptr = next_reg(reg);
         instructions.push(format!(
-            "  {elem_ptr} = getelementptr ptr, ptr %argv, i64 {argv_index}"
+            "  {elem_ptr} = getelementptr ptr, ptr %.argv, i64 {argv_index}"
         ));
         let arg_str = next_reg(reg);
         instructions.push(format!("  {arg_str} = load ptr, ptr {elem_ptr}"));
@@ -448,6 +511,7 @@ fn lower_main_cli_args(
                 let endptr_slot = next_reg(reg);
                 instructions.push(format!("  {endptr_slot} = alloca ptr"));
                 let val = next_reg(reg);
+                ctx.need("strtoll");
                 instructions.push(format!(
                     "  {val} = call i64 @strtoll(ptr {arg_str}, ptr {endptr_slot}, i32 10)"
                 ));
@@ -467,6 +531,7 @@ fn lower_main_cli_args(
                 let endptr_slot = next_reg(reg);
                 instructions.push(format!("  {endptr_slot} = alloca ptr"));
                 let val = next_reg(reg);
+                ctx.need("strtod");
                 instructions.push(format!(
                     "  {val} = call double @strtod(ptr {arg_str}, ptr {endptr_slot})"
                 ));
@@ -565,10 +630,9 @@ fn lower_cli_parse_check(
 /// `Label` or the end of the body, so `block_open` is never `false` when a
 /// non-`Label` statement is reached.
 ///
-/// `locals` is shared (not cloned) — there is no nested scope left to
-/// clone; `hir::validate`'s scoping rules are its own concern, not
-/// re-derived here (the same division of responsibility already used for
-/// type-checking).
+/// `locals` already holds every param and `let` slot (see `lower_function`);
+/// `hir::validate`'s scoping rules are its own concern, not re-derived here
+/// (the same division of responsibility already used for type-checking).
 /// Per-function bookkeeping threaded through `lower_stmts` -- grouped into
 /// one struct purely to keep `lower_stmts`'s own argument count small;
 /// `is_entry`/`ret_ty` govern `Stmt::Return`'s lowering, `defer_registry`/
@@ -586,7 +650,7 @@ fn lower_stmts(
     ctx: &mut LowerCtx,
     instructions: &mut Vec<String>,
     reg: &mut usize,
-    locals: &mut Locals,
+    locals: &Locals,
     fn_state: &mut FnLowerState,
 ) -> Result<bool, LowerError> {
     let mut block_open = true;
@@ -621,6 +685,18 @@ fn lower_stmts(
                 }
             }
             Stmt::Return { value } => {
+                // The value is computed *before* the defers run (as in Zig):
+                // `return unbox(p)` must read `p` before `defer dealloc(p)`
+                // frees it.
+                let ret = lower_return(
+                    value,
+                    fn_state.is_entry,
+                    fn_state.ret_ty,
+                    ctx,
+                    instructions,
+                    reg,
+                    locals,
+                )?;
                 // Check every defer in the function, in reverse (LIFO)
                 // order of textual registration, before the actual
                 // return -- each guarded by its own runtime flag, so a
@@ -649,14 +725,7 @@ fn lower_stmts(
                     instructions.push(format!("  br label %{skip_label}"));
                     instructions.push(format!("{skip_label}:"));
                 }
-                instructions.push(lower_return(
-                    value,
-                    fn_state.is_entry,
-                    fn_state.ret_ty,
-                    ctx,
-                    reg,
-                    locals,
-                )?);
+                instructions.push(ret);
                 block_open = false;
             }
             Stmt::Defer { .. } => {
@@ -664,15 +733,8 @@ fn lower_stmts(
                 instructions.push(format!("  store i1 1, ptr {flag}"));
                 *fn_state.defer_index += 1;
             }
-            Stmt::Let { name, ty, value } => {
-                let operand = lower_expr(value, ctx, instructions, reg, locals)?;
-                let llvm_ty = map_ty(ty)?;
-                let ptr_reg = next_reg(reg);
-                instructions.push(format!("  {ptr_reg} = alloca {llvm_ty}"));
-                instructions.push(format!("  store {llvm_ty} {operand}, ptr {ptr_reg}"));
-                locals.insert(name.clone(), (ptr_reg, ty.clone()));
-            }
-            Stmt::Assign { name, value } => {
+            // A `let`'s slot already exists (see `lower_function`).
+            Stmt::Let { name, value, .. } | Stmt::Assign { name, value } => {
                 let operand = lower_expr(value, ctx, instructions, reg, locals)?;
                 let (ptr_reg, ty) = locals.get(name).cloned().ok_or_else(|| {
                     LowerError::Unsupported(format!(
@@ -721,6 +783,7 @@ fn lower_stmt_expr(
                 )));
             }
             let ptr_operand = lower_expr(&args[0], ctx, instructions, reg, locals)?;
+            ctx.need("free");
             if args[0].ty() == Ty::Ptr {
                 // A raw `Ty::Ptr` (from `Expr::Alloc`) never had a header
                 // word written -- there is nothing to check, so this calls
@@ -732,11 +795,11 @@ fn lower_stmt_expr(
                 instructions.push(format!("  call void @free(ptr {ptr_operand})"));
                 return Ok(false);
             }
-            let header_ptr = emit_liveness_check(&ptr_operand, instructions, reg);
+            let header_ptr = emit_liveness_check(&ptr_operand, ctx, instructions, reg);
             // Mark freed before handing the block back to libc's `free` --
             // a later `Unbox`/`free` on this same pointer must trap, not
             // silently corrupt memory.
-            instructions.push(format!("  store i64 0, ptr {header_ptr}"));
+            instructions.push(format!("  store volatile i64 0, ptr {header_ptr}"));
             instructions.push(format!("  call void @free(ptr {header_ptr})"));
             Ok(false)
         }
@@ -757,7 +820,8 @@ fn lower_stmt_expr(
                 arg_operands.push(format!("{} {operand}", map_ty(param_ty)?));
             }
             instructions.push(format!(
-                "  call void @{callee}({})",
+                "  call void @{}({})",
+                ctx.llvm_name(callee),
                 arg_operands.join(", ")
             ));
             Ok(false)
@@ -795,11 +859,14 @@ fn lower_stmt_expr(
     }
 }
 
+/// Emits the code computing a `return`'s value, and returns the `ret`
+/// instruction itself for the caller to place after any defers.
 fn lower_return(
     value: &Option<Expr>,
     is_entry: bool,
     ret_ty: &Ty,
     ctx: &mut LowerCtx,
+    instructions: &mut Vec<String>,
     reg: &mut usize,
     locals: &Locals,
 ) -> Result<String, LowerError> {
@@ -811,8 +878,7 @@ fn lower_return(
                     "`main` must return an i64 value".to_string(),
                 ));
             }
-            let mut instructions = Vec::new();
-            let operand = lower_expr(expr, ctx, &mut instructions, reg, locals)?;
+            let operand = lower_expr(expr, ctx, instructions, reg, locals)?;
             let final_operand = if is_entry {
                 let truncated = next_reg(reg);
                 instructions.push(format!("  {truncated} = trunc i64 {operand} to i32"));
@@ -825,8 +891,7 @@ fn lower_return(
             } else {
                 map_ty(ret_ty)?
             };
-            instructions.push(format!("  ret {llvm_ty} {final_operand}"));
-            Ok(instructions.join("\n"))
+            Ok(format!("  ret {llvm_ty} {final_operand}"))
         }
     }
 }
@@ -855,16 +920,52 @@ fn lower_expr(
             instructions.push(format!("  {dest} = load {llvm_ty}, ptr {ptr}"));
             Ok(dest)
         }
+        // `and`/`or` short-circuit: the right operand runs only if the left
+        // one hasn't already decided the result (`i < len and a[i] == x`).
+        // An entry-block slot holds the result, so no `phi` needs to know
+        // which block each operand ended in.
+        Expr::Binary {
+            op: op @ (BinOp::And | BinOp::Or),
+            lhs,
+            rhs,
+            ..
+        } => {
+            let id = next_id(reg);
+            let rhs_label = format!("logic.rhs.{id}");
+            let end_label = format!("logic.end.{id}");
+            let slot = next_reg(reg);
+            instructions.push(format!("  {slot} = alloca i1"));
+            let l = lower_expr(lhs, ctx, instructions, reg, locals)?;
+            instructions.push(format!("  store i1 {l}, ptr {slot}"));
+            let (if_true, if_false) = if *op == BinOp::And {
+                (&rhs_label, &end_label)
+            } else {
+                (&end_label, &rhs_label)
+            };
+            instructions.push(format!("  br i1 {l}, label %{if_true}, label %{if_false}"));
+            instructions.push(format!("{rhs_label}:"));
+            let r = lower_expr(rhs, ctx, instructions, reg, locals)?;
+            instructions.push(format!("  store i1 {r}, ptr {slot}"));
+            instructions.push(format!("  br label %{end_label}"));
+            instructions.push(format!("{end_label}:"));
+            let dest = next_reg(reg);
+            instructions.push(format!("  {dest} = load i1, ptr {slot}"));
+            Ok(dest)
+        }
         Expr::Binary { op, lhs, rhs, .. } => {
             let l = lower_expr(lhs, ctx, instructions, reg, locals)?;
             let r = lower_expr(rhs, ctx, instructions, reg, locals)?;
             if *op == BinOp::Concat {
-                return Ok(lower_concat(&l, &r, instructions, reg));
+                return Ok(lower_concat(&l, &r, ctx, instructions, reg));
             }
             if lhs.ty() == Ty::Str {
+                ctx.need("strcmp");
                 return lower_str_comparison(*op, &l, &r, instructions, reg);
             }
             let instr = binary_instruction(*op, &lhs.ty(), &l, &r)?;
+            if matches!(op, BinOp::Div | BinOp::Rem) && matches!(lhs.ty(), Ty::I64 | Ty::Byte) {
+                emit_division_check(&l, &r, rhs, ctx, instructions, reg)?;
+            }
             let dest = next_reg(reg);
             instructions.push(format!("  {dest} = {instr}"));
             Ok(dest)
@@ -896,7 +997,8 @@ fn lower_expr(
             let joined_args = arg_operands.join(", ");
             let dest = next_reg(reg);
             instructions.push(format!(
-                "  {dest} = call {llvm_ret_ty} @{callee}({joined_args})"
+                "  {dest} = call {llvm_ret_ty} @{}({joined_args})",
+                ctx.llvm_name(callee)
             ));
             Ok(dest)
         }
@@ -948,10 +1050,6 @@ fn lower_expr(
             // runtime-computed index (a compile-time-constant out-of-range
             // index is already rejected by hir::validate; this still checks
             // it too, uniformly, rather than special-casing literal indices).
-            let id = next_id(reg);
-            let ok_label = format!("index.ok.{id}");
-            let trap_label = format!("index.trap.{id}");
-
             let above_zero = next_reg(reg);
             instructions.push(format!("  {above_zero} = icmp sge i64 {index_operand}, 0"));
             let below_len = next_reg(reg);
@@ -960,15 +1058,8 @@ fn lower_expr(
             ));
             let in_bounds = next_reg(reg);
             instructions.push(format!("  {in_bounds} = and i1 {above_zero}, {below_len}"));
-            instructions.push(format!(
-                "  br i1 {in_bounds}, label %{ok_label}, label %{trap_label}"
-            ));
+            emit_trap_unless(&in_bounds, "index", ctx, instructions, reg);
 
-            instructions.push(format!("{trap_label}:"));
-            instructions.push("  call void @abort()".to_string());
-            instructions.push("  unreachable".to_string());
-
-            instructions.push(format!("{ok_label}:"));
             let elem_ptr = next_reg(reg);
             instructions.push(format!(
                 "  {elem_ptr} = getelementptr {array_llvm_ty}, ptr {temp_ptr}, i64 0, i64 {index_operand}"
@@ -1095,16 +1186,7 @@ fn lower_expr(
             instructions.push(format!(
                 "  {tag_matches} = icmp eq i32 {tag}, {variant_index}"
             ));
-            let id = next_id(reg);
-            let ok_label = format!("adt_field.ok.{id}");
-            let trap_label = format!("adt_field.trap.{id}");
-            instructions.push(format!(
-                "  br i1 {tag_matches}, label %{ok_label}, label %{trap_label}"
-            ));
-            instructions.push(format!("{trap_label}:"));
-            instructions.push("  call void @abort()".to_string());
-            instructions.push("  unreachable".to_string());
-            instructions.push(format!("{ok_label}:"));
+            emit_trap_unless(&tag_matches, "adt_field", ctx, instructions, reg);
 
             let payload_ptr = adt_payload_ptr(&adt_llvm_ty, &temp_ptr, instructions, reg);
             let field_ptr = next_reg(reg);
@@ -1135,6 +1217,7 @@ fn lower_expr(
             let alloc_size = checked_layout_add(size, 8, "sizing a box allocation's header")?;
             let value_operand = lower_expr(value, ctx, instructions, reg, locals)?;
             let raw = next_reg(reg);
+            ctx.need("malloc");
             instructions.push(format!("  {raw} = call ptr @malloc(i64 {alloc_size})"));
             instructions.push(format!("  store i64 1, ptr {raw}"));
             let ptr = next_reg(reg);
@@ -1146,7 +1229,7 @@ fn lower_expr(
         }
         Expr::Unbox { value, ty } => {
             let ptr_operand = lower_expr(value, ctx, instructions, reg, locals)?;
-            emit_liveness_check(&ptr_operand, instructions, reg);
+            emit_liveness_check(&ptr_operand, ctx, instructions, reg);
             let inner_llvm_ty = map_ty(ty)?;
             let dest = next_reg(reg);
             instructions.push(format!(
@@ -1190,6 +1273,7 @@ fn lower_expr(
         Expr::Alloc { size, .. } => {
             let size_operand = lower_expr(size, ctx, instructions, reg, locals)?;
             let dest = next_reg(reg);
+            ctx.need("malloc");
             instructions.push(format!("  {dest} = call ptr @malloc(i64 {size_operand})"));
             Ok(dest)
         }
@@ -1214,11 +1298,23 @@ fn lower_expr(
             }
             let from_llvm = map_ty(&from_ty)?;
             let to_llvm = map_ty(to)?;
+            // Saturating (NaN -> 0): plain `fptosi` is poison out of range.
+            if from_ty == Ty::F64 && matches!(to, Ty::I64 | Ty::Byte) {
+                let intrinsic = if *to == Ty::I64 {
+                    FPTOSI_I64
+                } else {
+                    FPTOSI_I8
+                };
+                ctx.need(intrinsic);
+                let dest = next_reg(reg);
+                instructions.push(format!(
+                    "  {dest} = call {to_llvm} @{intrinsic}(double {operand})"
+                ));
+                return Ok(dest);
+            }
             let opcode = match (&from_ty, to) {
                 (Ty::I64, Ty::F64) => "sitofp",
-                (Ty::F64, Ty::I64) => "fptosi",
                 (Ty::I64, Ty::Byte) => "trunc",
-                (Ty::F64, Ty::Byte) => "fptosi",
                 (Ty::Byte, Ty::I64) => "sext",
                 (Ty::Byte, Ty::F64) => "sitofp",
                 (f, t) => {
@@ -1308,14 +1404,74 @@ fn lower_ptr_offset(
     Ok(gep)
 }
 
+/// Branches on the `i1` `ok`: false calls `abort()`, true falls through into
+/// a fresh `{name}.ok.N` block. The one shape of every runtime check here.
+fn emit_trap_unless(
+    ok: &str,
+    name: &str,
+    ctx: &mut LowerCtx,
+    instructions: &mut Vec<String>,
+    reg: &mut usize,
+) {
+    ctx.need("abort");
+    let id = next_id(reg);
+    instructions.push(format!(
+        "  br i1 {ok}, label %{name}.ok.{id}, label %{name}.trap.{id}"
+    ));
+    instructions.push(format!("{name}.trap.{id}:"));
+    instructions.push("  call void @abort()".to_string());
+    instructions.push("  unreachable".to_string());
+    instructions.push(format!("{name}.ok.{id}:"));
+}
+
+/// Integer `div`/`rem` by zero, and `MIN / -1`, are undefined behavior in
+/// LLVM (division by zero silently printed 0) -- trap instead. A literal
+/// divisor other than 0 and -1 can hit neither, so needs no check.
+fn emit_division_check(
+    l: &str,
+    r: &str,
+    rhs: &Expr,
+    ctx: &mut LowerCtx,
+    instructions: &mut Vec<String>,
+    reg: &mut usize,
+) -> Result<(), LowerError> {
+    if matches!(rhs, Expr::IntLit { value, .. } if !matches!(value, 0 | -1)) {
+        return Ok(());
+    }
+    let ty = rhs.ty();
+    let min = if ty == Ty::Byte {
+        i64::from(i8::MIN)
+    } else {
+        i64::MIN
+    };
+    let llvm_ty = map_ty(&ty)?;
+    let mut emit = |instr: String| {
+        let dest = next_reg(reg);
+        instructions.push(format!("  {dest} = {instr}"));
+        dest
+    };
+    let non_zero = emit(format!("icmp ne {llvm_ty} {r}, 0"));
+    let not_min = emit(format!("icmp ne {llvm_ty} {l}, {min}"));
+    let not_minus_one = emit(format!("icmp ne {llvm_ty} {r}, -1"));
+    let no_overflow = emit(format!("or i1 {not_min}, {not_minus_one}"));
+    let ok = emit(format!("and i1 {non_zero}, {no_overflow}"));
+    emit_trap_unless(&ok, "div", ctx, instructions, reg);
+    Ok(())
+}
+
 /// Checks that `ptr_operand` (a `box`-allocated pointer, offset past its
 /// header -- see `Expr::Box`'s lowering above) is still "live". Traps via
 /// `abort()` if it was already freed (or was never a valid allocation),
 /// the same "runtime trap, not undefined behavior" posture as the
 /// ADT-field-mismatch/array-bounds traps elsewhere in this file. Used by
 /// both `Unbox` and `free`'s lowering (`lower_stmt_expr`).
+///
+/// The header accesses are `volatile`: the check deliberately reads memory
+/// after `free`, which the optimizer otherwise knows is undefined and (at
+/// `-O2`) replaced the whole trapping program with `unreachable`.
 fn emit_liveness_check(
     ptr_operand: &str,
+    ctx: &mut LowerCtx,
     instructions: &mut Vec<String>,
     reg: &mut usize,
 ) -> String {
@@ -1324,19 +1480,10 @@ fn emit_liveness_check(
         "  {header_ptr} = getelementptr i8, ptr {ptr_operand}, i64 -8"
     ));
     let live = next_reg(reg);
-    instructions.push(format!("  {live} = load i64, ptr {header_ptr}"));
+    instructions.push(format!("  {live} = load volatile i64, ptr {header_ptr}"));
     let is_live = next_reg(reg);
     instructions.push(format!("  {is_live} = icmp eq i64 {live}, 1"));
-    let id = next_id(reg);
-    let ok_label = format!("box_live.ok.{id}");
-    let trap_label = format!("box_live.trap.{id}");
-    instructions.push(format!(
-        "  br i1 {is_live}, label %{ok_label}, label %{trap_label}"
-    ));
-    instructions.push(format!("{trap_label}:"));
-    instructions.push("  call void @abort()".to_string());
-    instructions.push("  unreachable".to_string());
-    instructions.push(format!("{ok_label}:"));
+    emit_trap_unless(&is_live, "box_live", ctx, instructions, reg);
     header_ptr
 }
 
@@ -1416,7 +1563,16 @@ fn lower_str_comparison(
 /// usable anywhere. Infallible (unlike `lower_str_comparison`, `Concat`
 /// has no other operator to reject here -- `hir::validate` already
 /// guarantees both operands are `str`).
-fn lower_concat(l: &str, r: &str, instructions: &mut Vec<String>, reg: &mut usize) -> String {
+fn lower_concat(
+    l: &str,
+    r: &str,
+    ctx: &mut LowerCtx,
+    instructions: &mut Vec<String>,
+    reg: &mut usize,
+) -> String {
+    for symbol in ["strlen", "malloc", "strcpy", "strcat"] {
+        ctx.need(symbol);
+    }
     let len_l = next_reg(reg);
     instructions.push(format!("  {len_l} = call i64 @strlen(ptr {l})"));
     let len_r = next_reg(reg);
@@ -1447,8 +1603,6 @@ fn binary_instruction(op: BinOp, ty: &Ty, l: &str, r: &str) -> Result<String, Lo
         (BinOp::Div, Ty::F64) => format!("fdiv {llvm_ty} {l}, {r}"),
         (BinOp::Rem, Ty::I64 | Ty::Byte) => format!("srem {llvm_ty} {l}, {r}"),
         (BinOp::Rem, Ty::F64) => format!("frem {llvm_ty} {l}, {r}"),
-        (BinOp::And, Ty::Bool) => format!("and {llvm_ty} {l}, {r}"),
-        (BinOp::Or, Ty::Bool) => format!("or {llvm_ty} {l}, {r}"),
         (BinOp::Eq, Ty::I64 | Ty::Byte) => format!("icmp eq {llvm_ty} {l}, {r}"),
         (BinOp::Ne, Ty::I64 | Ty::Byte) => format!("icmp ne {llvm_ty} {l}, {r}"),
         (BinOp::Lt, Ty::I64 | Ty::Byte) => format!("icmp slt {llvm_ty} {l}, {r}"),
@@ -1456,7 +1610,8 @@ fn binary_instruction(op: BinOp, ty: &Ty, l: &str, r: &str) -> Result<String, Lo
         (BinOp::Gt, Ty::I64 | Ty::Byte) => format!("icmp sgt {llvm_ty} {l}, {r}"),
         (BinOp::Ge, Ty::I64 | Ty::Byte) => format!("icmp sge {llvm_ty} {l}, {r}"),
         (BinOp::Eq, Ty::F64) => format!("fcmp oeq {llvm_ty} {l}, {r}"),
-        (BinOp::Ne, Ty::F64) => format!("fcmp one {llvm_ty} {l}, {r}"),
+        // `une`, not `one`: NaN != anything (itself included) is true.
+        (BinOp::Ne, Ty::F64) => format!("fcmp une {llvm_ty} {l}, {r}"),
         (BinOp::Lt, Ty::F64) => format!("fcmp olt {llvm_ty} {l}, {r}"),
         (BinOp::Le, Ty::F64) => format!("fcmp ole {llvm_ty} {l}, {r}"),
         (BinOp::Gt, Ty::F64) => format!("fcmp ogt {llvm_ty} {l}, {r}"),
@@ -1492,7 +1647,7 @@ fn unary_instruction(op: UnaryOp, ty: &Ty, v: &str) -> Result<String, LowerError
 
 /// Allocates the next unique numeric ID from a function-local counter.
 /// Shared between register names and basic-block labels: they're distinct
-/// name strings ("%t3" vs. "if.then.3") even when they share a number, so
+/// name strings ("%t.3" vs. "index.ok.3") even when they share a number, so
 /// reusing one counter for both is safe and avoids threading two counters
 /// through every lowering function.
 fn next_id(reg: &mut usize) -> usize {
@@ -1501,241 +1656,15 @@ fn next_id(reg: &mut usize) -> usize {
     id
 }
 
-/// Register names are prefixed (`%t0`, `%t1`, ...) rather than bare numbers.
+/// Register names are prefixed (`%t.0`, `%t.1`, ...) rather than bare numbers.
 /// LLVM's textual IR requires purely numeric unnamed registers (`%0`, `%1`,
 /// ...) to be assigned in strict, gap-free order matching every implicit
 /// value slot in the function; a letter prefix makes them "named" values
-/// instead, which carry no such ordering constraint.
+/// instead, which carry no such ordering constraint. Registers share LLVM's
+/// namespace with block labels, and user labels are spelled verbatim -- the
+/// dot (never part of a HIR identifier) is what makes a clash impossible.
 fn next_reg(reg: &mut usize) -> String {
-    format!("%t{}", next_id(reg))
-}
-
-/// Whether any function body in `module` contains an `Expr::Alloc` --
-/// used, alongside `module_uses_box`, to decide whether `malloc` needs
-/// declaring at all (see `lower_module`; SPEC.md "Native Primitives,
-/// Part 2"). Kept as its own named gate rather than folded into
-/// `module_uses_box`'s meaning, since `box` and raw `alloc` are
-/// different features that happen to share `malloc` as an implementation
-/// detail.
-fn module_uses_alloc(module: &Module) -> bool {
-    module
-        .functions
-        .iter()
-        .any(|f| f.body.iter().any(stmt_uses_alloc))
-}
-
-fn stmt_uses_alloc(stmt: &Stmt) -> bool {
-    match stmt {
-        Stmt::Expr { expr } | Stmt::Let { value: expr, .. } | Stmt::Assign { value: expr, .. } => {
-            expr_uses_alloc(expr)
-        }
-        Stmt::Defer { expr } => expr_uses_alloc(expr),
-        Stmt::Return { value: Some(expr) } => expr_uses_alloc(expr),
-        Stmt::Return { value: None } | Stmt::Label { .. } | Stmt::Jump { .. } => false,
-        Stmt::CondJump { cond, .. } => expr_uses_alloc(cond),
-        Stmt::Store { ptr, offset, value } => {
-            expr_uses_alloc(ptr) || expr_uses_alloc(offset) || expr_uses_alloc(value)
-        }
-    }
-}
-
-fn expr_uses_alloc(expr: &Expr) -> bool {
-    match expr {
-        Expr::Alloc { .. } => true,
-        Expr::IntLit { .. }
-        | Expr::FloatLit { .. }
-        | Expr::BoolLit { .. }
-        | Expr::StrLit { .. }
-        | Expr::Var { .. } => false,
-        Expr::Call { args, .. } | Expr::ArrayLit { elements: args, .. } => {
-            args.iter().any(expr_uses_alloc)
-        }
-        Expr::Extern {
-            args,
-            variadic_args,
-            ..
-        } => args.iter().chain(variadic_args.iter()).any(expr_uses_alloc),
-        Expr::Binary { lhs, rhs, .. } => expr_uses_alloc(lhs) || expr_uses_alloc(rhs),
-        Expr::Unary { value, .. } => expr_uses_alloc(value),
-        Expr::Index { array, index, .. } => expr_uses_alloc(array) || expr_uses_alloc(index),
-        Expr::AdtLit { fields, .. } => fields.iter().any(|f| expr_uses_alloc(&f.value)),
-        Expr::AdtTag { value, .. }
-        | Expr::AdtField { value, .. }
-        | Expr::Unbox { value, .. }
-        | Expr::Box { value, .. } => expr_uses_alloc(value),
-        Expr::Load { ptr, offset, .. } => expr_uses_alloc(ptr) || expr_uses_alloc(offset),
-        Expr::Cast { value, .. } => expr_uses_alloc(value),
-    }
-}
-
-/// Whether any function body in `module` contains a `box` expression
-/// anywhere in its expression trees -- used to decide whether `malloc`
-/// needs declaring at all (see `lower_module`).
-fn module_uses_box(module: &Module) -> bool {
-    module
-        .functions
-        .iter()
-        .any(|f| f.body.iter().any(stmt_uses_box))
-}
-
-/// Whether any function body in `module` calls the `free` intrinsic --
-/// used to decide whether `free` needs declaring at all (see
-/// `lower_module`), same gating rationale as `module_uses_box`/`malloc`.
-fn module_uses_dealloc(module: &Module) -> bool {
-    module
-        .functions
-        .iter()
-        .any(|f| f.body.iter().any(stmt_uses_free))
-}
-
-fn stmt_uses_free(stmt: &Stmt) -> bool {
-    match stmt {
-        Stmt::Expr { expr } | Stmt::Let { value: expr, .. } | Stmt::Assign { value: expr, .. } => {
-            expr_uses_dealloc(expr)
-        }
-        Stmt::Defer { expr } => expr_uses_dealloc(expr),
-        Stmt::Return { value: Some(expr) } => expr_uses_dealloc(expr),
-        Stmt::Return { value: None } | Stmt::Label { .. } | Stmt::Jump { .. } => false,
-        Stmt::CondJump { cond, .. } => expr_uses_dealloc(cond),
-        Stmt::Store { ptr, offset, value } => {
-            expr_uses_dealloc(ptr) || expr_uses_dealloc(offset) || expr_uses_dealloc(value)
-        }
-    }
-}
-
-fn expr_uses_dealloc(expr: &Expr) -> bool {
-    match expr {
-        Expr::Call { callee, args, .. } => {
-            callee == DEALLOC_INTRINSIC || args.iter().any(expr_uses_dealloc)
-        }
-        Expr::IntLit { .. }
-        | Expr::FloatLit { .. }
-        | Expr::BoolLit { .. }
-        | Expr::StrLit { .. }
-        | Expr::Var { .. } => false,
-        Expr::ArrayLit { elements: args, .. } => args.iter().any(expr_uses_dealloc),
-        Expr::Extern {
-            args,
-            variadic_args,
-            ..
-        } => args
-            .iter()
-            .chain(variadic_args.iter())
-            .any(expr_uses_dealloc),
-        Expr::Binary { lhs, rhs, .. } => expr_uses_dealloc(lhs) || expr_uses_dealloc(rhs),
-        Expr::Unary { value, .. } => expr_uses_dealloc(value),
-        Expr::Index { array, index, .. } => expr_uses_dealloc(array) || expr_uses_dealloc(index),
-        Expr::AdtLit { fields, .. } => fields.iter().any(|f| expr_uses_dealloc(&f.value)),
-        Expr::AdtTag { value, .. }
-        | Expr::AdtField { value, .. }
-        | Expr::Unbox { value, .. }
-        | Expr::Box { value, .. } => expr_uses_dealloc(value),
-        Expr::Alloc { size, .. } => expr_uses_dealloc(size),
-        Expr::Load { ptr, offset, .. } => expr_uses_dealloc(ptr) || expr_uses_dealloc(offset),
-        Expr::Cast { value, .. } => expr_uses_dealloc(value),
-    }
-}
-
-/// Whether any function body in `module` uses `BinOp::Concat` -- gates
-/// `malloc`/`strlen`/`strcpy`/`strcat`'s declarations (see
-/// `lower_module`), same rationale and shape as `module_uses_dealloc`.
-fn module_uses_concat(module: &Module) -> bool {
-    module
-        .functions
-        .iter()
-        .any(|f| f.body.iter().any(stmt_uses_concat))
-}
-
-fn stmt_uses_concat(stmt: &Stmt) -> bool {
-    match stmt {
-        Stmt::Expr { expr } | Stmt::Let { value: expr, .. } | Stmt::Assign { value: expr, .. } => {
-            expr_uses_concat(expr)
-        }
-        Stmt::Defer { expr } => expr_uses_concat(expr),
-        Stmt::Return { value: Some(expr) } => expr_uses_concat(expr),
-        Stmt::Return { value: None } | Stmt::Label { .. } | Stmt::Jump { .. } => false,
-        Stmt::CondJump { cond, .. } => expr_uses_concat(cond),
-        Stmt::Store { ptr, offset, value } => {
-            expr_uses_concat(ptr) || expr_uses_concat(offset) || expr_uses_concat(value)
-        }
-    }
-}
-
-fn expr_uses_concat(expr: &Expr) -> bool {
-    match expr {
-        Expr::Call { args, .. } => args.iter().any(expr_uses_concat),
-        Expr::IntLit { .. }
-        | Expr::FloatLit { .. }
-        | Expr::BoolLit { .. }
-        | Expr::StrLit { .. }
-        | Expr::Var { .. } => false,
-        Expr::ArrayLit { elements: args, .. } => args.iter().any(expr_uses_concat),
-        Expr::Extern {
-            args,
-            variadic_args,
-            ..
-        } => args
-            .iter()
-            .chain(variadic_args.iter())
-            .any(expr_uses_concat),
-        Expr::Binary { op, lhs, rhs, .. } => {
-            *op == BinOp::Concat || expr_uses_concat(lhs) || expr_uses_concat(rhs)
-        }
-        Expr::Unary { value, .. } => expr_uses_concat(value),
-        Expr::Index { array, index, .. } => expr_uses_concat(array) || expr_uses_concat(index),
-        Expr::AdtLit { fields, .. } => fields.iter().any(|f| expr_uses_concat(&f.value)),
-        Expr::AdtTag { value, .. }
-        | Expr::AdtField { value, .. }
-        | Expr::Unbox { value, .. }
-        | Expr::Box { value, .. } => expr_uses_concat(value),
-        Expr::Alloc { size, .. } => expr_uses_concat(size),
-        Expr::Load { ptr, offset, .. } => expr_uses_concat(ptr) || expr_uses_concat(offset),
-        Expr::Cast { value, .. } => expr_uses_concat(value),
-    }
-}
-
-fn stmt_uses_box(stmt: &Stmt) -> bool {
-    match stmt {
-        Stmt::Expr { expr } | Stmt::Let { value: expr, .. } | Stmt::Assign { value: expr, .. } => {
-            expr_uses_box(expr)
-        }
-        Stmt::Defer { expr } => expr_uses_box(expr),
-        Stmt::Return { value: Some(expr) } => expr_uses_box(expr),
-        Stmt::Return { value: None } | Stmt::Label { .. } | Stmt::Jump { .. } => false,
-        Stmt::CondJump { cond, .. } => expr_uses_box(cond),
-        Stmt::Store { ptr, offset, value } => {
-            expr_uses_box(ptr) || expr_uses_box(offset) || expr_uses_box(value)
-        }
-    }
-}
-
-fn expr_uses_box(expr: &Expr) -> bool {
-    match expr {
-        Expr::Box { .. } => true,
-        Expr::IntLit { .. }
-        | Expr::FloatLit { .. }
-        | Expr::BoolLit { .. }
-        | Expr::StrLit { .. }
-        | Expr::Var { .. } => false,
-        Expr::Call { args, .. } | Expr::ArrayLit { elements: args, .. } => {
-            args.iter().any(expr_uses_box)
-        }
-        Expr::Extern {
-            args,
-            variadic_args,
-            ..
-        } => args.iter().chain(variadic_args.iter()).any(expr_uses_box),
-        Expr::Binary { lhs, rhs, .. } => expr_uses_box(lhs) || expr_uses_box(rhs),
-        Expr::Unary { value, .. } => expr_uses_box(value),
-        Expr::Index { array, index, .. } => expr_uses_box(array) || expr_uses_box(index),
-        Expr::AdtLit { fields, .. } => fields.iter().any(|f| expr_uses_box(&f.value)),
-        Expr::AdtTag { value, .. } | Expr::AdtField { value, .. } | Expr::Unbox { value, .. } => {
-            expr_uses_box(value)
-        }
-        Expr::Alloc { size, .. } => expr_uses_box(size),
-        Expr::Load { ptr, offset, .. } => expr_uses_box(ptr) || expr_uses_box(offset),
-        Expr::Cast { value, .. } => expr_uses_box(value),
-    }
+    format!("%t.{}", next_id(reg))
 }
 
 /// The byte size of a value of type `ty` when packed into an ADT's raw
@@ -1774,16 +1703,17 @@ fn checked_layout_mul(lhs: u32, rhs: u32, context: &str) -> Result<u32, LowerErr
 }
 
 /// `name`'s own total emitted size: the `i32` tag plus its largest
-/// variant's payload buffer.
+/// variant's payload buffer, rounded up to the tag's 4-byte alignment as
+/// LLVM does -- the stride of an array of these, so anything smaller would
+/// let such an array overrun the buffer sized for it.
 fn adt_total_size(name: &str, adt_defs: &HashMap<String, AdtDef>) -> Result<u32, LowerError> {
     let def = adt_defs.get(name).ok_or_else(|| {
         LowerError::Unsupported(format!("ADT `{name}` not found during lowering"))
     })?;
-    checked_layout_add(
-        4,
-        adt_max_variant_size(def, adt_defs)?,
-        &format!("sizing ADT `{name}`"),
-    )
+    let context = format!("sizing ADT `{name}`");
+    checked_layout_add(4, adt_max_variant_size(def, adt_defs)?, &context)?
+        .checked_next_multiple_of(4)
+        .ok_or(LowerError::LayoutOverflow(context))
 }
 
 /// The byte size of `def`'s largest variant -- the payload buffer size
@@ -1917,7 +1847,7 @@ mod tests {
         assert!(ir.contains("call void @print(ptr @.str.0)"));
         assert!(ir.contains("Hello, world!"));
         assert!(ir.contains("trunc i64 0 to i32"));
-        assert!(ir.contains("ret i32 %t0"));
+        assert!(ir.contains("ret i32 %t.0"));
     }
 
     #[test]
@@ -1941,7 +1871,7 @@ mod tests {
         // `owned` path (see the header-check test below), which always
         // loads the header before deciding whether to trap.
         assert!(!ir.contains("call void @abort()"));
-        assert!(!ir.contains("store i64 0, ptr"));
+        assert!(!ir.contains("store volatile i64 0, ptr"));
     }
 
     #[test]
@@ -1955,7 +1885,7 @@ mod tests {
 
         assert!(ir.contains("declare void @free(ptr)"));
         assert!(ir.contains("call void @abort()"));
-        assert!(ir.contains("store i64 0, ptr"));
+        assert!(ir.contains("store volatile i64 0, ptr"));
     }
 
     #[test]
@@ -1965,13 +1895,13 @@ mod tests {
 
         // `align 1` on every load/store -- a runtime-computed byte offset
         // has no alignment guarantee.
-        assert!(ir.contains("store i64 42, ptr %t3, align 1"));
-        assert!(ir.contains("load i64, ptr %t5, align 1"));
-        assert!(ir.contains("store double 3.5, ptr %t3, align 1"));
-        assert!(ir.contains("load double, ptr %t5, align 1"));
-        assert!(ir.contains("store i1 1, ptr %t3, align 1"));
-        assert!(ir.contains("load i1, ptr %t5, align 1"));
-        assert!(ir.contains("store ptr @.str.0, ptr %t3, align 1"));
+        assert!(ir.contains("store i64 42, ptr %t.3, align 1"));
+        assert!(ir.contains("load i64, ptr %t.5, align 1"));
+        assert!(ir.contains("store double 3.5, ptr %t.3, align 1"));
+        assert!(ir.contains("load double, ptr %t.5, align 1"));
+        assert!(ir.contains("store i1 1, ptr %t.3, align 1"));
+        assert!(ir.contains("load i1, ptr %t.5, align 1"));
+        assert!(ir.contains("store ptr @.str.0, ptr %t.3, align 1"));
         assert!(ir.contains("store [2 x i64]"));
         assert!(ir.contains("load [2 x i64]"));
         assert!(ir.contains("store %adt.Pair"));
@@ -1990,10 +1920,10 @@ mod tests {
         let ir = lower_module(&module).expect("should lower");
 
         assert!(ir.contains("sitofp i64 7 to double"));
-        assert!(ir.contains("fptosi double 7.9 to i64"));
+        assert!(ir.contains("call i64 @llvm.fptosi.sat.i64.f64(double 7.9)"));
         assert!(ir.contains("trunc i64 65 to i8"));
         assert!(ir.contains("sext i8") && ir.contains("to i64"));
-        assert!(ir.contains("fptosi double 9.0 to i8"));
+        assert!(ir.contains("call i8 @llvm.fptosi.sat.i8.f64(double 9.0)"));
         assert!(ir.contains("sitofp i8") && ir.contains("to double"));
     }
 
@@ -2040,16 +1970,52 @@ mod tests {
         assert!(ir.contains("call ptr @malloc(i64 16)"));
         assert!(ir.contains("store i64 1, ptr"));
         assert!(
-            ir.contains("getelementptr i8, ptr %t"),
+            ir.contains("getelementptr i8, ptr %t."),
             "expected an offset-past-header getelementptr"
         );
         // free: liveness check (getelementptr -8, load, icmp, trap), then
         // poison the header and call the real libc free.
-        assert!(ir.contains("getelementptr i8, ptr %t") && ir.contains("i64 -8"));
+        assert!(ir.contains("getelementptr i8, ptr %t.") && ir.contains("i64 -8"));
         assert!(ir.contains("icmp eq i64"));
         assert!(ir.contains("call void @abort()"));
-        assert!(ir.contains("store i64 0, ptr"));
+        assert!(ir.contains("store volatile i64 0, ptr"));
         assert!(ir.contains("call void @free(ptr"));
+    }
+
+    #[test]
+    fn an_exported_name_colliding_with_a_called_symbol_is_a_clear_error() {
+        // An exported `labs` wrapping the extern `labs` would call itself.
+        let wrapper = r#"{"name":"m","exports":["labs"],"imports":[],"functions":[
+            {"name":"labs","params":[{"name":"x","ty":"i64"}],"ret_ty":"i64","body":[
+                {"kind":"return","value":{"kind":"extern","symbol":"labs",
+                 "args":[{"kind":"var","name":"x","ty":"i64"}],"param_tys":["i64"],"ty":"i64"}}]}]}"#;
+        // An exported `free` would be what `dealloc` calls.
+        let free = r#"{"name":"m","exports":["free"],"imports":[],"functions":[
+            {"name":"free","params":[{"name":"p","ty":"ptr"}],"ret_ty":"unit","body":[
+                {"kind":"expr","expr":{"kind":"call","callee":"dealloc",
+                 "args":[{"kind":"var","name":"p","ty":"ptr"}],"ty":"unit"}},
+                {"kind":"return"}]}]}"#;
+        for (json, symbol) in [(wrapper, "`labs`"), (free, "`free`")] {
+            let err = lower_module(&crate::hir::parse_module(json).unwrap()).unwrap_err();
+            assert!(matches!(err, LowerError::SymbolClash(_)), "{err}");
+            assert!(err.to_string().contains(symbol), "{err}");
+        }
+    }
+
+    #[test]
+    fn a_runtime_function_is_declared_only_when_the_module_calls_it() {
+        let ir = lower_module(&fixture_module("hello_world.nir")).unwrap();
+        for (_, declaration) in RUNTIME_DECLS {
+            assert!(!ir.contains(declaration), "{declaration}");
+        }
+        let ir = lower_module(&fixture_module("concat_stored_in_a_let.nir")).unwrap();
+        for symbol in ["malloc", "strlen", "strcpy", "strcat"] {
+            let declared = RUNTIME_DECLS
+                .iter()
+                .any(|(s, d)| *s == symbol && ir.contains(d));
+            assert!(declared, "{symbol}");
+        }
+        assert!(!ir.contains("@free"));
     }
 
     #[test]
@@ -2664,56 +2630,56 @@ mod tests {
     #[test]
     fn binary_instruction_selects_expected_opcodes() {
         assert_eq!(
-            binary_instruction(BinOp::Add, &Ty::I64, "%t0", "%t1").unwrap(),
-            "add i64 %t0, %t1"
+            binary_instruction(BinOp::Add, &Ty::I64, "%t.0", "%t.1").unwrap(),
+            "add i64 %t.0, %t.1"
         );
         assert_eq!(
-            binary_instruction(BinOp::Div, &Ty::I64, "%t0", "%t1").unwrap(),
-            "sdiv i64 %t0, %t1"
+            binary_instruction(BinOp::Div, &Ty::I64, "%t.0", "%t.1").unwrap(),
+            "sdiv i64 %t.0, %t.1"
         );
         assert_eq!(
-            binary_instruction(BinOp::Rem, &Ty::I64, "%t0", "%t1").unwrap(),
-            "srem i64 %t0, %t1"
+            binary_instruction(BinOp::Rem, &Ty::I64, "%t.0", "%t.1").unwrap(),
+            "srem i64 %t.0, %t.1"
         );
         assert_eq!(
-            binary_instruction(BinOp::Add, &Ty::F64, "%t0", "%t1").unwrap(),
-            "fadd double %t0, %t1"
+            binary_instruction(BinOp::Add, &Ty::F64, "%t.0", "%t.1").unwrap(),
+            "fadd double %t.0, %t.1"
         );
         assert_eq!(
-            binary_instruction(BinOp::Lt, &Ty::I64, "%t0", "%t1").unwrap(),
-            "icmp slt i64 %t0, %t1"
+            binary_instruction(BinOp::Lt, &Ty::I64, "%t.0", "%t.1").unwrap(),
+            "icmp slt i64 %t.0, %t.1"
         );
     }
 
     #[test]
     fn binary_instruction_selects_expected_opcodes_for_byte() {
         assert_eq!(
-            binary_instruction(BinOp::Add, &Ty::Byte, "%t0", "%t1").unwrap(),
-            "add i8 %t0, %t1"
+            binary_instruction(BinOp::Add, &Ty::Byte, "%t.0", "%t.1").unwrap(),
+            "add i8 %t.0, %t.1"
         );
         assert_eq!(
-            binary_instruction(BinOp::Div, &Ty::Byte, "%t0", "%t1").unwrap(),
-            "sdiv i8 %t0, %t1"
+            binary_instruction(BinOp::Div, &Ty::Byte, "%t.0", "%t.1").unwrap(),
+            "sdiv i8 %t.0, %t.1"
         );
         assert_eq!(
-            binary_instruction(BinOp::Lt, &Ty::Byte, "%t0", "%t1").unwrap(),
-            "icmp slt i8 %t0, %t1"
+            binary_instruction(BinOp::Lt, &Ty::Byte, "%t.0", "%t.1").unwrap(),
+            "icmp slt i8 %t.0, %t.1"
         );
     }
 
     #[test]
     fn unary_instruction_selects_expected_opcodes() {
         assert_eq!(
-            unary_instruction(UnaryOp::Neg, &Ty::I64, "%t0").unwrap(),
-            "sub i64 0, %t0"
+            unary_instruction(UnaryOp::Neg, &Ty::I64, "%t.0").unwrap(),
+            "sub i64 0, %t.0"
         );
         assert_eq!(
-            unary_instruction(UnaryOp::Neg, &Ty::F64, "%t0").unwrap(),
-            "fneg double %t0"
+            unary_instruction(UnaryOp::Neg, &Ty::F64, "%t.0").unwrap(),
+            "fneg double %t.0"
         );
         assert_eq!(
-            unary_instruction(UnaryOp::Not, &Ty::Bool, "%t0").unwrap(),
-            "xor i1 %t0, true"
+            unary_instruction(UnaryOp::Not, &Ty::Bool, "%t.0").unwrap(),
+            "xor i1 %t.0, true"
         );
     }
 
@@ -2738,14 +2704,14 @@ mod tests {
 
     #[test]
     fn unsupported_operator_type_combination_is_rejected() {
-        let err = binary_instruction(BinOp::And, &Ty::I64, "%t0", "%t1")
+        let err = binary_instruction(BinOp::And, &Ty::I64, "%t.0", "%t.1")
             .expect_err("`and` on i64 should be unsupported");
         assert!(matches!(err, LowerError::Unsupported(_)));
     }
 
     #[test]
     fn unsupported_unary_operator_type_combination_is_rejected() {
-        let err = unary_instruction(UnaryOp::Neg, &Ty::Bool, "%t0")
+        let err = unary_instruction(UnaryOp::Neg, &Ty::Bool, "%t.0")
             .expect_err("`neg` on bool should be unsupported");
         assert!(matches!(err, LowerError::Unsupported(_)));
     }

@@ -1,0 +1,127 @@
+{
+  "name": "early_return_before_defer",
+  "exports": [],
+  "imports": [
+    {
+      "name": "print",
+      "params": [
+        "str"
+      ],
+      "ret_ty": "unit"
+    }
+  ],
+  "adts": [],
+  "functions": [
+    {
+      "name": "main",
+      "params": [],
+      "ret_ty": "i64",
+      "body": [
+        {
+          "kind": "let",
+          "name": "c",
+          "ty": "i64",
+          "value": {
+            "kind": "int_lit",
+            "value": 1,
+            "ty": "i64"
+          }
+        },
+        {
+          "kind": "cond_jump",
+          "cond": {
+            "kind": "binary",
+            "op": "eq",
+            "lhs": {
+              "kind": "var",
+              "name": "c",
+              "ty": "i64"
+            },
+            "rhs": {
+              "kind": "int_lit",
+              "value": 1,
+              "ty": "i64"
+            },
+            "ty": "bool"
+          },
+          "if_true": "q",
+          "if_false": "go"
+        },
+        {
+          "kind": "label",
+          "name": "q"
+        },
+        {
+          "kind": "expr",
+          "expr": {
+            "kind": "call",
+            "callee": "print",
+            "args": [
+              {
+                "kind": "str_lit",
+                "value": "early\n",
+                "ty": "str"
+              }
+            ],
+            "ty": "unit"
+          }
+        },
+        {
+          "kind": "return",
+          "value": {
+            "kind": "int_lit",
+            "value": 0,
+            "ty": "i64"
+          }
+        },
+        {
+          "kind": "label",
+          "name": "go"
+        },
+        {
+          "kind": "let",
+          "name": "p",
+          "ty": {
+            "box": "i64"
+          },
+          "value": {
+            "kind": "box",
+            "value": {
+              "kind": "int_lit",
+              "value": 1,
+              "ty": "i64"
+            },
+            "ty": {
+              "box": "i64"
+            }
+          }
+        },
+        {
+          "kind": "defer",
+          "expr": {
+            "kind": "call",
+            "callee": "dealloc",
+            "args": [
+              {
+                "kind": "var",
+                "name": "p",
+                "ty": {
+                  "box": "i64"
+                }
+              }
+            ],
+            "ty": "unit"
+          }
+        },
+        {
+          "kind": "return",
+          "value": {
+            "kind": "int_lit",
+            "value": 0,
+            "ty": "i64"
+          }
+        }
+      ]
+    }
+  ]
+}

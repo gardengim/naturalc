@@ -1,4 +1,5 @@
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use naturalc::{hir, link, lower};
 
@@ -48,10 +49,13 @@ fn compile_fixture(fixture_name: &str) -> Option<std::path::PathBuf> {
         irs.push(lower_std_lib("string"));
     }
 
+    // Unique per call: several tests share a fixture and run in parallel.
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
     let output_path = std::env::temp_dir().join(format!(
-        "naturalc-e2e-{}-{}",
+        "naturalc-e2e-{}-{}-{}",
         fixture_name.replace('.', "_"),
-        std::process::id()
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
     ));
     let ir_refs: Vec<&str> = irs.iter().map(String::as_str).collect();
     link::link_modules(&ir_refs, &output_path).expect("fixture should link");
@@ -946,4 +950,158 @@ fn missing_main_produces_a_clear_compile_error_not_clang_gibberish() {
         !stderr.to_lowercase().contains("undefined symbol"),
         "should surface our own message, not a raw clang/linker error: {stderr}"
     );
+}
+
+#[test]
+fn a_long_loop_with_a_let_and_an_index_does_not_grow_the_stack() {
+    let Some((stdout, code)) = compile_and_run("loop_stack.nir") else {
+        return;
+    };
+    assert_eq!(stdout, "1999999\n");
+    assert_eq!(code, 0);
+}
+
+#[test]
+fn a_return_before_a_later_defer_lowers_and_skips_it() {
+    let Some((stdout, code)) = compile_and_run("early_return_before_defer.nir") else {
+        return;
+    };
+    assert_eq!(stdout, "early\n");
+    assert_eq!(code, 0);
+}
+
+#[test]
+fn a_let_in_one_branch_is_readable_after_the_join() {
+    let Some((stdout, code)) = compile_and_run("let_in_branch.nir") else {
+        return;
+    };
+    assert_eq!(stdout, "7\n");
+    assert_eq!(code, 0);
+}
+
+#[test]
+fn a_str_let_the_taken_path_skipped_reads_as_empty() {
+    let Some((stdout, code)) = compile_and_run("let_skipped_str_is_empty.nir") else {
+        return;
+    };
+    assert_eq!(stdout, "[]\n");
+    assert_eq!(code, 0);
+}
+
+#[test]
+fn labels_spelled_like_registers_or_main_params_compile() {
+    let Some((stdout, _stderr, code)) =
+        compile_and_run_with_args("label_like_register.nir", &["41"])
+    else {
+        return;
+    };
+    assert_eq!(stdout, "42\n");
+    assert_eq!(code, 0);
+}
+
+#[test]
+fn division_by_zero_and_min_over_minus_one_trap() {
+    for fixture in [
+        "div_by_zero_traps.nir",
+        "rem_by_zero_traps.nir",
+        "div_min_by_minus_one_traps.nir",
+        "byte_rem_min_by_minus_one_traps.nir",
+    ] {
+        let Some(binary) = compile_fixture(fixture) else {
+            return;
+        };
+        let run = Command::new(&binary).output().expect("binary should run");
+        let _ = std::fs::remove_file(&binary);
+        assert_eq!(run.status.code(), None, "{fixture} should abort");
+    }
+}
+
+#[test]
+fn division_with_safe_divisors_still_computes() {
+    let Some((stdout, code)) = compile_and_run("div_edge_cases_that_do_not_trap.nir") else {
+        return;
+    };
+    assert_eq!(stdout, "-3\n-1\n-7\n0\n3\n0\n");
+    assert_eq!(code, 0);
+}
+
+#[test]
+fn and_or_skip_the_right_operand_once_the_left_decides() {
+    let Some((stdout, code)) = compile_and_run("and_or_short_circuit.nir") else {
+        return;
+    };
+    assert_eq!(
+        stdout,
+        "falsetruefalsefalsefalsefalsetruetruefalsetruetruetruetruetrue"
+    );
+    assert_eq!(code, 0);
+}
+
+#[test]
+fn f64_ne_is_true_for_nan_and_int_casts_saturate() {
+    let Some((stdout, code)) = compile_and_run("float_ne_and_saturating_casts.nir") else {
+        return;
+    };
+    assert_eq!(
+        stdout,
+        "true false false true \
+         0\n9223372036854775807\n-9223372036854775808\n-7\n\
+         0\n127\n-128\n65\n"
+    );
+    assert_eq!(code, 0);
+}
+
+#[test]
+fn functions_and_externs_sharing_runtime_symbol_names_compile() {
+    let Some((stdout, code)) = compile_and_run("runtime_symbol_names.nir") else {
+        return;
+    };
+    // printf's output is buffered and flushes at exit; `print` writes directly.
+    assert_eq!(stdout, "1\n4\n5\n2\n3\n6\n");
+    assert_eq!(code, 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn freed_box_checks_still_abort_when_optimized() {
+    use std::os::unix::process::ExitStatusExt;
+    if !clang_available() {
+        return;
+    }
+    for fixture in ["box_double_free_traps", "box_free_then_unbox_traps"] {
+        let json = std::fs::read_to_string(format!("tests/fixtures/{fixture}.nir")).unwrap();
+        let module = hir::parse_module(&json).unwrap();
+        let mut irs = vec![lower::lower_module(&module).unwrap()];
+        for (import, lib) in [("print", "io"), ("int_to_str", "string")] {
+            if module.imports.iter().any(|i| i.name == import) {
+                irs.push(lower_std_lib(lib));
+            }
+        }
+        let ir_refs: Vec<&str> = irs.iter().map(String::as_str).collect();
+        let binary =
+            std::env::temp_dir().join(format!("naturalc-o2-{fixture}-{}", std::process::id()));
+        link::link_modules_with_opt(&ir_refs, &binary, 2, &[], &[]).unwrap();
+        let run = Command::new(&binary).output().unwrap();
+        let _ = std::fs::remove_file(&binary);
+        assert_eq!(run.status.signal(), Some(6), "{fixture} should abort()");
+    }
+}
+
+#[test]
+fn a_return_value_is_evaluated_before_the_defers_run() {
+    // `return unbox(p) + 1` with `defer dealloc(p)` must not read freed memory.
+    let Some((stdout, code)) = compile_and_run("return_value_before_defer.nir") else {
+        return;
+    };
+    assert_eq!(stdout, "42\n");
+    assert_eq!(code, 0);
+}
+
+#[test]
+fn an_array_of_padded_adts_fits_inside_another_adt_and_a_box() {
+    let Some((stdout, code)) = compile_and_run("nested_adt_layout.nir") else {
+        return;
+    };
+    assert_eq!(stdout, "-1\ntruefalsetrue-1\ntruefalsetrue");
+    assert_eq!(code, 0);
 }

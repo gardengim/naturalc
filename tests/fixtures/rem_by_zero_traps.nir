@@ -1,0 +1,63 @@
+{
+  "name": "rem_by_zero_traps",
+  "exports": [],
+  "imports": [],
+  "adts": [],
+  "functions": [
+    {
+      "name": "main",
+      "params": [],
+      "ret_ty": "i64",
+      "body": [
+        {
+          "kind": "let",
+          "name": "a",
+          "ty": "i64",
+          "value": {
+            "kind": "int_lit",
+            "value": 5,
+            "ty": "i64"
+          }
+        },
+        {
+          "kind": "let",
+          "name": "b",
+          "ty": "i64",
+          "value": {
+            "kind": "int_lit",
+            "value": 0,
+            "ty": "i64"
+          }
+        },
+        {
+          "kind": "let",
+          "name": "c",
+          "ty": "i64",
+          "value": {
+            "kind": "binary",
+            "op": "rem",
+            "lhs": {
+              "kind": "var",
+              "name": "a",
+              "ty": "i64"
+            },
+            "rhs": {
+              "kind": "var",
+              "name": "b",
+              "ty": "i64"
+            },
+            "ty": "i64"
+          }
+        },
+        {
+          "kind": "return",
+          "value": {
+            "kind": "int_lit",
+            "value": 0,
+            "ty": "i64"
+          }
+        }
+      ]
+    }
+  ]
+}

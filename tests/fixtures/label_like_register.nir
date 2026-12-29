@@ -1,0 +1,119 @@
+{
+  "name": "label_like_register",
+  "exports": [],
+  "imports": [
+    {
+      "name": "print",
+      "params": [
+        "str"
+      ],
+      "ret_ty": "unit"
+    },
+    {
+      "name": "int_to_str",
+      "params": [
+        "i64"
+      ],
+      "ret_ty": "str"
+    }
+  ],
+  "adts": [],
+  "functions": [
+    {
+      "name": "main",
+      "params": [
+        {
+          "name": "n",
+          "ty": "i64"
+        }
+      ],
+      "ret_ty": "i64",
+      "body": [
+        {
+          "kind": "let",
+          "name": "x",
+          "ty": "i64",
+          "value": {
+            "kind": "int_lit",
+            "value": 1,
+            "ty": "i64"
+          }
+        },
+        {
+          "kind": "jump",
+          "target": "t0"
+        },
+        {
+          "kind": "label",
+          "name": "t0"
+        },
+        {
+          "kind": "jump",
+          "target": "argc"
+        },
+        {
+          "kind": "label",
+          "name": "argc"
+        },
+        {
+          "kind": "jump",
+          "target": "argv"
+        },
+        {
+          "kind": "label",
+          "name": "argv"
+        },
+        {
+          "kind": "expr",
+          "expr": {
+            "kind": "call",
+            "callee": "print",
+            "args": [
+              {
+                "kind": "binary",
+                "op": "concat",
+                "lhs": {
+                  "kind": "call",
+                  "callee": "int_to_str",
+                  "args": [
+                    {
+                      "kind": "binary",
+                      "op": "add",
+                      "lhs": {
+                        "kind": "var",
+                        "name": "x",
+                        "ty": "i64"
+                      },
+                      "rhs": {
+                        "kind": "var",
+                        "name": "n",
+                        "ty": "i64"
+                      },
+                      "ty": "i64"
+                    }
+                  ],
+                  "ty": "str"
+                },
+                "rhs": {
+                  "kind": "str_lit",
+                  "value": "\n",
+                  "ty": "str"
+                },
+                "ty": "str"
+              }
+            ],
+            "ty": "unit"
+          }
+        },
+        {
+          "kind": "return",
+          "value": {
+            "kind": "int_lit",
+            "value": 0,
+            "ty": "i64"
+          }
+        }
+      ]
+    }
+  ]
+}

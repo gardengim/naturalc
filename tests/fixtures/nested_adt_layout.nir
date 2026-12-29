@@ -1,0 +1,640 @@
+{
+  "name": "nested_adt_layout",
+  "exports": [],
+  "imports": [
+    {
+      "name": "print",
+      "params": [
+        "str"
+      ],
+      "ret_ty": "unit"
+    },
+    {
+      "name": "int_to_str",
+      "params": [
+        "i64"
+      ],
+      "ret_ty": "str"
+    },
+    {
+      "name": "bool_to_str",
+      "params": [
+        "bool"
+      ],
+      "ret_ty": "str"
+    }
+  ],
+  "adts": [
+    {
+      "name": "Flag",
+      "variants": [
+        {
+          "name": "F",
+          "fields": [
+            {
+              "name": "on",
+              "ty": "bool"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Row",
+      "variants": [
+        {
+          "name": "R",
+          "fields": [
+            {
+              "name": "flags",
+              "ty": {
+                "array": {
+                  "elem": {
+                    "adt": "Flag"
+                  },
+                  "len": 3
+                }
+              }
+            },
+            {
+              "name": "tail",
+              "ty": "i64"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "functions": [
+    {
+      "name": "main",
+      "params": [],
+      "ret_ty": "i64",
+      "body": [
+        {
+          "kind": "let",
+          "name": "r",
+          "ty": {
+            "adt": "Row"
+          },
+          "value": {
+            "kind": "adt_lit",
+            "adt": "Row",
+            "variant": "R",
+            "ty": {
+              "adt": "Row"
+            },
+            "fields": [
+              {
+                "name": "flags",
+                "value": {
+                  "kind": "array_lit",
+                  "elements": [
+                    {
+                      "kind": "adt_lit",
+                      "adt": "Flag",
+                      "variant": "F",
+                      "fields": [
+                        {
+                          "name": "on",
+                          "value": {
+                            "kind": "bool_lit",
+                            "value": true,
+                            "ty": "bool"
+                          }
+                        }
+                      ],
+                      "ty": {
+                        "adt": "Flag"
+                      }
+                    },
+                    {
+                      "kind": "adt_lit",
+                      "adt": "Flag",
+                      "variant": "F",
+                      "fields": [
+                        {
+                          "name": "on",
+                          "value": {
+                            "kind": "bool_lit",
+                            "value": false,
+                            "ty": "bool"
+                          }
+                        }
+                      ],
+                      "ty": {
+                        "adt": "Flag"
+                      }
+                    },
+                    {
+                      "kind": "adt_lit",
+                      "adt": "Flag",
+                      "variant": "F",
+                      "fields": [
+                        {
+                          "name": "on",
+                          "value": {
+                            "kind": "bool_lit",
+                            "value": true,
+                            "ty": "bool"
+                          }
+                        }
+                      ],
+                      "ty": {
+                        "adt": "Flag"
+                      }
+                    }
+                  ],
+                  "ty": {
+                    "array": {
+                      "elem": {
+                        "adt": "Flag"
+                      },
+                      "len": 3
+                    }
+                  }
+                }
+              },
+              {
+                "name": "tail",
+                "value": {
+                  "kind": "int_lit",
+                  "value": -1,
+                  "ty": "i64"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "kind": "expr",
+          "expr": {
+            "kind": "call",
+            "callee": "print",
+            "args": [
+              {
+                "kind": "binary",
+                "op": "concat",
+                "lhs": {
+                  "kind": "call",
+                  "callee": "int_to_str",
+                  "args": [
+                    {
+                      "kind": "adt_field",
+                      "value": {
+                        "kind": "var",
+                        "name": "r",
+                        "ty": {
+                          "adt": "Row"
+                        }
+                      },
+                      "variant": "R",
+                      "field": "tail",
+                      "ty": "i64"
+                    }
+                  ],
+                  "ty": "str"
+                },
+                "rhs": {
+                  "kind": "str_lit",
+                  "value": "\n",
+                  "ty": "str"
+                },
+                "ty": "str"
+              }
+            ],
+            "ty": "unit"
+          }
+        },
+        {
+          "kind": "expr",
+          "expr": {
+            "kind": "call",
+            "callee": "print",
+            "args": [
+              {
+                "kind": "call",
+                "callee": "bool_to_str",
+                "args": [
+                  {
+                    "kind": "adt_field",
+                    "value": {
+                      "kind": "index",
+                      "array": {
+                        "kind": "adt_field",
+                        "value": {
+                          "kind": "var",
+                          "name": "r",
+                          "ty": {
+                            "adt": "Row"
+                          }
+                        },
+                        "variant": "R",
+                        "field": "flags",
+                        "ty": {
+                          "array": {
+                            "elem": {
+                              "adt": "Flag"
+                            },
+                            "len": 3
+                          }
+                        }
+                      },
+                      "index": {
+                        "kind": "int_lit",
+                        "value": 0,
+                        "ty": "i64"
+                      },
+                      "ty": {
+                        "adt": "Flag"
+                      }
+                    },
+                    "variant": "F",
+                    "field": "on",
+                    "ty": "bool"
+                  }
+                ],
+                "ty": "str"
+              }
+            ],
+            "ty": "unit"
+          }
+        },
+        {
+          "kind": "expr",
+          "expr": {
+            "kind": "call",
+            "callee": "print",
+            "args": [
+              {
+                "kind": "call",
+                "callee": "bool_to_str",
+                "args": [
+                  {
+                    "kind": "adt_field",
+                    "value": {
+                      "kind": "index",
+                      "array": {
+                        "kind": "adt_field",
+                        "value": {
+                          "kind": "var",
+                          "name": "r",
+                          "ty": {
+                            "adt": "Row"
+                          }
+                        },
+                        "variant": "R",
+                        "field": "flags",
+                        "ty": {
+                          "array": {
+                            "elem": {
+                              "adt": "Flag"
+                            },
+                            "len": 3
+                          }
+                        }
+                      },
+                      "index": {
+                        "kind": "int_lit",
+                        "value": 1,
+                        "ty": "i64"
+                      },
+                      "ty": {
+                        "adt": "Flag"
+                      }
+                    },
+                    "variant": "F",
+                    "field": "on",
+                    "ty": "bool"
+                  }
+                ],
+                "ty": "str"
+              }
+            ],
+            "ty": "unit"
+          }
+        },
+        {
+          "kind": "expr",
+          "expr": {
+            "kind": "call",
+            "callee": "print",
+            "args": [
+              {
+                "kind": "call",
+                "callee": "bool_to_str",
+                "args": [
+                  {
+                    "kind": "adt_field",
+                    "value": {
+                      "kind": "index",
+                      "array": {
+                        "kind": "adt_field",
+                        "value": {
+                          "kind": "var",
+                          "name": "r",
+                          "ty": {
+                            "adt": "Row"
+                          }
+                        },
+                        "variant": "R",
+                        "field": "flags",
+                        "ty": {
+                          "array": {
+                            "elem": {
+                              "adt": "Flag"
+                            },
+                            "len": 3
+                          }
+                        }
+                      },
+                      "index": {
+                        "kind": "int_lit",
+                        "value": 2,
+                        "ty": "i64"
+                      },
+                      "ty": {
+                        "adt": "Flag"
+                      }
+                    },
+                    "variant": "F",
+                    "field": "on",
+                    "ty": "bool"
+                  }
+                ],
+                "ty": "str"
+              }
+            ],
+            "ty": "unit"
+          }
+        },
+        {
+          "kind": "let",
+          "name": "h",
+          "ty": {
+            "box": {
+              "adt": "Row"
+            }
+          },
+          "value": {
+            "kind": "box",
+            "value": {
+              "kind": "var",
+              "name": "r",
+              "ty": {
+                "adt": "Row"
+              }
+            },
+            "ty": {
+              "box": {
+                "adt": "Row"
+              }
+            }
+          }
+        },
+        {
+          "kind": "expr",
+          "expr": {
+            "kind": "call",
+            "callee": "print",
+            "args": [
+              {
+                "kind": "binary",
+                "op": "concat",
+                "lhs": {
+                  "kind": "call",
+                  "callee": "int_to_str",
+                  "args": [
+                    {
+                      "kind": "adt_field",
+                      "value": {
+                        "kind": "unbox",
+                        "value": {
+                          "kind": "var",
+                          "name": "h",
+                          "ty": {
+                            "box": {
+                              "adt": "Row"
+                            }
+                          }
+                        },
+                        "ty": {
+                          "adt": "Row"
+                        }
+                      },
+                      "variant": "R",
+                      "field": "tail",
+                      "ty": "i64"
+                    }
+                  ],
+                  "ty": "str"
+                },
+                "rhs": {
+                  "kind": "str_lit",
+                  "value": "\n",
+                  "ty": "str"
+                },
+                "ty": "str"
+              }
+            ],
+            "ty": "unit"
+          }
+        },
+        {
+          "kind": "expr",
+          "expr": {
+            "kind": "call",
+            "callee": "print",
+            "args": [
+              {
+                "kind": "call",
+                "callee": "bool_to_str",
+                "args": [
+                  {
+                    "kind": "adt_field",
+                    "value": {
+                      "kind": "index",
+                      "array": {
+                        "kind": "adt_field",
+                        "value": {
+                          "kind": "unbox",
+                          "value": {
+                            "kind": "var",
+                            "name": "h",
+                            "ty": {
+                              "box": {
+                                "adt": "Row"
+                              }
+                            }
+                          },
+                          "ty": {
+                            "adt": "Row"
+                          }
+                        },
+                        "variant": "R",
+                        "field": "flags",
+                        "ty": {
+                          "array": {
+                            "elem": {
+                              "adt": "Flag"
+                            },
+                            "len": 3
+                          }
+                        }
+                      },
+                      "index": {
+                        "kind": "int_lit",
+                        "value": 0,
+                        "ty": "i64"
+                      },
+                      "ty": {
+                        "adt": "Flag"
+                      }
+                    },
+                    "variant": "F",
+                    "field": "on",
+                    "ty": "bool"
+                  }
+                ],
+                "ty": "str"
+              }
+            ],
+            "ty": "unit"
+          }
+        },
+        {
+          "kind": "expr",
+          "expr": {
+            "kind": "call",
+            "callee": "print",
+            "args": [
+              {
+                "kind": "call",
+                "callee": "bool_to_str",
+                "args": [
+                  {
+                    "kind": "adt_field",
+                    "value": {
+                      "kind": "index",
+                      "array": {
+                        "kind": "adt_field",
+                        "value": {
+                          "kind": "unbox",
+                          "value": {
+                            "kind": "var",
+                            "name": "h",
+                            "ty": {
+                              "box": {
+                                "adt": "Row"
+                              }
+                            }
+                          },
+                          "ty": {
+                            "adt": "Row"
+                          }
+                        },
+                        "variant": "R",
+                        "field": "flags",
+                        "ty": {
+                          "array": {
+                            "elem": {
+                              "adt": "Flag"
+                            },
+                            "len": 3
+                          }
+                        }
+                      },
+                      "index": {
+                        "kind": "int_lit",
+                        "value": 1,
+                        "ty": "i64"
+                      },
+                      "ty": {
+                        "adt": "Flag"
+                      }
+                    },
+                    "variant": "F",
+                    "field": "on",
+                    "ty": "bool"
+                  }
+                ],
+                "ty": "str"
+              }
+            ],
+            "ty": "unit"
+          }
+        },
+        {
+          "kind": "expr",
+          "expr": {
+            "kind": "call",
+            "callee": "print",
+            "args": [
+              {
+                "kind": "call",
+                "callee": "bool_to_str",
+                "args": [
+                  {
+                    "kind": "adt_field",
+                    "value": {
+                      "kind": "index",
+                      "array": {
+                        "kind": "adt_field",
+                        "value": {
+                          "kind": "unbox",
+                          "value": {
+                            "kind": "var",
+                            "name": "h",
+                            "ty": {
+                              "box": {
+                                "adt": "Row"
+                              }
+                            }
+                          },
+                          "ty": {
+                            "adt": "Row"
+                          }
+                        },
+                        "variant": "R",
+                        "field": "flags",
+                        "ty": {
+                          "array": {
+                            "elem": {
+                              "adt": "Flag"
+                            },
+                            "len": 3
+                          }
+                        }
+                      },
+                      "index": {
+                        "kind": "int_lit",
+                        "value": 2,
+                        "ty": "i64"
+                      },
+                      "ty": {
+                        "adt": "Flag"
+                      }
+                    },
+                    "variant": "F",
+                    "field": "on",
+                    "ty": "bool"
+                  }
+                ],
+                "ty": "str"
+              }
+            ],
+            "ty": "unit"
+          }
+        },
+        {
+          "kind": "return",
+          "value": {
+            "kind": "int_lit",
+            "value": 0,
+            "ty": "i64"
+          }
+        }
+      ]
+    }
+  ]
+}

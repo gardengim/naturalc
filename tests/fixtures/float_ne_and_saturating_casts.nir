@@ -1,0 +1,559 @@
+{
+  "name": "float_ne_and_saturating_casts",
+  "exports": [],
+  "imports": [
+    {
+      "name": "print",
+      "params": [
+        "str"
+      ],
+      "ret_ty": "unit"
+    },
+    {
+      "name": "int_to_str",
+      "params": [
+        "i64"
+      ],
+      "ret_ty": "str"
+    },
+    {
+      "name": "bool_to_str",
+      "params": [
+        "bool"
+      ],
+      "ret_ty": "str"
+    }
+  ],
+  "adts": [],
+  "functions": [
+    {
+      "name": "main",
+      "params": [],
+      "ret_ty": "i64",
+      "body": [
+        {
+          "kind": "let",
+          "name": "z",
+          "ty": "f64",
+          "value": {
+            "kind": "float_lit",
+            "value": 0.0,
+            "ty": "f64"
+          }
+        },
+        {
+          "kind": "let",
+          "name": "n",
+          "ty": "f64",
+          "value": {
+            "kind": "binary",
+            "op": "div",
+            "lhs": {
+              "kind": "var",
+              "name": "z",
+              "ty": "f64"
+            },
+            "rhs": {
+              "kind": "var",
+              "name": "z",
+              "ty": "f64"
+            },
+            "ty": "f64"
+          }
+        },
+        {
+          "kind": "expr",
+          "expr": {
+            "kind": "call",
+            "callee": "print",
+            "args": [
+              {
+                "kind": "binary",
+                "op": "concat",
+                "lhs": {
+                  "kind": "call",
+                  "callee": "bool_to_str",
+                  "args": [
+                    {
+                      "kind": "binary",
+                      "op": "ne",
+                      "lhs": {
+                        "kind": "var",
+                        "name": "n",
+                        "ty": "f64"
+                      },
+                      "rhs": {
+                        "kind": "var",
+                        "name": "n",
+                        "ty": "f64"
+                      },
+                      "ty": "bool"
+                    }
+                  ],
+                  "ty": "str"
+                },
+                "rhs": {
+                  "kind": "str_lit",
+                  "value": " ",
+                  "ty": "str"
+                },
+                "ty": "str"
+              }
+            ],
+            "ty": "unit"
+          }
+        },
+        {
+          "kind": "expr",
+          "expr": {
+            "kind": "call",
+            "callee": "print",
+            "args": [
+              {
+                "kind": "binary",
+                "op": "concat",
+                "lhs": {
+                  "kind": "call",
+                  "callee": "bool_to_str",
+                  "args": [
+                    {
+                      "kind": "binary",
+                      "op": "eq",
+                      "lhs": {
+                        "kind": "var",
+                        "name": "n",
+                        "ty": "f64"
+                      },
+                      "rhs": {
+                        "kind": "var",
+                        "name": "n",
+                        "ty": "f64"
+                      },
+                      "ty": "bool"
+                    }
+                  ],
+                  "ty": "str"
+                },
+                "rhs": {
+                  "kind": "str_lit",
+                  "value": " ",
+                  "ty": "str"
+                },
+                "ty": "str"
+              }
+            ],
+            "ty": "unit"
+          }
+        },
+        {
+          "kind": "expr",
+          "expr": {
+            "kind": "call",
+            "callee": "print",
+            "args": [
+              {
+                "kind": "binary",
+                "op": "concat",
+                "lhs": {
+                  "kind": "call",
+                  "callee": "bool_to_str",
+                  "args": [
+                    {
+                      "kind": "binary",
+                      "op": "ne",
+                      "lhs": {
+                        "kind": "float_lit",
+                        "value": 1.5,
+                        "ty": "f64"
+                      },
+                      "rhs": {
+                        "kind": "float_lit",
+                        "value": 1.5,
+                        "ty": "f64"
+                      },
+                      "ty": "bool"
+                    }
+                  ],
+                  "ty": "str"
+                },
+                "rhs": {
+                  "kind": "str_lit",
+                  "value": " ",
+                  "ty": "str"
+                },
+                "ty": "str"
+              }
+            ],
+            "ty": "unit"
+          }
+        },
+        {
+          "kind": "expr",
+          "expr": {
+            "kind": "call",
+            "callee": "print",
+            "args": [
+              {
+                "kind": "binary",
+                "op": "concat",
+                "lhs": {
+                  "kind": "call",
+                  "callee": "bool_to_str",
+                  "args": [
+                    {
+                      "kind": "binary",
+                      "op": "ne",
+                      "lhs": {
+                        "kind": "float_lit",
+                        "value": 1.5,
+                        "ty": "f64"
+                      },
+                      "rhs": {
+                        "kind": "var",
+                        "name": "z",
+                        "ty": "f64"
+                      },
+                      "ty": "bool"
+                    }
+                  ],
+                  "ty": "str"
+                },
+                "rhs": {
+                  "kind": "str_lit",
+                  "value": " ",
+                  "ty": "str"
+                },
+                "ty": "str"
+              }
+            ],
+            "ty": "unit"
+          }
+        },
+        {
+          "kind": "expr",
+          "expr": {
+            "kind": "call",
+            "callee": "print",
+            "args": [
+              {
+                "kind": "binary",
+                "op": "concat",
+                "lhs": {
+                  "kind": "call",
+                  "callee": "int_to_str",
+                  "args": [
+                    {
+                      "kind": "cast",
+                      "value": {
+                        "kind": "var",
+                        "name": "n",
+                        "ty": "f64"
+                      },
+                      "to": "i64",
+                      "ty": "i64"
+                    }
+                  ],
+                  "ty": "str"
+                },
+                "rhs": {
+                  "kind": "str_lit",
+                  "value": "\n",
+                  "ty": "str"
+                },
+                "ty": "str"
+              }
+            ],
+            "ty": "unit"
+          }
+        },
+        {
+          "kind": "expr",
+          "expr": {
+            "kind": "call",
+            "callee": "print",
+            "args": [
+              {
+                "kind": "binary",
+                "op": "concat",
+                "lhs": {
+                  "kind": "call",
+                  "callee": "int_to_str",
+                  "args": [
+                    {
+                      "kind": "cast",
+                      "value": {
+                        "kind": "float_lit",
+                        "value": 1e+300,
+                        "ty": "f64"
+                      },
+                      "to": "i64",
+                      "ty": "i64"
+                    }
+                  ],
+                  "ty": "str"
+                },
+                "rhs": {
+                  "kind": "str_lit",
+                  "value": "\n",
+                  "ty": "str"
+                },
+                "ty": "str"
+              }
+            ],
+            "ty": "unit"
+          }
+        },
+        {
+          "kind": "expr",
+          "expr": {
+            "kind": "call",
+            "callee": "print",
+            "args": [
+              {
+                "kind": "binary",
+                "op": "concat",
+                "lhs": {
+                  "kind": "call",
+                  "callee": "int_to_str",
+                  "args": [
+                    {
+                      "kind": "cast",
+                      "value": {
+                        "kind": "float_lit",
+                        "value": -1e+300,
+                        "ty": "f64"
+                      },
+                      "to": "i64",
+                      "ty": "i64"
+                    }
+                  ],
+                  "ty": "str"
+                },
+                "rhs": {
+                  "kind": "str_lit",
+                  "value": "\n",
+                  "ty": "str"
+                },
+                "ty": "str"
+              }
+            ],
+            "ty": "unit"
+          }
+        },
+        {
+          "kind": "expr",
+          "expr": {
+            "kind": "call",
+            "callee": "print",
+            "args": [
+              {
+                "kind": "binary",
+                "op": "concat",
+                "lhs": {
+                  "kind": "call",
+                  "callee": "int_to_str",
+                  "args": [
+                    {
+                      "kind": "cast",
+                      "value": {
+                        "kind": "float_lit",
+                        "value": -7.9,
+                        "ty": "f64"
+                      },
+                      "to": "i64",
+                      "ty": "i64"
+                    }
+                  ],
+                  "ty": "str"
+                },
+                "rhs": {
+                  "kind": "str_lit",
+                  "value": "\n",
+                  "ty": "str"
+                },
+                "ty": "str"
+              }
+            ],
+            "ty": "unit"
+          }
+        },
+        {
+          "kind": "expr",
+          "expr": {
+            "kind": "call",
+            "callee": "print",
+            "args": [
+              {
+                "kind": "binary",
+                "op": "concat",
+                "lhs": {
+                  "kind": "call",
+                  "callee": "int_to_str",
+                  "args": [
+                    {
+                      "kind": "cast",
+                      "value": {
+                        "kind": "cast",
+                        "value": {
+                          "kind": "var",
+                          "name": "n",
+                          "ty": "f64"
+                        },
+                        "to": "byte",
+                        "ty": "byte"
+                      },
+                      "to": "i64",
+                      "ty": "i64"
+                    }
+                  ],
+                  "ty": "str"
+                },
+                "rhs": {
+                  "kind": "str_lit",
+                  "value": "\n",
+                  "ty": "str"
+                },
+                "ty": "str"
+              }
+            ],
+            "ty": "unit"
+          }
+        },
+        {
+          "kind": "expr",
+          "expr": {
+            "kind": "call",
+            "callee": "print",
+            "args": [
+              {
+                "kind": "binary",
+                "op": "concat",
+                "lhs": {
+                  "kind": "call",
+                  "callee": "int_to_str",
+                  "args": [
+                    {
+                      "kind": "cast",
+                      "value": {
+                        "kind": "cast",
+                        "value": {
+                          "kind": "float_lit",
+                          "value": 300.0,
+                          "ty": "f64"
+                        },
+                        "to": "byte",
+                        "ty": "byte"
+                      },
+                      "to": "i64",
+                      "ty": "i64"
+                    }
+                  ],
+                  "ty": "str"
+                },
+                "rhs": {
+                  "kind": "str_lit",
+                  "value": "\n",
+                  "ty": "str"
+                },
+                "ty": "str"
+              }
+            ],
+            "ty": "unit"
+          }
+        },
+        {
+          "kind": "expr",
+          "expr": {
+            "kind": "call",
+            "callee": "print",
+            "args": [
+              {
+                "kind": "binary",
+                "op": "concat",
+                "lhs": {
+                  "kind": "call",
+                  "callee": "int_to_str",
+                  "args": [
+                    {
+                      "kind": "cast",
+                      "value": {
+                        "kind": "cast",
+                        "value": {
+                          "kind": "float_lit",
+                          "value": -300.0,
+                          "ty": "f64"
+                        },
+                        "to": "byte",
+                        "ty": "byte"
+                      },
+                      "to": "i64",
+                      "ty": "i64"
+                    }
+                  ],
+                  "ty": "str"
+                },
+                "rhs": {
+                  "kind": "str_lit",
+                  "value": "\n",
+                  "ty": "str"
+                },
+                "ty": "str"
+              }
+            ],
+            "ty": "unit"
+          }
+        },
+        {
+          "kind": "expr",
+          "expr": {
+            "kind": "call",
+            "callee": "print",
+            "args": [
+              {
+                "kind": "binary",
+                "op": "concat",
+                "lhs": {
+                  "kind": "call",
+                  "callee": "int_to_str",
+                  "args": [
+                    {
+                      "kind": "cast",
+                      "value": {
+                        "kind": "cast",
+                        "value": {
+                          "kind": "float_lit",
+                          "value": 65.9,
+                          "ty": "f64"
+                        },
+                        "to": "byte",
+                        "ty": "byte"
+                      },
+                      "to": "i64",
+                      "ty": "i64"
+                    }
+                  ],
+                  "ty": "str"
+                },
+                "rhs": {
+                  "kind": "str_lit",
+                  "value": "\n",
+                  "ty": "str"
+                },
+                "ty": "str"
+              }
+            ],
+            "ty": "unit"
+          }
+        },
+        {
+          "kind": "return",
+          "value": {
+            "kind": "int_lit",
+            "value": 0,
+            "ty": "i64"
+          }
+        }
+      ]
+    }
+  ]
+}

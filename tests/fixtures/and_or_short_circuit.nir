@@ -1,0 +1,780 @@
+{
+  "name": "and_or_short_circuit",
+  "exports": [],
+  "imports": [
+    {
+      "name": "print",
+      "params": [
+        "str"
+      ],
+      "ret_ty": "unit"
+    },
+    {
+      "name": "bool_to_str",
+      "params": [
+        "bool"
+      ],
+      "ret_ty": "str"
+    }
+  ],
+  "adts": [],
+  "functions": [
+    {
+      "name": "main",
+      "params": [],
+      "ret_ty": "i64",
+      "body": [
+        {
+          "kind": "let",
+          "name": "a",
+          "ty": {
+            "array": {
+              "elem": "i64",
+              "len": 3
+            }
+          },
+          "value": {
+            "kind": "array_lit",
+            "elements": [
+              {
+                "kind": "int_lit",
+                "value": 1,
+                "ty": "i64"
+              },
+              {
+                "kind": "int_lit",
+                "value": 2,
+                "ty": "i64"
+              },
+              {
+                "kind": "int_lit",
+                "value": 3,
+                "ty": "i64"
+              }
+            ],
+            "ty": {
+              "array": {
+                "elem": "i64",
+                "len": 3
+              }
+            }
+          }
+        },
+        {
+          "kind": "let",
+          "name": "i",
+          "ty": "i64",
+          "value": {
+            "kind": "int_lit",
+            "value": 3,
+            "ty": "i64"
+          }
+        },
+        {
+          "kind": "let",
+          "name": "p",
+          "ty": "bool",
+          "value": {
+            "kind": "binary",
+            "op": "and",
+            "lhs": {
+              "kind": "binary",
+              "op": "lt",
+              "lhs": {
+                "kind": "var",
+                "name": "i",
+                "ty": "i64"
+              },
+              "rhs": {
+                "kind": "int_lit",
+                "value": 3,
+                "ty": "i64"
+              },
+              "ty": "bool"
+            },
+            "rhs": {
+              "kind": "binary",
+              "op": "eq",
+              "lhs": {
+                "kind": "index",
+                "array": {
+                  "kind": "var",
+                  "name": "a",
+                  "ty": {
+                    "array": {
+                      "elem": "i64",
+                      "len": 3
+                    }
+                  }
+                },
+                "index": {
+                  "kind": "var",
+                  "name": "i",
+                  "ty": "i64"
+                },
+                "ty": "i64"
+              },
+              "rhs": {
+                "kind": "int_lit",
+                "value": 2,
+                "ty": "i64"
+              },
+              "ty": "bool"
+            },
+            "ty": "bool"
+          }
+        },
+        {
+          "kind": "let",
+          "name": "q",
+          "ty": "bool",
+          "value": {
+            "kind": "binary",
+            "op": "or",
+            "lhs": {
+              "kind": "binary",
+              "op": "eq",
+              "lhs": {
+                "kind": "var",
+                "name": "i",
+                "ty": "i64"
+              },
+              "rhs": {
+                "kind": "int_lit",
+                "value": 3,
+                "ty": "i64"
+              },
+              "ty": "bool"
+            },
+            "rhs": {
+              "kind": "binary",
+              "op": "eq",
+              "lhs": {
+                "kind": "index",
+                "array": {
+                  "kind": "var",
+                  "name": "a",
+                  "ty": {
+                    "array": {
+                      "elem": "i64",
+                      "len": 3
+                    }
+                  }
+                },
+                "index": {
+                  "kind": "var",
+                  "name": "i",
+                  "ty": "i64"
+                },
+                "ty": "i64"
+              },
+              "rhs": {
+                "kind": "int_lit",
+                "value": 2,
+                "ty": "i64"
+              },
+              "ty": "bool"
+            },
+            "ty": "bool"
+          }
+        },
+        {
+          "kind": "expr",
+          "expr": {
+            "kind": "call",
+            "callee": "print",
+            "args": [
+              {
+                "kind": "call",
+                "callee": "bool_to_str",
+                "args": [
+                  {
+                    "kind": "var",
+                    "name": "p",
+                    "ty": "bool"
+                  }
+                ],
+                "ty": "str"
+              }
+            ],
+            "ty": "unit"
+          }
+        },
+        {
+          "kind": "expr",
+          "expr": {
+            "kind": "call",
+            "callee": "print",
+            "args": [
+              {
+                "kind": "call",
+                "callee": "bool_to_str",
+                "args": [
+                  {
+                    "kind": "var",
+                    "name": "q",
+                    "ty": "bool"
+                  }
+                ],
+                "ty": "str"
+              }
+            ],
+            "ty": "unit"
+          }
+        },
+        {
+          "kind": "let",
+          "name": "x00",
+          "ty": "bool",
+          "value": {
+            "kind": "bool_lit",
+            "value": false,
+            "ty": "bool"
+          }
+        },
+        {
+          "kind": "let",
+          "name": "y00",
+          "ty": "bool",
+          "value": {
+            "kind": "bool_lit",
+            "value": false,
+            "ty": "bool"
+          }
+        },
+        {
+          "kind": "expr",
+          "expr": {
+            "kind": "call",
+            "callee": "print",
+            "args": [
+              {
+                "kind": "call",
+                "callee": "bool_to_str",
+                "args": [
+                  {
+                    "kind": "binary",
+                    "op": "and",
+                    "lhs": {
+                      "kind": "var",
+                      "name": "x00",
+                      "ty": "bool"
+                    },
+                    "rhs": {
+                      "kind": "var",
+                      "name": "y00",
+                      "ty": "bool"
+                    },
+                    "ty": "bool"
+                  }
+                ],
+                "ty": "str"
+              }
+            ],
+            "ty": "unit"
+          }
+        },
+        {
+          "kind": "expr",
+          "expr": {
+            "kind": "call",
+            "callee": "print",
+            "args": [
+              {
+                "kind": "call",
+                "callee": "bool_to_str",
+                "args": [
+                  {
+                    "kind": "binary",
+                    "op": "or",
+                    "lhs": {
+                      "kind": "var",
+                      "name": "x00",
+                      "ty": "bool"
+                    },
+                    "rhs": {
+                      "kind": "var",
+                      "name": "y00",
+                      "ty": "bool"
+                    },
+                    "ty": "bool"
+                  }
+                ],
+                "ty": "str"
+              }
+            ],
+            "ty": "unit"
+          }
+        },
+        {
+          "kind": "expr",
+          "expr": {
+            "kind": "call",
+            "callee": "print",
+            "args": [
+              {
+                "kind": "call",
+                "callee": "bool_to_str",
+                "args": [
+                  {
+                    "kind": "binary",
+                    "op": "or",
+                    "lhs": {
+                      "kind": "binary",
+                      "op": "and",
+                      "lhs": {
+                        "kind": "var",
+                        "name": "x00",
+                        "ty": "bool"
+                      },
+                      "rhs": {
+                        "kind": "var",
+                        "name": "y00",
+                        "ty": "bool"
+                      },
+                      "ty": "bool"
+                    },
+                    "rhs": {
+                      "kind": "binary",
+                      "op": "or",
+                      "lhs": {
+                        "kind": "var",
+                        "name": "x00",
+                        "ty": "bool"
+                      },
+                      "rhs": {
+                        "kind": "var",
+                        "name": "y00",
+                        "ty": "bool"
+                      },
+                      "ty": "bool"
+                    },
+                    "ty": "bool"
+                  }
+                ],
+                "ty": "str"
+              }
+            ],
+            "ty": "unit"
+          }
+        },
+        {
+          "kind": "let",
+          "name": "x01",
+          "ty": "bool",
+          "value": {
+            "kind": "bool_lit",
+            "value": false,
+            "ty": "bool"
+          }
+        },
+        {
+          "kind": "let",
+          "name": "y01",
+          "ty": "bool",
+          "value": {
+            "kind": "bool_lit",
+            "value": true,
+            "ty": "bool"
+          }
+        },
+        {
+          "kind": "expr",
+          "expr": {
+            "kind": "call",
+            "callee": "print",
+            "args": [
+              {
+                "kind": "call",
+                "callee": "bool_to_str",
+                "args": [
+                  {
+                    "kind": "binary",
+                    "op": "and",
+                    "lhs": {
+                      "kind": "var",
+                      "name": "x01",
+                      "ty": "bool"
+                    },
+                    "rhs": {
+                      "kind": "var",
+                      "name": "y01",
+                      "ty": "bool"
+                    },
+                    "ty": "bool"
+                  }
+                ],
+                "ty": "str"
+              }
+            ],
+            "ty": "unit"
+          }
+        },
+        {
+          "kind": "expr",
+          "expr": {
+            "kind": "call",
+            "callee": "print",
+            "args": [
+              {
+                "kind": "call",
+                "callee": "bool_to_str",
+                "args": [
+                  {
+                    "kind": "binary",
+                    "op": "or",
+                    "lhs": {
+                      "kind": "var",
+                      "name": "x01",
+                      "ty": "bool"
+                    },
+                    "rhs": {
+                      "kind": "var",
+                      "name": "y01",
+                      "ty": "bool"
+                    },
+                    "ty": "bool"
+                  }
+                ],
+                "ty": "str"
+              }
+            ],
+            "ty": "unit"
+          }
+        },
+        {
+          "kind": "expr",
+          "expr": {
+            "kind": "call",
+            "callee": "print",
+            "args": [
+              {
+                "kind": "call",
+                "callee": "bool_to_str",
+                "args": [
+                  {
+                    "kind": "binary",
+                    "op": "or",
+                    "lhs": {
+                      "kind": "binary",
+                      "op": "and",
+                      "lhs": {
+                        "kind": "var",
+                        "name": "x01",
+                        "ty": "bool"
+                      },
+                      "rhs": {
+                        "kind": "var",
+                        "name": "y01",
+                        "ty": "bool"
+                      },
+                      "ty": "bool"
+                    },
+                    "rhs": {
+                      "kind": "binary",
+                      "op": "or",
+                      "lhs": {
+                        "kind": "var",
+                        "name": "x01",
+                        "ty": "bool"
+                      },
+                      "rhs": {
+                        "kind": "var",
+                        "name": "y01",
+                        "ty": "bool"
+                      },
+                      "ty": "bool"
+                    },
+                    "ty": "bool"
+                  }
+                ],
+                "ty": "str"
+              }
+            ],
+            "ty": "unit"
+          }
+        },
+        {
+          "kind": "let",
+          "name": "x10",
+          "ty": "bool",
+          "value": {
+            "kind": "bool_lit",
+            "value": true,
+            "ty": "bool"
+          }
+        },
+        {
+          "kind": "let",
+          "name": "y10",
+          "ty": "bool",
+          "value": {
+            "kind": "bool_lit",
+            "value": false,
+            "ty": "bool"
+          }
+        },
+        {
+          "kind": "expr",
+          "expr": {
+            "kind": "call",
+            "callee": "print",
+            "args": [
+              {
+                "kind": "call",
+                "callee": "bool_to_str",
+                "args": [
+                  {
+                    "kind": "binary",
+                    "op": "and",
+                    "lhs": {
+                      "kind": "var",
+                      "name": "x10",
+                      "ty": "bool"
+                    },
+                    "rhs": {
+                      "kind": "var",
+                      "name": "y10",
+                      "ty": "bool"
+                    },
+                    "ty": "bool"
+                  }
+                ],
+                "ty": "str"
+              }
+            ],
+            "ty": "unit"
+          }
+        },
+        {
+          "kind": "expr",
+          "expr": {
+            "kind": "call",
+            "callee": "print",
+            "args": [
+              {
+                "kind": "call",
+                "callee": "bool_to_str",
+                "args": [
+                  {
+                    "kind": "binary",
+                    "op": "or",
+                    "lhs": {
+                      "kind": "var",
+                      "name": "x10",
+                      "ty": "bool"
+                    },
+                    "rhs": {
+                      "kind": "var",
+                      "name": "y10",
+                      "ty": "bool"
+                    },
+                    "ty": "bool"
+                  }
+                ],
+                "ty": "str"
+              }
+            ],
+            "ty": "unit"
+          }
+        },
+        {
+          "kind": "expr",
+          "expr": {
+            "kind": "call",
+            "callee": "print",
+            "args": [
+              {
+                "kind": "call",
+                "callee": "bool_to_str",
+                "args": [
+                  {
+                    "kind": "binary",
+                    "op": "or",
+                    "lhs": {
+                      "kind": "binary",
+                      "op": "and",
+                      "lhs": {
+                        "kind": "var",
+                        "name": "x10",
+                        "ty": "bool"
+                      },
+                      "rhs": {
+                        "kind": "var",
+                        "name": "y10",
+                        "ty": "bool"
+                      },
+                      "ty": "bool"
+                    },
+                    "rhs": {
+                      "kind": "binary",
+                      "op": "or",
+                      "lhs": {
+                        "kind": "var",
+                        "name": "x10",
+                        "ty": "bool"
+                      },
+                      "rhs": {
+                        "kind": "var",
+                        "name": "y10",
+                        "ty": "bool"
+                      },
+                      "ty": "bool"
+                    },
+                    "ty": "bool"
+                  }
+                ],
+                "ty": "str"
+              }
+            ],
+            "ty": "unit"
+          }
+        },
+        {
+          "kind": "let",
+          "name": "x11",
+          "ty": "bool",
+          "value": {
+            "kind": "bool_lit",
+            "value": true,
+            "ty": "bool"
+          }
+        },
+        {
+          "kind": "let",
+          "name": "y11",
+          "ty": "bool",
+          "value": {
+            "kind": "bool_lit",
+            "value": true,
+            "ty": "bool"
+          }
+        },
+        {
+          "kind": "expr",
+          "expr": {
+            "kind": "call",
+            "callee": "print",
+            "args": [
+              {
+                "kind": "call",
+                "callee": "bool_to_str",
+                "args": [
+                  {
+                    "kind": "binary",
+                    "op": "and",
+                    "lhs": {
+                      "kind": "var",
+                      "name": "x11",
+                      "ty": "bool"
+                    },
+                    "rhs": {
+                      "kind": "var",
+                      "name": "y11",
+                      "ty": "bool"
+                    },
+                    "ty": "bool"
+                  }
+                ],
+                "ty": "str"
+              }
+            ],
+            "ty": "unit"
+          }
+        },
+        {
+          "kind": "expr",
+          "expr": {
+            "kind": "call",
+            "callee": "print",
+            "args": [
+              {
+                "kind": "call",
+                "callee": "bool_to_str",
+                "args": [
+                  {
+                    "kind": "binary",
+                    "op": "or",
+                    "lhs": {
+                      "kind": "var",
+                      "name": "x11",
+                      "ty": "bool"
+                    },
+                    "rhs": {
+                      "kind": "var",
+                      "name": "y11",
+                      "ty": "bool"
+                    },
+                    "ty": "bool"
+                  }
+                ],
+                "ty": "str"
+              }
+            ],
+            "ty": "unit"
+          }
+        },
+        {
+          "kind": "expr",
+          "expr": {
+            "kind": "call",
+            "callee": "print",
+            "args": [
+              {
+                "kind": "call",
+                "callee": "bool_to_str",
+                "args": [
+                  {
+                    "kind": "binary",
+                    "op": "or",
+                    "lhs": {
+                      "kind": "binary",
+                      "op": "and",
+                      "lhs": {
+                        "kind": "var",
+                        "name": "x11",
+                        "ty": "bool"
+                      },
+                      "rhs": {
+                        "kind": "var",
+                        "name": "y11",
+                        "ty": "bool"
+                      },
+                      "ty": "bool"
+                    },
+                    "rhs": {
+                      "kind": "binary",
+                      "op": "or",
+                      "lhs": {
+                        "kind": "var",
+                        "name": "x11",
+                        "ty": "bool"
+                      },
+                      "rhs": {
+                        "kind": "var",
+                        "name": "y11",
+                        "ty": "bool"
+                      },
+                      "ty": "bool"
+                    },
+                    "ty": "bool"
+                  }
+                ],
+                "ty": "str"
+              }
+            ],
+            "ty": "unit"
+          }
+        },
+        {
+          "kind": "return",
+          "value": {
+            "kind": "int_lit",
+            "value": 0,
+            "ty": "i64"
+          }
+        }
+      ]
+    }
+  ]
+}
