@@ -942,9 +942,7 @@ fn lower_expr(
             } else {
                 (&end_label, &rhs_label)
             };
-            instructions.push(format!(
-                "  br i1 {l}, label %{if_true}, label %{if_false}"
-            ));
+            instructions.push(format!("  br i1 {l}, label %{if_true}, label %{if_false}"));
             instructions.push(format!("{rhs_label}:"));
             let r = lower_expr(rhs, ctx, instructions, reg, locals)?;
             instructions.push(format!("  store i1 {r}, ptr {slot}"));
@@ -1715,7 +1713,7 @@ fn adt_total_size(name: &str, adt_defs: &HashMap<String, AdtDef>) -> Result<u32,
     let context = format!("sizing ADT `{name}`");
     checked_layout_add(4, adt_max_variant_size(def, adt_defs)?, &context)?
         .checked_next_multiple_of(4)
-        .ok_or_else(|| LowerError::LayoutOverflow(context))
+        .ok_or(LowerError::LayoutOverflow(context))
 }
 
 /// The byte size of `def`'s largest variant -- the payload buffer size
