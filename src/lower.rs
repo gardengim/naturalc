@@ -62,6 +62,12 @@ pub enum LowerError {
     Unsupported(String),
     #[error("aggregate layout overflow while {0}")]
     LayoutOverflow(String),
+    #[error(
+        "`{0}` is exported or imported under that name, but the module also calls a native \
+         function with the same symbol (an `extern`, or a libc function the compiler needs) -- \
+         rename the exported function"
+    )]
+    SymbolClash(String),
 }
 
 /// Lower a validated HIR [`Module`] to LLVM IR text (a `.ll` file body).
@@ -101,13 +107,31 @@ pub fn lower_module(module: &Module) -> Result<String, LowerError> {
         adt_defs,
         extern_decls: Vec::new(),
         runtime: HashSet::new(),
+        local_fns: module
+            .functions
+            .iter()
+            .map(|f| f.name.clone())
+            .filter(|name| name != "main" && !module.exports.contains(name))
+            .collect(),
     };
     let mut function_bodies = String::new();
 
     for function in &module.functions {
-        let is_exported = module.exports.iter().any(|name| name == &function.name);
-        function_bodies.push_str(&lower_function(function, is_exported, &mut ctx)?);
+        function_bodies.push_str(&lower_function(function, &mut ctx)?);
         function_bodies.push('\n');
+    }
+
+    // Exported and imported names are link symbols spelled as written, so one
+    // can't share a name with a native function this module calls: there is
+    // only one `@symbol`. (Local functions are renamed -- `llvm_name`.)
+    for name in module
+        .exports
+        .iter()
+        .chain(module.imports.iter().map(|i| &i.name))
+    {
+        if ctx.calls_native(name) {
+            return Err(LowerError::SymbolClash(name.clone()));
+        }
     }
 
     let mut out = String::new();
@@ -149,6 +173,11 @@ pub fn lower_module(module: &Module) -> Result<String, LowerError> {
     // declare_extern`), so every call to the same symbol shares one
     // declaration regardless of how many times it's called.
     for (symbol, param_tys, ty, is_variadic) in &ctx.extern_decls {
+        // One declaration per symbol: a call may use another function type
+        // than the declaration (opaque pointers), so the runtime's stands.
+        if ctx.runtime.contains(symbol.as_str()) {
+            continue;
+        }
         let mut params = param_tys
             .iter()
             .map(map_ty)
@@ -212,6 +241,8 @@ struct LowerCtx {
     extern_decls: Vec<(String, Vec<Ty>, Ty, bool)>,
     /// [`RUNTIME_DECLS`] symbols the emitted bodies call.
     runtime: HashSet<&'static str>,
+    /// Functions neither exported nor `main`, emitted as `@fn.<name>`.
+    local_fns: HashSet<String>,
 }
 
 impl LowerCtx {
@@ -219,6 +250,21 @@ impl LowerCtx {
     fn need(&mut self, symbol: &'static str) {
         debug_assert!(RUNTIME_DECLS.iter().any(|(s, _)| *s == symbol));
         self.runtime.insert(symbol);
+    }
+
+    /// A local function's LLVM name carries a dot, which no HIR identifier
+    /// or C symbol does, so it can't collide with `free`, an `extern`, etc.
+    fn llvm_name(&self, function: &str) -> String {
+        if self.local_fns.contains(function) {
+            format!("fn.{function}")
+        } else {
+            function.to_string()
+        }
+    }
+
+    /// Whether the emitted bodies call the native (C ABI) function `symbol`.
+    fn calls_native(&self, symbol: &str) -> bool {
+        self.runtime.contains(symbol) || self.extern_decls.iter().any(|(s, ..)| s == symbol)
     }
 
     fn intern_string(&mut self, value: &str) -> String {
@@ -269,11 +315,7 @@ impl LowerCtx {
 /// register) and declared type.
 type Locals = HashMap<String, (String, Ty)>;
 
-fn lower_function(
-    function: &Function,
-    is_exported: bool,
-    ctx: &mut LowerCtx,
-) -> Result<String, LowerError> {
+fn lower_function(function: &Function, ctx: &mut LowerCtx) -> Result<String, LowerError> {
     let is_entry = function.name == "main";
 
     let mut instructions = Vec::new();
@@ -375,10 +417,10 @@ fn lower_function(
     // function is only externally linked if the module actually exports
     // it -- otherwise `internal`, so a same-named private helper in a
     // different module can never collide with it at link time.
-    let linkage = if is_entry || is_exported {
-        ""
-    } else {
+    let linkage = if ctx.local_fns.contains(&function.name) {
         "internal "
+    } else {
+        ""
     };
 
     // Every `alloca` moves to the entry block: one executed inside a loop
@@ -396,7 +438,7 @@ fn lower_function(
         } else {
             map_ty(&function.ret_ty)?
         },
-        function.name,
+        ctx.llvm_name(&function.name),
         body.join("\n")
     ))
 }
@@ -774,7 +816,8 @@ fn lower_stmt_expr(
                 arg_operands.push(format!("{} {operand}", map_ty(param_ty)?));
             }
             instructions.push(format!(
-                "  call void @{callee}({})",
+                "  call void @{}({})",
+                ctx.llvm_name(callee),
                 arg_operands.join(", ")
             ));
             Ok(false)
@@ -951,7 +994,8 @@ fn lower_expr(
             let joined_args = arg_operands.join(", ");
             let dest = next_reg(reg);
             instructions.push(format!(
-                "  {dest} = call {llvm_ret_ty} @{callee}({joined_args})"
+                "  {dest} = call {llvm_ret_ty} @{}({joined_args})",
+                ctx.llvm_name(callee)
             ));
             Ok(dest)
         }
@@ -1928,6 +1972,26 @@ mod tests {
         assert!(ir.contains("call void @abort()"));
         assert!(ir.contains("store i64 0, ptr"));
         assert!(ir.contains("call void @free(ptr"));
+    }
+
+    #[test]
+    fn an_exported_name_colliding_with_a_called_symbol_is_a_clear_error() {
+        // An exported `labs` wrapping the extern `labs` would call itself.
+        let wrapper = r#"{"name":"m","exports":["labs"],"imports":[],"functions":[
+            {"name":"labs","params":[{"name":"x","ty":"i64"}],"ret_ty":"i64","body":[
+                {"kind":"return","value":{"kind":"extern","symbol":"labs",
+                 "args":[{"kind":"var","name":"x","ty":"i64"}],"param_tys":["i64"],"ty":"i64"}}]}]}"#;
+        // An exported `free` would be what `dealloc` calls.
+        let free = r#"{"name":"m","exports":["free"],"imports":[],"functions":[
+            {"name":"free","params":[{"name":"p","ty":"ptr"}],"ret_ty":"unit","body":[
+                {"kind":"expr","expr":{"kind":"call","callee":"dealloc",
+                 "args":[{"kind":"var","name":"p","ty":"ptr"}],"ty":"unit"}},
+                {"kind":"return"}]}]}"#;
+        for (json, symbol) in [(wrapper, "`labs`"), (free, "`free`")] {
+            let err = lower_module(&crate::hir::parse_module(json).unwrap()).unwrap_err();
+            assert!(matches!(err, LowerError::SymbolClash(_)), "{err}");
+            assert!(err.to_string().contains(symbol), "{err}");
+        }
     }
 
     #[test]

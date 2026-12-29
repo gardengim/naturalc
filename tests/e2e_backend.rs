@@ -1050,3 +1050,13 @@ fn f64_ne_is_true_for_nan_and_int_casts_saturate() {
     );
     assert_eq!(code, 0);
 }
+
+#[test]
+fn functions_and_externs_sharing_runtime_symbol_names_compile() {
+    let Some((stdout, code)) = compile_and_run("runtime_symbol_names.nir") else {
+        return;
+    };
+    // printf's output is buffered and flushes at exit; `print` writes directly.
+    assert_eq!(stdout, "1\n4\n5\n2\n3\n6\n");
+    assert_eq!(code, 0);
+}
