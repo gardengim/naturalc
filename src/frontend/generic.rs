@@ -500,7 +500,7 @@ pub(super) fn handle_response_openai_compatible(
     if verbose {
         super::print_verbose_reply(file, &text, None, usage);
     }
-    let (hir, diagnostics) = super::parse_envelope(&text, file)?;
+    let (hir, diagnostics) = super::parse_envelope(&text, file).map_err(|e| e.with_usage(usage))?;
     Ok(FrontendOutput {
         hir,
         diagnostics,
@@ -521,7 +521,7 @@ pub(super) fn handle_skeleton_response_openai_compatible(
     if verbose {
         super::print_verbose_reply(file, &text, None, usage);
     }
-    let (skeleton, diagnostics) = super::parse_skeleton_envelope(&text, file)?;
+    let (skeleton, diagnostics) = super::parse_skeleton_envelope(&text, file).map_err(|e| e.with_usage(usage))?;
     Ok(SkeletonOutput {
         skeleton,
         diagnostics,
@@ -710,7 +710,13 @@ struct MessagesResponse {
 
 #[derive(Deserialize)]
 struct AnthropicUsage {
+    /// Only the uncached part: tokens written to or read from the prompt
+    /// cache are counted in the two fields below, not here.
     input_tokens: u64,
+    #[serde(default)]
+    cache_creation_input_tokens: Option<u64>,
+    #[serde(default)]
+    cache_read_input_tokens: Option<u64>,
     output_tokens: u64,
 }
 
@@ -933,7 +939,9 @@ fn extract_anthropic_compatible_text(
         })?;
 
     let usage = body.usage.map(|u| TokenUsage {
-        input_tokens: u.input_tokens,
+        input_tokens: u.input_tokens
+            + u.cache_creation_input_tokens.unwrap_or(0)
+            + u.cache_read_input_tokens.unwrap_or(0),
         output_tokens: u.output_tokens,
     });
 
@@ -956,7 +964,7 @@ pub(super) fn handle_response_anthropic_compatible(
     if verbose {
         super::print_verbose_reply(file, &text, thinking.as_deref(), usage);
     }
-    let (hir, diagnostics) = super::parse_envelope(&text, file)?;
+    let (hir, diagnostics) = super::parse_envelope(&text, file).map_err(|e| e.with_usage(usage))?;
     Ok(FrontendOutput {
         hir,
         diagnostics,
@@ -977,7 +985,7 @@ pub(super) fn handle_skeleton_response_anthropic_compatible(
     if verbose {
         super::print_verbose_reply(file, &text, thinking.as_deref(), usage);
     }
-    let (skeleton, diagnostics) = super::parse_skeleton_envelope(&text, file)?;
+    let (skeleton, diagnostics) = super::parse_skeleton_envelope(&text, file).map_err(|e| e.with_usage(usage))?;
     Ok(SkeletonOutput {
         skeleton,
         diagnostics,
@@ -1956,5 +1964,56 @@ mod tests {
         let json: serde_json::Value = serde_json::to_value(&request).unwrap();
         assert_eq!(json["model"], "imaginary-claude-like");
         assert_eq!(json["output_config"]["effort"], "high");
+    }
+
+    #[test]
+    fn a_rejected_reply_still_reports_what_it_cost() {
+        let openai = serde_json::json!({
+            "choices": [{"message": {"content": "not json"}}],
+            "usage": {"prompt_tokens": 7, "completion_tokens": 3},
+        })
+        .to_string();
+        let anthropic = serde_json::json!({
+            "content": [{"type": "text", "text": "not json"}],
+            "usage": {"input_tokens": 7, "output_tokens": 3},
+        })
+        .to_string();
+
+        for error in [
+            handle_response_openai_compatible(200, &openai, "f", false).unwrap_err(),
+            handle_skeleton_response_openai_compatible(200, &openai, "f", false).unwrap_err(),
+            handle_response_anthropic_compatible(200, &anthropic, "f", false).unwrap_err(),
+            handle_skeleton_response_anthropic_compatible(200, &anthropic, "f", false)
+                .unwrap_err(),
+        ] {
+            let FrontendError::InvalidHir { usage, .. } = error else {
+                panic!("expected InvalidHir, got {error:?}");
+            };
+            assert_eq!(
+                usage,
+                Some(TokenUsage {
+                    input_tokens: 7,
+                    output_tokens: 3
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn anthropic_input_tokens_include_cache_writes_and_reads() {
+        let body = serde_json::json!({
+            "content": [{"type": "text", "text": "{}"}],
+            "usage": {
+                "input_tokens": 5,
+                "cache_creation_input_tokens": 100,
+                "cache_read_input_tokens": 1000,
+                "output_tokens": 2,
+            },
+        })
+        .to_string();
+
+        let (_, usage, _) = extract_anthropic_compatible_text(200, &body, "f").unwrap();
+
+        assert_eq!(usage.unwrap().input_tokens, 1105);
     }
 }

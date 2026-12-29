@@ -829,6 +829,7 @@ pub(crate) fn parse_envelope(
                 "{file}: error: model reply was not a valid {{diagnostics, hir}} envelope: {e}"
             ),
             raw_reply: text.to_string(),
+            usage: None,
         })?;
 
     let diagnostics = parse_envelope_diagnostics(envelope.diagnostics, file)?;
@@ -837,6 +838,7 @@ pub(crate) fn parse_envelope(
     let hir = hir::parse_module(&hir_text).map_err(|e| FrontendError::InvalidHir {
         message: format!("{file}: error: {e}"),
         raw_reply: text.to_string(),
+        usage: None,
     })?;
 
     Ok((hir, diagnostics))
@@ -862,6 +864,7 @@ pub(crate) fn parse_skeleton_envelope(
                 "{file}: error: model reply was not a valid {{diagnostics, skeleton}} envelope: {e}"
             ),
             raw_reply: text.to_string(),
+            usage: None,
         })?;
 
     let diagnostics = parse_envelope_diagnostics(envelope.diagnostics, file)?;
@@ -870,6 +873,7 @@ pub(crate) fn parse_skeleton_envelope(
         serde_json::from_value(envelope.skeleton).map_err(|e| FrontendError::InvalidHir {
             message: format!("{file}: error: failed to parse HIR JSON: {e}"),
             raw_reply: text.to_string(),
+            usage: None,
         })?;
 
     Ok((skeleton, diagnostics))

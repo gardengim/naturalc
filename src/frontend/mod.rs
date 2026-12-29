@@ -453,8 +453,24 @@ pub enum FrontendError {
     /// pipeline can build a repair request from it instead of just giving
     /// up. Not used for transport failures or an unrecognized diagnostic
     /// severity, which have no "prior reply" worth repairing.
+    /// `usage` is what the rejected reply cost: it was still paid for.
     #[error("{message}")]
-    InvalidHir { message: String, raw_reply: String },
+    InvalidHir {
+        message: String,
+        raw_reply: String,
+        usage: Option<TokenUsage>,
+    },
+}
+
+impl FrontendError {
+    /// Attaches what the call cost to a rejected reply; envelope parsing,
+    /// which builds `InvalidHir`, only sees the reply text.
+    fn with_usage(mut self, spent: Option<TokenUsage>) -> Self {
+        if let Self::InvalidHir { usage, .. } = &mut self {
+            *usage = spent;
+        }
+        self
+    }
 }
 
 /// Translates program-shaped source text into HIR.
@@ -866,6 +882,7 @@ impl Frontend for MockFrontend {
             return Err(FrontendError::InvalidHir {
                 message: format!("{file}: mock frontend produced invalid HIR"),
                 raw_reply: raw.clone(),
+                usage: None,
             });
         }
 
@@ -911,6 +928,7 @@ impl Frontend for MockFrontend {
             return Err(FrontendError::InvalidHir {
                 message: format!("{file}: mock frontend repair still invalid"),
                 raw_reply: "still invalid".to_string(),
+                usage: None,
             });
         }
 

@@ -191,9 +191,11 @@ enum TerminalFailure {
 /// the model produced that the compiler itself rejects
 /// (`FrontendError::InvalidHir`) is never retried here -- it's returned
 /// immediately as `TerminalFailure::InvalidHir` so the caller can decide
-/// whether to enter a semantic repair loop instead.
+/// whether to enter a semantic repair loop instead. What a rejected reply
+/// cost is added to `usage` here, since no output will carry it back.
 fn retry_frontend_call<T>(
     file: &str,
+    usage: &mut Option<TokenUsage>,
     mut call: impl FnMut() -> Result<T, FrontendError>,
 ) -> Result<T, TerminalFailure> {
     let mut last_failure = String::new();
@@ -213,7 +215,12 @@ fn retry_frontend_call<T>(
                 last_failure = message;
                 break;
             }
-            Err(FrontendError::InvalidHir { message, raw_reply }) => {
+            Err(FrontendError::InvalidHir {
+                message,
+                raw_reply,
+                usage: spent,
+            }) => {
+                accumulate_usage(usage, spent);
                 return Err(TerminalFailure::InvalidHir { message, raw_reply });
             }
         }
@@ -401,7 +408,7 @@ fn compile_skeleton_with_repair<F: Frontend + ?Sized>(
     other_skeletons: &[ModuleSkeleton],
     usage: &mut UsageTotals,
 ) -> Result<(ModuleSkeleton, Vec<Diagnostic>), PipelineError> {
-    let (mut raw_reply, mut diagnostics) = match retry_frontend_call(file, || {
+    let (mut raw_reply, mut diagnostics) = match retry_frontend_call(file, &mut usage.initial, || {
         frontend.compile_to_skeleton(source, file, other_skeletons)
     }) {
         Ok(output) => {
@@ -414,7 +421,7 @@ fn compile_skeleton_with_repair<F: Frontend + ?Sized>(
 
     for _ in 0..MAX_SEMANTIC_REPAIR_ATTEMPTS {
         let deduped = dedupe_diagnostics(diagnostics.clone());
-        match retry_frontend_call(file, || {
+        match retry_frontend_call(file, &mut usage.repair, || {
             frontend.repair_skeleton(source, file, &raw_reply, &deduped, other_skeletons)
         }) {
             Ok(output) => {
@@ -497,7 +504,7 @@ fn compile_hir_with_repair<F: Frontend + ?Sized>(
     confirmed_skeleton: &ModuleSkeleton,
     usage: &mut UsageTotals,
 ) -> Result<(Module, Vec<Diagnostic>), PipelineError> {
-    let (mut raw_reply, mut diagnostics) = match retry_frontend_call(file, || {
+    let (mut raw_reply, mut diagnostics) = match retry_frontend_call(file, &mut usage.initial, || {
         frontend.compile_to_hir(source, file, other_skeletons)
     }) {
         Ok(output) => {
@@ -516,7 +523,7 @@ fn compile_hir_with_repair<F: Frontend + ?Sized>(
 
     for _ in 0..MAX_SEMANTIC_REPAIR_ATTEMPTS {
         let deduped = dedupe_diagnostics(diagnostics.clone());
-        match retry_frontend_call(file, || {
+        match retry_frontend_call(file, &mut usage.repair, || {
             frontend.repair_hir(source, file, other_skeletons, &raw_reply, &deduped)
         }) {
             Ok(output) => {
@@ -605,7 +612,7 @@ fn lower_with_repair<F: Frontend + ?Sized>(
 
     for _ in 0..MAX_SEMANTIC_REPAIR_ATTEMPTS {
         let diagnostics = [diagnostic];
-        let output = match retry_frontend_call(file, || {
+        let output = match retry_frontend_call(file, &mut usage.repair, || {
             frontend.repair_hir(source, file, other_skeletons, &prior_reply, &diagnostics)
         }) {
             Ok(output) => output,
@@ -708,7 +715,7 @@ pub fn compile_modules_to_hir_with_extra_skeletons<F: Frontend + ?Sized>(
         |i, current, prior_reply, messages| {
             let (file, source) = &sources[i];
             let others = other_skeletons_of(current, i, extra_skeletons);
-            let output = retry_frontend_call(file, || {
+            let output = retry_frontend_call(file, &mut usage.repair, || {
                 frontend.repair_skeleton(source, file, prior_reply, messages, &others)
             })?;
             accumulate_usage(&mut usage.repair, output.usage);
@@ -761,7 +768,7 @@ pub fn compile_modules_to_hir_with_extra_skeletons<F: Frontend + ?Sized>(
                 // The same context as the first Pass 2 call, so a repaired
                 // body is cached where the next run will look for it.
                 let others = other_skeletons_of(&skeletons, i, extra_skeletons);
-                let output = retry_frontend_call(file, || {
+                let output = retry_frontend_call(file, &mut usage.repair, || {
                     frontend.repair_hir(source, file, &others, prior_reply, messages)
                 })?;
                 accumulate_usage(&mut usage.repair, output.usage);
@@ -1626,6 +1633,11 @@ mod tests {
 
     // -- Linkage repair --
 
+    const ONE_TOKEN: TokenUsage = TokenUsage {
+        input_tokens: 1,
+        output_tokens: 1,
+    };
+
     /// A scripted frontend: each file has a queue of replies per pass (the
     /// last one repeats), `Err` standing for a rejected (`InvalidHir`)
     /// reply. Records every call, so tests can see exactly what a repair
@@ -1699,6 +1711,7 @@ mod tests {
             next.map_err(|raw_reply| FrontendError::InvalidHir {
                 message: format!("{file}: error: rejected reply"),
                 raw_reply,
+                usage: Some(ONE_TOKEN),
             })
         }
 
@@ -1710,7 +1723,7 @@ mod tests {
             crate::frontend::SkeletonOutput {
                 skeleton: module.to_skeleton(),
                 diagnostics: Vec::new(),
-                usage: None,
+                usage: Some(ONE_TOKEN),
             }
         }
 
@@ -1718,7 +1731,7 @@ mod tests {
             crate::frontend::FrontendOutput {
                 hir,
                 diagnostics: Vec::new(),
-                usage: None,
+                usage: Some(ONE_TOKEN),
             }
         }
     }
@@ -2160,5 +2173,21 @@ mod tests {
             .collect();
 
         assert_eq!(table, files);
+    }
+
+    #[test]
+    fn rejected_replies_count_toward_usage() {
+        let main = module("main", &[], &[]);
+        let mut frontend = Scripted::new(&[("main.md", std::slice::from_ref(&main))]);
+        frontend
+            .bodies
+            .get_mut()
+            .insert("main.md".into(), [Err("junk".into()), Ok(main)].into());
+
+        let (.., usage) = compile_modules_to_hir(&frontend, &sources(&["main.md"])).unwrap();
+
+        // Skeleton plus the rejected body, then the one repair.
+        assert_eq!(usage.initial.unwrap().input_tokens, 2);
+        assert_eq!(usage.repair.unwrap().input_tokens, 1);
     }
 }

@@ -518,7 +518,7 @@ fn handle_response(
     if verbose {
         super::print_verbose_reply(file, &text, thinking.as_deref(), usage);
     }
-    let (hir, diagnostics) = super::parse_envelope(&text, file)?;
+    let (hir, diagnostics) = super::parse_envelope(&text, file).map_err(|e| e.with_usage(usage))?;
     Ok(FrontendOutput {
         hir,
         diagnostics,
@@ -539,7 +539,7 @@ fn handle_skeleton_response(
     if verbose {
         super::print_verbose_reply(file, &text, thinking.as_deref(), usage);
     }
-    let (skeleton, diagnostics) = super::parse_skeleton_envelope(&text, file)?;
+    let (skeleton, diagnostics) = super::parse_skeleton_envelope(&text, file).map_err(|e| e.with_usage(usage))?;
     Ok(SkeletonOutput {
         skeleton,
         diagnostics,
@@ -1062,5 +1062,24 @@ mod tests {
         let err = handle_skeleton_response(200, "not even json", "main.txt", false)
             .expect_err("malformed body should fail");
         assert!(err.to_string().contains("failed to parse"));
+    }
+
+    #[test]
+    fn a_rejected_reply_still_reports_what_it_cost() {
+        let body = serde_json::json!({
+            "candidates": [{"content": {"parts": [{"text": "not json"}]}}],
+            "usageMetadata": {"promptTokenCount": 7, "candidatesTokenCount": 3},
+        })
+        .to_string();
+
+        for error in [
+            handle_response(200, &body, "f", false).unwrap_err(),
+            handle_skeleton_response(200, &body, "f", false).unwrap_err(),
+        ] {
+            let FrontendError::InvalidHir { usage, .. } = error else {
+                panic!("expected InvalidHir, got {error:?}");
+            };
+            assert_eq!(usage.map(|u| (u.input_tokens, u.output_tokens)), Some((7, 3)));
+        }
     }
 }
