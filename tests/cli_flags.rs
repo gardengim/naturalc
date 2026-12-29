@@ -388,3 +388,18 @@ fn a_provider_prefixed_model_with_no_explicit_provider_flag_is_accepted() {
         "stderr: {stderr}"
     );
 }
+
+#[test]
+fn a_missing_stdlib_input_names_the_file_to_pass() {
+    let scratch = ScratchDir::new("missing-stdlib");
+    let input = fixture_path("hello_world.nir");
+
+    let run = naturalc(&[input.to_str().unwrap()], &scratch.0);
+
+    assert_eq!(run.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(
+        stderr.contains("add lib/std/io.nir to the compile's inputs"),
+        "{stderr}"
+    );
+}
