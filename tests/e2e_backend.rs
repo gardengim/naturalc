@@ -1,4 +1,5 @@
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use naturalc::{hir, link, lower};
 
@@ -48,10 +49,13 @@ fn compile_fixture(fixture_name: &str) -> Option<std::path::PathBuf> {
         irs.push(lower_std_lib("string"));
     }
 
+    // Unique per call: several tests share a fixture and run in parallel.
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
     let output_path = std::env::temp_dir().join(format!(
-        "naturalc-e2e-{}-{}",
+        "naturalc-e2e-{}-{}-{}",
         fixture_name.replace('.', "_"),
-        std::process::id()
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
     ));
     let ir_refs: Vec<&str> = irs.iter().map(String::as_str).collect();
     link::link_modules(&ir_refs, &output_path).expect("fixture should link");
