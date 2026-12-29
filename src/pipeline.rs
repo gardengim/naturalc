@@ -482,53 +482,97 @@ fn compile_hir_with_repair<F: Frontend + ?Sized>(
     )))
 }
 
+fn has_main(module: &Module) -> bool {
+    module.functions.iter().any(|f| f.name == "main")
+}
+
+/// Why a lowering repair's reply can't replace module `i`, one reason per
+/// line: it must still keep its own Pass 1 promises, link against the other
+/// modules (`linked`), and leave the program's one `main` where it was.
+fn repaired_module_problems(
+    module: &Module,
+    had_main: bool,
+    confirmed_skeleton: &ModuleSkeleton,
+    linked: &[ModuleSkeleton],
+    i: usize,
+) -> Vec<String> {
+    let mut candidate = linked.to_vec();
+    candidate[i] = module.to_skeleton();
+    let mut problems: Vec<String> = own_skeleton_mismatch(confirmed_skeleton, module)
+        .into_iter()
+        .chain(hir::linkage_issues(&candidate).into_iter().map(|i| i.message))
+        .collect();
+    match (had_main, has_main(module)) {
+        (true, false) => problems.push("this module must still define `main`".to_string()),
+        (false, true) => problems.push("this module must not define `main`".to_string()),
+        _ => {}
+    }
+    problems
+}
+
 /// Lowers `module` to LLVM IR text, repairing a lowering failure (valid
 /// HIR the backend can't yet lower -- an unsupported construct, or a
 /// layout overflow) up to [`MAX_SEMANTIC_REPAIR_ATTEMPTS`] times by
 /// feeding the deterministic `LowerError` back to the model as
 /// `repair_hir`'s `prior_reply` (the module's own JSON, since it's
-/// already valid HIR, not an invalid reply) and `diagnostics`. Same
-/// full-envelope-replacement shape and budget as
-/// [`compile_hir_with_repair`], one stage later.
+/// already valid HIR, not an invalid reply) and `diagnostics`. A reply that
+/// is invalid, or fails [`repaired_module_problems`], uses up an attempt and
+/// is fed back the same way. `linked[i]` is updated to the accepted module.
+#[allow(clippy::too_many_arguments)]
 fn lower_with_repair<F: Frontend + ?Sized>(
     frontend: &F,
     file: &str,
     source: &str,
     other_skeletons: &[ModuleSkeleton],
-    mut module: Module,
+    module: Module,
+    confirmed_skeleton: &ModuleSkeleton,
+    linked: &mut [ModuleSkeleton],
+    i: usize,
     usage: &mut UsageTotals,
 ) -> Result<String, PipelineError> {
-    let mut last_error = match lower::lower_module(&module) {
+    let mut diagnostic = match lower::lower_module(&module) {
         Ok(ir) => return Ok(ir),
-        Err(e) => e,
+        Err(e) => e.to_string(),
     };
+    let had_main = has_main(&module);
+    let mut prior_reply = serde_json::to_string(&module).unwrap_or_default();
 
     for _ in 0..MAX_SEMANTIC_REPAIR_ATTEMPTS {
-        let raw_reply = serde_json::to_string(&module).unwrap_or_default();
-        let diagnostics = vec![last_error.to_string()];
+        let diagnostics = [diagnostic];
         let output = match retry_frontend_call(file, || {
-            frontend.repair_hir(source, file, other_skeletons, &raw_reply, &diagnostics)
+            frontend.repair_hir(source, file, other_skeletons, &prior_reply, &diagnostics)
         }) {
             Ok(output) => output,
             Err(TerminalFailure::Frontend(message)) => {
                 return Err(PipelineError::Frontend(message));
             }
-            Err(TerminalFailure::InvalidHir { message, .. }) => {
-                return Err(PipelineError::Frontend(format!(
-                    "{file}: error: repair reply for a lowering failure was itself invalid: {message}"
-                )));
+            Err(TerminalFailure::InvalidHir { message, raw_reply }) => {
+                prior_reply = raw_reply;
+                diagnostic = message;
+                continue;
             }
         };
         accumulate_usage(&mut usage.repair, output.usage);
-        module = output.hir;
-        match lower::lower_module(&module) {
-            Ok(ir) => return Ok(ir),
-            Err(e) => last_error = e,
-        }
+        check_errors(&output.diagnostics)?;
+        prior_reply = serde_json::to_string(&output.hir).unwrap_or_default();
+
+        let problems =
+            repaired_module_problems(&output.hir, had_main, confirmed_skeleton, linked, i);
+        diagnostic = if problems.is_empty() {
+            match lower::lower_module(&output.hir) {
+                Ok(ir) => {
+                    linked[i] = output.hir.to_skeleton();
+                    return Ok(ir);
+                }
+                Err(e) => e.to_string(),
+            }
+        } else {
+            problems.join("\n")
+        };
     }
 
     Err(PipelineError::Frontend(format!(
-        "{file}: error: lowering repair failed after {MAX_SEMANTIC_REPAIR_ATTEMPTS} attempt(s): {last_error}"
+        "{file}: error: lowering repair failed after {MAX_SEMANTIC_REPAIR_ATTEMPTS} attempt(s): {diagnostic}"
     )))
 }
 
@@ -731,6 +775,14 @@ pub fn compile_modules_to_ir_with_extra_skeletons<F: Frontend + ?Sized>(
     let (modules, skeletons, diagnostics, mut usage) =
         compile_modules_to_hir_with_extra_skeletons(frontend, sources, extra_skeletons)?;
 
+    // What each module currently exports and imports, for re-checking a
+    // lowering repair.
+    let mut linked: Vec<ModuleSkeleton> = modules
+        .iter()
+        .map(|(_file, module)| module.to_skeleton())
+        .chain(extra_skeletons.iter().cloned())
+        .collect();
+
     let mut irs: Vec<(String, String)> = Vec::with_capacity(modules.len());
     for (i, (file, module)) in modules.into_iter().enumerate() {
         let other_skeletons = other_skeletons_of(&skeletons, i, extra_skeletons);
@@ -741,6 +793,9 @@ pub fn compile_modules_to_ir_with_extra_skeletons<F: Frontend + ?Sized>(
             source,
             &other_skeletons,
             module,
+            &skeletons[i],
+            &mut linked,
+            i,
             &mut usage,
         )?;
         irs.push((file, ir));
@@ -1914,5 +1969,91 @@ mod tests {
         assert_eq!(frontend.count("skeleton"), 2, "every file still gets Pass 1");
         assert_eq!(frontend.count("repair_skeleton"), 0);
         assert_eq!(frontend.count("body"), 0);
+    }
+
+    // -- Lowering repair --
+
+    /// Exports `helper` and imports nothing, but can't lower.
+    fn unlowerable_helper() -> Module {
+        let mut m = unlowerable_extern_conflict_module();
+        let helper = module("helper", &["helper"], &[]);
+        m.name = "helper".to_string();
+        m.functions[0].name = "broken".to_string();
+        m.functions.extend(helper.functions);
+        m.exports = helper.exports;
+        m
+    }
+
+    fn lowering_repair(replies: &[Result<Module, String>]) -> (Scripted, ModulesToIrResult) {
+        let main = module("main", &[], &["helper"]);
+        let helper = module("helper", &["helper"], &[]);
+        let mut frontend = Scripted::new(&[
+            ("main.md", std::slice::from_ref(&main)),
+            ("helper.md", std::slice::from_ref(&helper)),
+        ]);
+        let mut queue = vec![Ok(unlowerable_helper())];
+        queue.extend_from_slice(replies);
+        frontend
+            .bodies
+            .get_mut()
+            .insert("helper.md".into(), queue.into());
+        let result = compile_modules_to_ir(&frontend, &sources(&["main.md", "helper.md"]))
+            .expect("the repair should eventually be accepted");
+        (frontend, result)
+    }
+
+    fn last_repair_diagnostics(frontend: &Scripted) -> String {
+        let calls = frontend.calls.borrow();
+        let last = calls.iter().rfind(|c| c.kind == "repair_hir").unwrap();
+        last.diagnostics.join("\n")
+    }
+
+    #[test]
+    fn an_invalid_lowering_repair_reply_consumes_an_attempt_and_is_fed_back() {
+        let (frontend, _) = lowering_repair(&[
+            Err("junk".into()),
+            Ok(module("helper", &["helper"], &[])),
+        ]);
+
+        assert_eq!(frontend.count("repair_hir"), 2);
+        assert!(last_repair_diagnostics(&frontend).contains("rejected reply"));
+    }
+
+    #[test]
+    fn a_lowering_repair_that_drops_a_promised_export_is_rejected() {
+        let (frontend, _) = lowering_repair(&[
+            Ok(module("helper", &[], &[])),
+            Ok(module("helper", &["helper"], &[])),
+        ]);
+
+        assert_eq!(frontend.count("repair_hir"), 2);
+        let diagnostics = last_repair_diagnostics(&frontend);
+        assert!(diagnostics.contains("Pass 1 skeleton"), "{diagnostics}");
+        assert!(diagnostics.contains("imports `helper`"), "{diagnostics}");
+    }
+
+    #[test]
+    fn a_lowering_repair_that_adds_a_second_main_or_a_bad_import_is_rejected() {
+        let mut bad = module("helper", &["helper"], &["nope"]);
+        bad.functions.extend(hello_world_module().functions);
+        let (frontend, _) =
+            lowering_repair(&[Ok(bad), Ok(module("helper", &["helper"], &[]))]);
+
+        let diagnostics = last_repair_diagnostics(&frontend);
+        assert!(diagnostics.contains("nope"), "{diagnostics}");
+        assert!(diagnostics.contains("must not define `main`"), "{diagnostics}");
+    }
+
+    #[test]
+    fn an_error_diagnostic_on_a_lowering_repair_fails_the_compile() {
+        let mut frontend = crate::frontend::MockFrontend::lowering_fails_then_repaired(
+            unlowerable_extern_conflict_module(),
+            hello_world_module(),
+        );
+        frontend.set_repair_diagnostics(vec![Diagnostic::error("main.txt", "gave up")]);
+
+        let err = compile_modules_to_ir(&frontend, &sources(&["main.txt"])).unwrap_err();
+
+        assert_eq!(err.to_string(), "main.txt: error: gave up");
     }
 }

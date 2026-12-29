@@ -637,9 +637,17 @@ pub struct MockFrontend {
     /// existing behavior (repair returns the same module the initial call
     /// would have).
     lowering_repair_hir: Option<Module>,
+    /// Overrides `diagnostics` on `repair_hir` replies when set.
+    repair_diagnostics: Option<Vec<Diagnostic>>,
 }
 
 impl MockFrontend {
+    /// Diagnostics carried by `repair_hir` replies (and no others).
+    #[cfg(test)]
+    pub(crate) fn set_repair_diagnostics(&mut self, diagnostics: Vec<Diagnostic>) {
+        self.repair_diagnostics = Some(diagnostics);
+    }
+
     /// Every call succeeds with `hir` and no diagnostics.
     pub fn succeeding(hir: Module) -> Self {
         Self {
@@ -653,6 +661,7 @@ impl MockFrontend {
             repair_fail_until_call: 0,
             repair_always_invalid: false,
             lowering_repair_hir: None,
+            repair_diagnostics: None,
         }
     }
 
@@ -669,6 +678,7 @@ impl MockFrontend {
             repair_fail_until_call: 0,
             repair_always_invalid: false,
             lowering_repair_hir: None,
+            repair_diagnostics: None,
         }
     }
 
@@ -686,6 +696,7 @@ impl MockFrontend {
             repair_fail_until_call: 0,
             repair_always_invalid: false,
             lowering_repair_hir: None,
+            repair_diagnostics: None,
         }
     }
 
@@ -702,6 +713,7 @@ impl MockFrontend {
             repair_fail_until_call: 0,
             repair_always_invalid: false,
             lowering_repair_hir: None,
+            repair_diagnostics: None,
         }
     }
 
@@ -720,6 +732,7 @@ impl MockFrontend {
             repair_fail_until_call: 0,
             repair_always_invalid: false,
             lowering_repair_hir: None,
+            repair_diagnostics: None,
         }
     }
 
@@ -742,6 +755,7 @@ impl MockFrontend {
             repair_fail_until_call: repair_failures,
             repair_always_invalid: false,
             lowering_repair_hir: None,
+            repair_diagnostics: None,
         }
     }
 
@@ -761,6 +775,7 @@ impl MockFrontend {
             repair_fail_until_call: 0,
             repair_always_invalid: true,
             lowering_repair_hir: None,
+            repair_diagnostics: None,
         }
     }
 
@@ -781,6 +796,7 @@ impl MockFrontend {
             repair_fail_until_call: 0,
             repair_always_invalid: false,
             lowering_repair_hir: Some(repaired_hir),
+            repair_diagnostics: None,
         }
     }
 
@@ -808,6 +824,7 @@ impl MockFrontend {
             repair_fail_until_call: 0,
             repair_always_invalid: false,
             lowering_repair_hir: Some(repaired_hir),
+            repair_diagnostics: None,
         }
     }
 }
@@ -911,7 +928,10 @@ impl Frontend for MockFrontend {
                 .clone()
                 .or_else(|| self.success_hir.clone())
                 .expect("MockFrontend repair configured without a success_hir"),
-            diagnostics: self.diagnostics.clone(),
+            diagnostics: self
+                .repair_diagnostics
+                .clone()
+                .unwrap_or_else(|| self.diagnostics.clone()),
             usage: None,
         })
     }
