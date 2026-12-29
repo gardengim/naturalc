@@ -795,7 +795,7 @@ fn lower_stmt_expr(
             // Mark freed before handing the block back to libc's `free` --
             // a later `Unbox`/`free` on this same pointer must trap, not
             // silently corrupt memory.
-            instructions.push(format!("  store i64 0, ptr {header_ptr}"));
+            instructions.push(format!("  store volatile i64 0, ptr {header_ptr}"));
             instructions.push(format!("  call void @free(ptr {header_ptr})"));
             Ok(false)
         }
@@ -1462,6 +1462,10 @@ fn emit_division_check(
 /// the same "runtime trap, not undefined behavior" posture as the
 /// ADT-field-mismatch/array-bounds traps elsewhere in this file. Used by
 /// both `Unbox` and `free`'s lowering (`lower_stmt_expr`).
+///
+/// The header accesses are `volatile`: the check deliberately reads memory
+/// after `free`, which the optimizer otherwise knows is undefined and (at
+/// `-O2`) replaced the whole trapping program with `unreachable`.
 fn emit_liveness_check(
     ptr_operand: &str,
     ctx: &mut LowerCtx,
@@ -1473,7 +1477,7 @@ fn emit_liveness_check(
         "  {header_ptr} = getelementptr i8, ptr {ptr_operand}, i64 -8"
     ));
     let live = next_reg(reg);
-    instructions.push(format!("  {live} = load i64, ptr {header_ptr}"));
+    instructions.push(format!("  {live} = load volatile i64, ptr {header_ptr}"));
     let is_live = next_reg(reg);
     instructions.push(format!("  {is_live} = icmp eq i64 {live}, 1"));
     emit_trap_unless(&is_live, "box_live", ctx, instructions, reg);
@@ -1863,7 +1867,7 @@ mod tests {
         // `owned` path (see the header-check test below), which always
         // loads the header before deciding whether to trap.
         assert!(!ir.contains("call void @abort()"));
-        assert!(!ir.contains("store i64 0, ptr"));
+        assert!(!ir.contains("store volatile i64 0, ptr"));
     }
 
     #[test]
@@ -1877,7 +1881,7 @@ mod tests {
 
         assert!(ir.contains("declare void @free(ptr)"));
         assert!(ir.contains("call void @abort()"));
-        assert!(ir.contains("store i64 0, ptr"));
+        assert!(ir.contains("store volatile i64 0, ptr"));
     }
 
     #[test]
@@ -1970,7 +1974,7 @@ mod tests {
         assert!(ir.contains("getelementptr i8, ptr %t.") && ir.contains("i64 -8"));
         assert!(ir.contains("icmp eq i64"));
         assert!(ir.contains("call void @abort()"));
-        assert!(ir.contains("store i64 0, ptr"));
+        assert!(ir.contains("store volatile i64 0, ptr"));
         assert!(ir.contains("call void @free(ptr"));
     }
 

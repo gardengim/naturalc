@@ -1060,3 +1060,29 @@ fn functions_and_externs_sharing_runtime_symbol_names_compile() {
     assert_eq!(stdout, "1\n4\n5\n2\n3\n6\n");
     assert_eq!(code, 0);
 }
+
+#[cfg(unix)]
+#[test]
+fn freed_box_checks_still_abort_when_optimized() {
+    use std::os::unix::process::ExitStatusExt;
+    if !clang_available() {
+        return;
+    }
+    for fixture in ["box_double_free_traps", "box_free_then_unbox_traps"] {
+        let json = std::fs::read_to_string(format!("tests/fixtures/{fixture}.nir")).unwrap();
+        let module = hir::parse_module(&json).unwrap();
+        let mut irs = vec![lower::lower_module(&module).unwrap()];
+        for (import, lib) in [("print", "io"), ("int_to_str", "string")] {
+            if module.imports.iter().any(|i| i.name == import) {
+                irs.push(lower_std_lib(lib));
+            }
+        }
+        let ir_refs: Vec<&str> = irs.iter().map(String::as_str).collect();
+        let binary =
+            std::env::temp_dir().join(format!("naturalc-o2-{fixture}-{}", std::process::id()));
+        link::link_modules_with_opt(&ir_refs, &binary, 2, &[], &[]).unwrap();
+        let run = Command::new(&binary).output().unwrap();
+        let _ = std::fs::remove_file(&binary);
+        assert_eq!(run.status.signal(), Some(6), "{fixture} should abort()");
+    }
+}
