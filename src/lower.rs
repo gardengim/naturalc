@@ -291,7 +291,7 @@ fn lower_function(
 
     let param_list = if is_entry && !function.params.is_empty() {
         lower_main_cli_args(function, ctx, &mut instructions, &mut reg, &mut locals)?;
-        "i32 %argc, ptr %argv".to_string()
+        "i32 %.argc, ptr %.argv".to_string()
     } else {
         // Materialize each parameter into a stack slot so it behaves exactly
         // like a `let`-bound local for the rest of lowering (one uniform
@@ -412,7 +412,7 @@ fn lower_function(
 
 /// Populates `main`'s declared params (assumed by `hir::validate` to be
 /// `i64`/`f64`/`str` only) from the real `argv` the linked binary's actual
-/// `main(i32 %argc, ptr %argv)` receives -- `argv[0]` is the program name,
+/// `main(i32 %.argc, ptr %.argv)` receives -- `argv[0]` is the program name,
 /// so declared param `i` reads `argv[i + 1]`.
 ///
 /// Validates first: a wrong `argc`, or a non-numeric string for an
@@ -441,7 +441,7 @@ fn lower_main_cli_args(
 
     let argc_matches = next_reg(reg);
     instructions.push(format!(
-        "  {argc_matches} = icmp eq i32 %argc, {expected_argc}"
+        "  {argc_matches} = icmp eq i32 %.argc, {expected_argc}"
     ));
     instructions.push(format!(
         "  br i1 {argc_matches}, label %{argc_ok_label}, label %{argc_err_label}"
@@ -449,7 +449,7 @@ fn lower_main_cli_args(
 
     instructions.push(format!("{argc_err_label}:"));
     let actual_args = next_reg(reg);
-    instructions.push(format!("  {actual_args} = sub i32 %argc, 1"));
+    instructions.push(format!("  {actual_args} = sub i32 %.argc, 1"));
     let argc_msg = ctx.intern_string(&format!(
         "error: expected {expected_args} argument(s), got %d\n"
     ));
@@ -465,7 +465,7 @@ fn lower_main_cli_args(
         let argv_index = i + 1;
         let elem_ptr = next_reg(reg);
         instructions.push(format!(
-            "  {elem_ptr} = getelementptr ptr, ptr %argv, i64 {argv_index}"
+            "  {elem_ptr} = getelementptr ptr, ptr %.argv, i64 {argv_index}"
         ));
         let arg_str = next_reg(reg);
         instructions.push(format!("  {arg_str} = load ptr, ptr {elem_ptr}"));
@@ -1513,7 +1513,7 @@ fn unary_instruction(op: UnaryOp, ty: &Ty, v: &str) -> Result<String, LowerError
 
 /// Allocates the next unique numeric ID from a function-local counter.
 /// Shared between register names and basic-block labels: they're distinct
-/// name strings ("%t3" vs. "if.then.3") even when they share a number, so
+/// name strings ("%t.3" vs. "index.ok.3") even when they share a number, so
 /// reusing one counter for both is safe and avoids threading two counters
 /// through every lowering function.
 fn next_id(reg: &mut usize) -> usize {
@@ -1522,13 +1522,15 @@ fn next_id(reg: &mut usize) -> usize {
     id
 }
 
-/// Register names are prefixed (`%t0`, `%t1`, ...) rather than bare numbers.
+/// Register names are prefixed (`%t.0`, `%t.1`, ...) rather than bare numbers.
 /// LLVM's textual IR requires purely numeric unnamed registers (`%0`, `%1`,
 /// ...) to be assigned in strict, gap-free order matching every implicit
 /// value slot in the function; a letter prefix makes them "named" values
-/// instead, which carry no such ordering constraint.
+/// instead, which carry no such ordering constraint. Registers share LLVM's
+/// namespace with block labels, and user labels are spelled verbatim -- the
+/// dot (never part of a HIR identifier) is what makes a clash impossible.
 fn next_reg(reg: &mut usize) -> String {
-    format!("%t{}", next_id(reg))
+    format!("%t.{}", next_id(reg))
 }
 
 /// Whether any function body in `module` contains an `Expr::Alloc` --
@@ -1938,7 +1940,7 @@ mod tests {
         assert!(ir.contains("call void @print(ptr @.str.0)"));
         assert!(ir.contains("Hello, world!"));
         assert!(ir.contains("trunc i64 0 to i32"));
-        assert!(ir.contains("ret i32 %t0"));
+        assert!(ir.contains("ret i32 %t.0"));
     }
 
     #[test]
@@ -1986,13 +1988,13 @@ mod tests {
 
         // `align 1` on every load/store -- a runtime-computed byte offset
         // has no alignment guarantee.
-        assert!(ir.contains("store i64 42, ptr %t3, align 1"));
-        assert!(ir.contains("load i64, ptr %t5, align 1"));
-        assert!(ir.contains("store double 3.5, ptr %t3, align 1"));
-        assert!(ir.contains("load double, ptr %t5, align 1"));
-        assert!(ir.contains("store i1 1, ptr %t3, align 1"));
-        assert!(ir.contains("load i1, ptr %t5, align 1"));
-        assert!(ir.contains("store ptr @.str.0, ptr %t3, align 1"));
+        assert!(ir.contains("store i64 42, ptr %t.3, align 1"));
+        assert!(ir.contains("load i64, ptr %t.5, align 1"));
+        assert!(ir.contains("store double 3.5, ptr %t.3, align 1"));
+        assert!(ir.contains("load double, ptr %t.5, align 1"));
+        assert!(ir.contains("store i1 1, ptr %t.3, align 1"));
+        assert!(ir.contains("load i1, ptr %t.5, align 1"));
+        assert!(ir.contains("store ptr @.str.0, ptr %t.3, align 1"));
         assert!(ir.contains("store [2 x i64]"));
         assert!(ir.contains("load [2 x i64]"));
         assert!(ir.contains("store %adt.Pair"));
@@ -2061,12 +2063,12 @@ mod tests {
         assert!(ir.contains("call ptr @malloc(i64 16)"));
         assert!(ir.contains("store i64 1, ptr"));
         assert!(
-            ir.contains("getelementptr i8, ptr %t"),
+            ir.contains("getelementptr i8, ptr %t."),
             "expected an offset-past-header getelementptr"
         );
         // free: liveness check (getelementptr -8, load, icmp, trap), then
         // poison the header and call the real libc free.
-        assert!(ir.contains("getelementptr i8, ptr %t") && ir.contains("i64 -8"));
+        assert!(ir.contains("getelementptr i8, ptr %t.") && ir.contains("i64 -8"));
         assert!(ir.contains("icmp eq i64"));
         assert!(ir.contains("call void @abort()"));
         assert!(ir.contains("store i64 0, ptr"));
@@ -2685,56 +2687,56 @@ mod tests {
     #[test]
     fn binary_instruction_selects_expected_opcodes() {
         assert_eq!(
-            binary_instruction(BinOp::Add, &Ty::I64, "%t0", "%t1").unwrap(),
-            "add i64 %t0, %t1"
+            binary_instruction(BinOp::Add, &Ty::I64, "%t.0", "%t.1").unwrap(),
+            "add i64 %t.0, %t.1"
         );
         assert_eq!(
-            binary_instruction(BinOp::Div, &Ty::I64, "%t0", "%t1").unwrap(),
-            "sdiv i64 %t0, %t1"
+            binary_instruction(BinOp::Div, &Ty::I64, "%t.0", "%t.1").unwrap(),
+            "sdiv i64 %t.0, %t.1"
         );
         assert_eq!(
-            binary_instruction(BinOp::Rem, &Ty::I64, "%t0", "%t1").unwrap(),
-            "srem i64 %t0, %t1"
+            binary_instruction(BinOp::Rem, &Ty::I64, "%t.0", "%t.1").unwrap(),
+            "srem i64 %t.0, %t.1"
         );
         assert_eq!(
-            binary_instruction(BinOp::Add, &Ty::F64, "%t0", "%t1").unwrap(),
-            "fadd double %t0, %t1"
+            binary_instruction(BinOp::Add, &Ty::F64, "%t.0", "%t.1").unwrap(),
+            "fadd double %t.0, %t.1"
         );
         assert_eq!(
-            binary_instruction(BinOp::Lt, &Ty::I64, "%t0", "%t1").unwrap(),
-            "icmp slt i64 %t0, %t1"
+            binary_instruction(BinOp::Lt, &Ty::I64, "%t.0", "%t.1").unwrap(),
+            "icmp slt i64 %t.0, %t.1"
         );
     }
 
     #[test]
     fn binary_instruction_selects_expected_opcodes_for_byte() {
         assert_eq!(
-            binary_instruction(BinOp::Add, &Ty::Byte, "%t0", "%t1").unwrap(),
-            "add i8 %t0, %t1"
+            binary_instruction(BinOp::Add, &Ty::Byte, "%t.0", "%t.1").unwrap(),
+            "add i8 %t.0, %t.1"
         );
         assert_eq!(
-            binary_instruction(BinOp::Div, &Ty::Byte, "%t0", "%t1").unwrap(),
-            "sdiv i8 %t0, %t1"
+            binary_instruction(BinOp::Div, &Ty::Byte, "%t.0", "%t.1").unwrap(),
+            "sdiv i8 %t.0, %t.1"
         );
         assert_eq!(
-            binary_instruction(BinOp::Lt, &Ty::Byte, "%t0", "%t1").unwrap(),
-            "icmp slt i8 %t0, %t1"
+            binary_instruction(BinOp::Lt, &Ty::Byte, "%t.0", "%t.1").unwrap(),
+            "icmp slt i8 %t.0, %t.1"
         );
     }
 
     #[test]
     fn unary_instruction_selects_expected_opcodes() {
         assert_eq!(
-            unary_instruction(UnaryOp::Neg, &Ty::I64, "%t0").unwrap(),
-            "sub i64 0, %t0"
+            unary_instruction(UnaryOp::Neg, &Ty::I64, "%t.0").unwrap(),
+            "sub i64 0, %t.0"
         );
         assert_eq!(
-            unary_instruction(UnaryOp::Neg, &Ty::F64, "%t0").unwrap(),
-            "fneg double %t0"
+            unary_instruction(UnaryOp::Neg, &Ty::F64, "%t.0").unwrap(),
+            "fneg double %t.0"
         );
         assert_eq!(
-            unary_instruction(UnaryOp::Not, &Ty::Bool, "%t0").unwrap(),
-            "xor i1 %t0, true"
+            unary_instruction(UnaryOp::Not, &Ty::Bool, "%t.0").unwrap(),
+            "xor i1 %t.0, true"
         );
     }
 
@@ -2759,14 +2761,14 @@ mod tests {
 
     #[test]
     fn unsupported_operator_type_combination_is_rejected() {
-        let err = binary_instruction(BinOp::And, &Ty::I64, "%t0", "%t1")
+        let err = binary_instruction(BinOp::And, &Ty::I64, "%t.0", "%t.1")
             .expect_err("`and` on i64 should be unsupported");
         assert!(matches!(err, LowerError::Unsupported(_)));
     }
 
     #[test]
     fn unsupported_unary_operator_type_combination_is_rejected() {
-        let err = unary_instruction(UnaryOp::Neg, &Ty::Bool, "%t0")
+        let err = unary_instruction(UnaryOp::Neg, &Ty::Bool, "%t.0")
             .expect_err("`neg` on bool should be unsupported");
         assert!(matches!(err, LowerError::Unsupported(_)));
     }

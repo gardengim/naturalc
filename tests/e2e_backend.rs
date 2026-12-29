@@ -987,3 +987,14 @@ fn a_str_let_the_taken_path_skipped_reads_as_empty() {
     assert_eq!(stdout, "[]\n");
     assert_eq!(code, 0);
 }
+
+#[test]
+fn labels_spelled_like_registers_or_main_params_compile() {
+    let Some((stdout, _stderr, code)) =
+        compile_and_run_with_args("label_like_register.nir", &["41"])
+    else {
+        return;
+    };
+    assert_eq!(stdout, "42\n");
+    assert_eq!(code, 0);
+}
