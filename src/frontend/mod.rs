@@ -96,6 +96,7 @@ pub(crate) fn repair_request_message(
 ) -> String {
     let diagnostics_block = diagnostics
         .iter()
+        .flat_map(|d| d.lines())
         .map(|d| format!("- {d}"))
         .collect::<Vec<_>>()
         .join("\n");
@@ -1218,5 +1219,17 @@ mod tests {
         ] {
             assert!(list_models(Some(provider), None).is_ok());
         }
+    }
+
+    #[test]
+    fn repair_message_bullets_every_line_of_a_multi_line_diagnostic() {
+        let diagnostics = ["first\nsecond".to_string(), "third".to_string()];
+
+        let message = repair_request_message("src", "prior", &diagnostics, &[]);
+
+        assert!(
+            message.contains("Diagnostics:\n- first\n- second\n- third\n\n"),
+            "{message}"
+        );
     }
 }
