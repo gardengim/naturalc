@@ -278,7 +278,7 @@ struct ResponseFormat<'a> {
     kind: &'a str,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 struct ChatCompletionsResponse {
     #[serde(default)]
     choices: Vec<Choice>,
@@ -436,11 +436,16 @@ fn extract_openai_compatible_text(
     body_json: &str,
     file: &str,
 ) -> Result<(String, Option<TokenUsage>), FrontendError> {
-    let body: ChatCompletionsResponse = serde_json::from_str(body_json).map_err(|e| {
-        FrontendError::Failed(format!(
-            "{file}: error: failed to parse OpenAI API response: {e}"
-        ))
-    })?;
+    let body: ChatCompletionsResponse = match serde_json::from_str(body_json) {
+        Ok(body) => body,
+        // A proxy's HTML 502 page, say: the status alone decides below.
+        Err(_) if !(200..300).contains(&status) => Default::default(),
+        Err(e) => {
+            return Err(FrontendError::Failed(format!(
+                "{file}: error: failed to parse OpenAI API response: {e}"
+            )));
+        }
+    };
 
     if !(200..300).contains(&status) {
         let message = body
@@ -500,7 +505,7 @@ pub(super) fn handle_response_openai_compatible(
     if verbose {
         super::print_verbose_reply(file, &text, None, usage);
     }
-    let (hir, diagnostics) = super::parse_envelope(&text, file)?;
+    let (hir, diagnostics) = super::parse_envelope(&text, file).map_err(|e| e.with_usage(usage))?;
     Ok(FrontendOutput {
         hir,
         diagnostics,
@@ -521,7 +526,8 @@ pub(super) fn handle_skeleton_response_openai_compatible(
     if verbose {
         super::print_verbose_reply(file, &text, None, usage);
     }
-    let (skeleton, diagnostics) = super::parse_skeleton_envelope(&text, file)?;
+    let (skeleton, diagnostics) =
+        super::parse_skeleton_envelope(&text, file).map_err(|e| e.with_usage(usage))?;
     Ok(SkeletonOutput {
         skeleton,
         diagnostics,
@@ -696,7 +702,7 @@ struct MessageParam<'a> {
     content: &'a str,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 struct MessagesResponse {
     #[serde(default)]
     content: Vec<ContentBlock>,
@@ -710,7 +716,13 @@ struct MessagesResponse {
 
 #[derive(Deserialize)]
 struct AnthropicUsage {
+    /// Only the uncached part: tokens written to or read from the prompt
+    /// cache are counted in the two fields below, not here.
     input_tokens: u64,
+    #[serde(default)]
+    cache_creation_input_tokens: Option<u64>,
+    #[serde(default)]
+    cache_read_input_tokens: Option<u64>,
     output_tokens: u64,
 }
 
@@ -883,11 +895,16 @@ fn extract_anthropic_compatible_text(
     body_json: &str,
     file: &str,
 ) -> Result<(String, Option<TokenUsage>, Option<String>), FrontendError> {
-    let body: MessagesResponse = serde_json::from_str(body_json).map_err(|e| {
-        FrontendError::Failed(format!(
-            "{file}: error: failed to parse Claude API response: {e}"
-        ))
-    })?;
+    let body: MessagesResponse = match serde_json::from_str(body_json) {
+        Ok(body) => body,
+        // A proxy's HTML 502 page, say: the status alone decides below.
+        Err(_) if !(200..300).contains(&status) => Default::default(),
+        Err(e) => {
+            return Err(FrontendError::Failed(format!(
+                "{file}: error: failed to parse Claude API response: {e}"
+            )));
+        }
+    };
 
     if !(200..300).contains(&status) {
         let message = body
@@ -933,7 +950,9 @@ fn extract_anthropic_compatible_text(
         })?;
 
     let usage = body.usage.map(|u| TokenUsage {
-        input_tokens: u.input_tokens,
+        input_tokens: u.input_tokens
+            + u.cache_creation_input_tokens.unwrap_or(0)
+            + u.cache_read_input_tokens.unwrap_or(0),
         output_tokens: u.output_tokens,
     });
 
@@ -956,7 +975,7 @@ pub(super) fn handle_response_anthropic_compatible(
     if verbose {
         super::print_verbose_reply(file, &text, thinking.as_deref(), usage);
     }
-    let (hir, diagnostics) = super::parse_envelope(&text, file)?;
+    let (hir, diagnostics) = super::parse_envelope(&text, file).map_err(|e| e.with_usage(usage))?;
     Ok(FrontendOutput {
         hir,
         diagnostics,
@@ -977,7 +996,8 @@ pub(super) fn handle_skeleton_response_anthropic_compatible(
     if verbose {
         super::print_verbose_reply(file, &text, thinking.as_deref(), usage);
     }
-    let (skeleton, diagnostics) = super::parse_skeleton_envelope(&text, file)?;
+    let (skeleton, diagnostics) =
+        super::parse_skeleton_envelope(&text, file).map_err(|e| e.with_usage(usage))?;
     Ok(SkeletonOutput {
         skeleton,
         diagnostics,
@@ -1956,5 +1976,83 @@ mod tests {
         let json: serde_json::Value = serde_json::to_value(&request).unwrap();
         assert_eq!(json["model"], "imaginary-claude-like");
         assert_eq!(json["output_config"]["effort"], "high");
+    }
+
+    #[test]
+    fn a_rejected_reply_still_reports_what_it_cost() {
+        let openai = serde_json::json!({
+            "choices": [{"message": {"content": "not json"}}],
+            "usage": {"prompt_tokens": 7, "completion_tokens": 3},
+        })
+        .to_string();
+        let anthropic = serde_json::json!({
+            "content": [{"type": "text", "text": "not json"}],
+            "usage": {"input_tokens": 7, "output_tokens": 3},
+        })
+        .to_string();
+
+        for error in [
+            handle_response_openai_compatible(200, &openai, "f", false).unwrap_err(),
+            handle_skeleton_response_openai_compatible(200, &openai, "f", false).unwrap_err(),
+            handle_response_anthropic_compatible(200, &anthropic, "f", false).unwrap_err(),
+            handle_skeleton_response_anthropic_compatible(200, &anthropic, "f", false).unwrap_err(),
+        ] {
+            let FrontendError::InvalidHir { usage, .. } = error else {
+                panic!("expected InvalidHir, got {error:?}");
+            };
+            assert_eq!(
+                usage,
+                Some(TokenUsage {
+                    input_tokens: 7,
+                    output_tokens: 3
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn anthropic_input_tokens_include_cache_writes_and_reads() {
+        let body = serde_json::json!({
+            "content": [{"type": "text", "text": "{}"}],
+            "usage": {
+                "input_tokens": 5,
+                "cache_creation_input_tokens": 100,
+                "cache_read_input_tokens": 1000,
+                "output_tokens": 2,
+            },
+        })
+        .to_string();
+
+        let (_, usage, _) = extract_anthropic_compatible_text(200, &body, "f").unwrap();
+
+        assert_eq!(usage.unwrap().input_tokens, 1105);
+    }
+
+    #[test]
+    fn an_http_error_with_a_non_json_body_is_still_classified_by_status() {
+        type Extract = fn(u16, &str) -> Option<FrontendError>;
+        let extractors: [Extract; 2] = [
+            |status, body| extract_openai_compatible_text(status, body, "f").err(),
+            |status, body| extract_anthropic_compatible_text(status, body, "f").err(),
+        ];
+        for extract in extractors {
+            for status in [408, 429, 502, 503, 529] {
+                let error = extract(status, "<html>Bad Gateway</html>").unwrap();
+                assert!(
+                    matches!(&error, FrontendError::Retryable(m) if m.contains(&status.to_string())),
+                    "{status}: {error:?}"
+                );
+            }
+            let error = extract(403, "<html>Forbidden</html>").unwrap();
+            assert!(
+                matches!(&error, FrontendError::Failed(m) if m.contains("HTTP 403")),
+                "{error:?}"
+            );
+            let error = extract(200, "<html>captive portal</html>").unwrap();
+            assert!(
+                matches!(&error, FrontendError::Failed(m) if m.contains("failed to parse")),
+                "{error:?}"
+            );
+        }
     }
 }

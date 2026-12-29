@@ -154,6 +154,10 @@ impl Frontend for MixedFrontend<'_> {
     fn commit(&self, file: &str) {
         self.live.commit(file);
     }
+
+    fn discard_hir(&self, file: &str) {
+        self.live.discard_hir(file);
+    }
 }
 
 /// Loads `.env` from the current working directory only -- never

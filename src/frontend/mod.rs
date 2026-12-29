@@ -96,6 +96,7 @@ pub(crate) fn repair_request_message(
 ) -> String {
     let diagnostics_block = diagnostics
         .iter()
+        .flat_map(|d| d.lines())
         .map(|d| format!("- {d}"))
         .collect::<Vec<_>>()
         .join("\n");
@@ -452,8 +453,24 @@ pub enum FrontendError {
     /// pipeline can build a repair request from it instead of just giving
     /// up. Not used for transport failures or an unrecognized diagnostic
     /// severity, which have no "prior reply" worth repairing.
+    /// `usage` is what the rejected reply cost: it was still paid for.
     #[error("{message}")]
-    InvalidHir { message: String, raw_reply: String },
+    InvalidHir {
+        message: String,
+        raw_reply: String,
+        usage: Option<TokenUsage>,
+    },
+}
+
+impl FrontendError {
+    /// Attaches what the call cost to a rejected reply; envelope parsing,
+    /// which builds `InvalidHir`, only sees the reply text.
+    fn with_usage(mut self, spent: Option<TokenUsage>) -> Self {
+        if let Self::InvalidHir { usage, .. } = &mut self {
+            *usage = spent;
+        }
+        self
+    }
 }
 
 /// Translates program-shaped source text into HIR.
@@ -539,6 +556,11 @@ pub trait Frontend {
     /// from being cached and silently replayed on the next run instead of
     /// giving the model another chance.
     fn commit(&self, _file: &str) {}
+
+    /// Drops what [`commit`](Self::commit) would persist for `file`'s body:
+    /// the pipeline rejected the reply it just got, but may still succeed
+    /// with the one it had before.
+    fn discard_hir(&self, _file: &str) {}
 }
 
 /// Forwards every [`Frontend`] method to the boxed value's own
@@ -597,6 +619,10 @@ impl Frontend for Box<dyn Frontend> {
     fn commit(&self, file: &str) {
         self.as_ref().commit(file)
     }
+
+    fn discard_hir(&self, file: &str) {
+        self.as_ref().discard_hir(file)
+    }
 }
 
 /// A test-only frontend that returns a pre-programmed sequence of results:
@@ -637,9 +663,17 @@ pub struct MockFrontend {
     /// existing behavior (repair returns the same module the initial call
     /// would have).
     lowering_repair_hir: Option<Module>,
+    /// Overrides `diagnostics` on `repair_hir` replies when set.
+    repair_diagnostics: Option<Vec<Diagnostic>>,
 }
 
 impl MockFrontend {
+    /// Diagnostics carried by `repair_hir` replies (and no others).
+    #[cfg(test)]
+    pub(crate) fn set_repair_diagnostics(&mut self, diagnostics: Vec<Diagnostic>) {
+        self.repair_diagnostics = Some(diagnostics);
+    }
+
     /// Every call succeeds with `hir` and no diagnostics.
     pub fn succeeding(hir: Module) -> Self {
         Self {
@@ -653,6 +687,7 @@ impl MockFrontend {
             repair_fail_until_call: 0,
             repair_always_invalid: false,
             lowering_repair_hir: None,
+            repair_diagnostics: None,
         }
     }
 
@@ -669,6 +704,7 @@ impl MockFrontend {
             repair_fail_until_call: 0,
             repair_always_invalid: false,
             lowering_repair_hir: None,
+            repair_diagnostics: None,
         }
     }
 
@@ -686,6 +722,7 @@ impl MockFrontend {
             repair_fail_until_call: 0,
             repair_always_invalid: false,
             lowering_repair_hir: None,
+            repair_diagnostics: None,
         }
     }
 
@@ -702,6 +739,7 @@ impl MockFrontend {
             repair_fail_until_call: 0,
             repair_always_invalid: false,
             lowering_repair_hir: None,
+            repair_diagnostics: None,
         }
     }
 
@@ -720,6 +758,7 @@ impl MockFrontend {
             repair_fail_until_call: 0,
             repair_always_invalid: false,
             lowering_repair_hir: None,
+            repair_diagnostics: None,
         }
     }
 
@@ -742,6 +781,7 @@ impl MockFrontend {
             repair_fail_until_call: repair_failures,
             repair_always_invalid: false,
             lowering_repair_hir: None,
+            repair_diagnostics: None,
         }
     }
 
@@ -761,6 +801,7 @@ impl MockFrontend {
             repair_fail_until_call: 0,
             repair_always_invalid: true,
             lowering_repair_hir: None,
+            repair_diagnostics: None,
         }
     }
 
@@ -781,6 +822,7 @@ impl MockFrontend {
             repair_fail_until_call: 0,
             repair_always_invalid: false,
             lowering_repair_hir: Some(repaired_hir),
+            repair_diagnostics: None,
         }
     }
 
@@ -808,6 +850,7 @@ impl MockFrontend {
             repair_fail_until_call: 0,
             repair_always_invalid: false,
             lowering_repair_hir: Some(repaired_hir),
+            repair_diagnostics: None,
         }
     }
 }
@@ -848,6 +891,7 @@ impl Frontend for MockFrontend {
             return Err(FrontendError::InvalidHir {
                 message: format!("{file}: mock frontend produced invalid HIR"),
                 raw_reply: raw.clone(),
+                usage: None,
             });
         }
 
@@ -893,6 +937,7 @@ impl Frontend for MockFrontend {
             return Err(FrontendError::InvalidHir {
                 message: format!("{file}: mock frontend repair still invalid"),
                 raw_reply: "still invalid".to_string(),
+                usage: None,
             });
         }
 
@@ -911,7 +956,10 @@ impl Frontend for MockFrontend {
                 .clone()
                 .or_else(|| self.success_hir.clone())
                 .expect("MockFrontend repair configured without a success_hir"),
-            diagnostics: self.diagnostics.clone(),
+            diagnostics: self
+                .repair_diagnostics
+                .clone()
+                .unwrap_or_else(|| self.diagnostics.clone()),
             usage: None,
         })
     }
@@ -1198,5 +1246,17 @@ mod tests {
         ] {
             assert!(list_models(Some(provider), None).is_ok());
         }
+    }
+
+    #[test]
+    fn repair_message_bullets_every_line_of_a_multi_line_diagnostic() {
+        let diagnostics = ["first\nsecond".to_string(), "third".to_string()];
+
+        let message = repair_request_message("src", "prior", &diagnostics, &[]);
+
+        assert!(
+            message.contains("Diagnostics:\n- first\n- second\n- third\n\n"),
+            "{message}"
+        );
     }
 }

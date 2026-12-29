@@ -23,6 +23,11 @@ pub enum LinkError {
     Io(#[from] std::io::Error),
     #[error("clang failed:\n{0}")]
     ClangFailed(String),
+    #[error(
+        "clang rejected the LLVM IR -- unless it came from your own `.ll` input, this is a \
+         naturalc compiler bug, not a problem with your program:\n{0}"
+    )]
+    InvalidIr(String),
 }
 
 /// Compile and link several modules' LLVM IR text into one native
@@ -99,8 +104,6 @@ fn run_clang(
     cmd.arg("-o").arg(output);
     let run = cmd.output();
 
-    drop(ir_files);
-
     let result = match run {
         Ok(o) => o,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(LinkError::ClangNotFound),
@@ -108,9 +111,20 @@ fn run_clang(
     };
 
     if !result.status.success() {
-        return Err(LinkError::ClangFailed(
-            String::from_utf8_lossy(&result.stderr).into_owned(),
-        ));
+        let stderr = String::from_utf8_lossy(&result.stderr).into_owned();
+        // A linker failure (a missing symbol or `-l` library) is the
+        // program's; GNU ld can name the `.ll` file too, so rule it out first.
+        let rejected_ir = !stderr.contains("linker command failed")
+            && (stderr.contains("invalid LLVM IR")
+                || stderr.contains("Broken module")
+                || ir_files
+                    .iter()
+                    .any(|f| stderr.contains(&format!("{}:", f.path().display()))));
+        return Err(if rejected_ir {
+            LinkError::InvalidIr(stderr)
+        } else {
+            LinkError::ClangFailed(stderr)
+        });
     }
     Ok(())
 }
@@ -228,5 +242,43 @@ mod tests {
         };
 
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn ir_clang_rejects_is_reported_as_a_compiler_bug() {
+        if Command::new("clang").arg("--version").output().is_err() {
+            eprintln!("skipping: clang not found on PATH");
+            return;
+        }
+        let output = tempfile::Builder::new().suffix(".out").tempfile().unwrap();
+        let undefined_value = "define i32 @main() {\n  ret i32 %x\n}\n";
+        let fails_the_verifier = "define i32 @main() {\n  %x = add i32 %y, 1\n  \
+                                  %y = add i32 %x, 1\n  ret i32 %x\n}\n";
+
+        for ir in [undefined_value, fails_the_verifier] {
+            let error = link_modules(&[ir], output.path()).unwrap_err();
+            assert!(matches!(error, LinkError::InvalidIr(_)), "{error}");
+            assert!(error.to_string().contains("compiler bug"), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_linker_failure_is_not_blamed_on_the_compiler() {
+        if Command::new("clang").arg("--version").output().is_err() {
+            eprintln!("skipping: clang not found on PATH");
+            return;
+        }
+        let output = tempfile::Builder::new().suffix(".out").tempfile().unwrap();
+        let undefined_symbol = "declare void @naturalc_no_such_symbol()\n\
+             define i32 @main() {\n  call void @naturalc_no_such_symbol()\n  ret i32 0\n}\n";
+        let fine = "define i32 @main() {\n  ret i32 0\n}\n";
+        let missing_lib = ["naturalc_no_such_lib".to_string()];
+
+        for error in [
+            link_modules(&[undefined_symbol], output.path()).unwrap_err(),
+            link_modules_with_opt(&[fine], output.path(), 0, &missing_lib, &[]).unwrap_err(),
+        ] {
+            assert!(matches!(error, LinkError::ClangFailed(_)), "{error}");
+        }
     }
 }

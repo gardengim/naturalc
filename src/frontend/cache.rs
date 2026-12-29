@@ -208,11 +208,13 @@ impl<F: Frontend> Frontend for CachingFrontend<F> {
     }
 
     /// Repair calls are always live -- never served from, or written
-    /// directly to, disk. The eventual output stages into the *same*
-    /// `pending_skeleton` entry (same `skeleton_entry_path`) a first-try
-    /// `compile_to_skeleton` for this `source` would have used, so a
-    /// successful repair is committed and cached exactly like a first-try
-    /// success -- see [`Frontend::commit`]'s doc comment.
+    /// directly to, disk. The output replaces this file's
+    /// `pending_skeleton` entry, so a successful repair is committed like a
+    /// first-try success -- see [`Frontend::commit`]'s doc comment. It is
+    /// keyed by the `other_skeletons` the repair saw: after a schema repair
+    /// that is the first try's key; after a linkage repair (which also sees
+    /// later files) it usually isn't, so the next run misses rather than
+    /// serve a skeleton shaped by files its key doesn't name.
     fn repair_skeleton(
         &self,
         source: &str,
@@ -254,6 +256,10 @@ impl<F: Frontend> Frontend for CachingFrontend<F> {
 
     fn cache_outcome(&self, file: &str) -> Option<CacheOutcome> {
         self.outcome_for(file)
+    }
+
+    fn discard_hir(&self, file: &str) {
+        self.pending.borrow_mut().remove(file);
     }
 
     fn commit(&self, file: &str) {
