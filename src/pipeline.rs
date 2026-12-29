@@ -217,6 +217,23 @@ fn dedupe_diagnostics(mut diagnostics: Vec<String>) -> Vec<String> {
     diagnostics
 }
 
+/// Fails with every error-severity diagnostic, one per line, if there is
+/// one -- warnings never abort.
+fn check_errors<'a>(
+    diagnostics: impl IntoIterator<Item = &'a Diagnostic>,
+) -> Result<(), PipelineError> {
+    let errors: Vec<String> = diagnostics
+        .into_iter()
+        .filter(|d| d.is_error())
+        .map(ToString::to_string)
+        .collect();
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(PipelineError::Diagnostics(errors.join("\n")))
+    }
+}
+
 /// Every skeleton except `skeletons[skip]`, then `extra_skeletons` -- the
 /// cross-module context for one file's Pass 2 or repair call.
 fn other_skeletons_of(
@@ -570,6 +587,8 @@ pub fn compile_modules_to_hir_with_extra_skeletons<F: Frontend + ?Sized>(
         skeleton_diagnostics.push(file_diagnostics);
         skeletons.push(skeleton);
     }
+    // An error here already fails the compile: spend nothing more on it.
+    check_errors(skeleton_diagnostics.iter().flatten())?;
 
     repair_linkage(
         &mut skeletons,
@@ -586,6 +605,7 @@ pub fn compile_modules_to_hir_with_extra_skeletons<F: Frontend + ?Sized>(
             Ok((output.skeleton, output.diagnostics))
         },
     )?;
+    check_errors(skeleton_diagnostics.iter().flatten())?;
     diagnostics.extend(skeleton_diagnostics.into_iter().flatten());
 
     let all_skeletons: Vec<ModuleSkeleton> = skeletons
@@ -679,15 +699,7 @@ pub fn compile_modules_to_hir_with_extra_skeletons<F: Frontend + ?Sized>(
         diagnostics.push(Diagnostic::error("link", e.to_string()));
     }
 
-    if diagnostics.iter().any(Diagnostic::is_error) {
-        let messages = diagnostics
-            .iter()
-            .filter(|d| d.is_error())
-            .map(ToString::to_string)
-            .collect::<Vec<_>>()
-            .join("\n");
-        return Err(PipelineError::Diagnostics(messages));
-    }
+    check_errors(&diagnostics)?;
 
     let modules: Vec<(String, Module)> = sources
         .iter()
@@ -1502,6 +1514,8 @@ mod tests {
     /// request was built from.
     #[derive(Default)]
     struct Scripted {
+        /// Returned with every Pass 1 reply.
+        skeleton_diagnostics: Vec<Diagnostic>,
         skeletons: Replies,
         bodies: Replies,
         calls: std::cell::RefCell<Vec<Call>>,
@@ -1533,7 +1547,7 @@ mod tests {
             Self {
                 skeletons: script(files),
                 bodies: script(files),
-                calls: Default::default(),
+                ..Default::default()
             }
         }
 
@@ -1598,8 +1612,11 @@ mod tests {
             file: &str,
             others: &[ModuleSkeleton],
         ) -> Result<crate::frontend::SkeletonOutput, FrontendError> {
-            self.reply("skeleton", file, "", &[], others)
-                .map(Self::skeleton_output)
+            let mut output = self
+                .reply("skeleton", file, "", &[], others)
+                .map(Self::skeleton_output)?;
+            output.diagnostics = self.skeleton_diagnostics.clone();
+            Ok(output)
         }
 
         fn compile_to_hir(
@@ -1877,5 +1894,25 @@ mod tests {
         let calls = frontend.calls.borrow();
         let body = calls.iter().find(|c| c.kind == "body").unwrap();
         assert_eq!(body.others, vec![extra]);
+    }
+
+    #[test]
+    fn a_pass_1_error_diagnostic_stops_before_pass_2() {
+        // Also an unresolved import: no linkage repair is paid for either.
+        let main = module("main", &[], &["nope"]);
+        let mut frontend = Scripted::new(&[
+            ("main.md", std::slice::from_ref(&main)),
+            ("other.md", &[module("other", &[], &[])]),
+        ]);
+        frontend.skeleton_diagnostics = vec![Diagnostic::error("x.md", "incomprehensible input")];
+
+        let err =
+            compile_modules_to_hir(&frontend, &sources(&["main.md", "other.md"])).unwrap_err();
+
+        let line = "x.md: error: incomprehensible input";
+        assert_eq!(err.to_string(), format!("{line}\n{line}"));
+        assert_eq!(frontend.count("skeleton"), 2, "every file still gets Pass 1");
+        assert_eq!(frontend.count("repair_skeleton"), 0);
+        assert_eq!(frontend.count("body"), 0);
     }
 }
