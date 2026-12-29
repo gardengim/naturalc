@@ -211,9 +211,9 @@ fn retry_frontend_call<T>(
                         std::cmp::min(retry_delay * 2, std::time::Duration::from_secs(16));
                 }
             }
+            // Not worth retrying, so there are no attempts to report.
             Err(FrontendError::Failed(message)) => {
-                last_failure = message;
-                break;
+                return Err(TerminalFailure::Frontend(message));
             }
             Err(FrontendError::InvalidHir {
                 message,
@@ -419,7 +419,9 @@ fn compile_skeleton_with_repair<F: Frontend + ?Sized>(
         Err(TerminalFailure::InvalidHir { message, raw_reply }) => (raw_reply, vec![message]),
     };
 
-    for _ in 0..MAX_SEMANTIC_REPAIR_ATTEMPTS {
+    let mut attempts = 0;
+    while attempts < MAX_SEMANTIC_REPAIR_ATTEMPTS {
+        attempts += 1;
         let deduped = dedupe_diagnostics(diagnostics.clone());
         match retry_frontend_call(file, &mut usage.repair, || {
             frontend.repair_skeleton(source, file, &raw_reply, &deduped, other_skeletons)
@@ -435,14 +437,19 @@ fn compile_skeleton_with_repair<F: Frontend + ?Sized>(
                 message,
                 raw_reply: next_raw,
             }) => {
+                let repeated = next_raw == raw_reply;
                 raw_reply = next_raw;
                 diagnostics = vec![message];
+                // Asking again would only buy the same reply.
+                if repeated {
+                    break;
+                }
             }
         }
     }
 
     Err(PipelineError::Frontend(format!(
-        "{file}: error: semantic repair failed after {MAX_SEMANTIC_REPAIR_ATTEMPTS} attempt(s): {}",
+        "{file}: error: semantic repair failed after {attempts} attempt(s): {}",
         diagnostics.join("; ")
     )))
 }
@@ -521,36 +528,38 @@ fn compile_hir_with_repair<F: Frontend + ?Sized>(
         Err(TerminalFailure::InvalidHir { message, raw_reply }) => (raw_reply, vec![message]),
     };
 
-    for _ in 0..MAX_SEMANTIC_REPAIR_ATTEMPTS {
+    let mut attempts = 0;
+    while attempts < MAX_SEMANTIC_REPAIR_ATTEMPTS {
+        attempts += 1;
         let deduped = dedupe_diagnostics(diagnostics.clone());
-        match retry_frontend_call(file, &mut usage.repair, || {
+        let (next_raw, message) = match retry_frontend_call(file, &mut usage.repair, || {
             frontend.repair_hir(source, file, other_skeletons, &raw_reply, &deduped)
         }) {
             Ok(output) => {
                 accumulate_usage(&mut usage.repair, output.usage);
                 match own_skeleton_mismatch(confirmed_skeleton, &output.hir) {
                     None => return Ok((output.hir, output.diagnostics)),
-                    Some(message) => {
-                        raw_reply = serde_json::to_string(&output.hir).unwrap_or_default();
-                        diagnostics = vec![message];
-                    }
+                    Some(message) => (
+                        serde_json::to_string(&output.hir).unwrap_or_default(),
+                        message,
+                    ),
                 }
             }
             Err(TerminalFailure::Frontend(message)) => {
                 return Err(PipelineError::Frontend(message));
             }
-            Err(TerminalFailure::InvalidHir {
-                message,
-                raw_reply: next_raw,
-            }) => {
-                raw_reply = next_raw;
-                diagnostics = vec![message];
-            }
+            Err(TerminalFailure::InvalidHir { message, raw_reply }) => (raw_reply, message),
+        };
+        let repeated = next_raw == raw_reply;
+        raw_reply = next_raw;
+        diagnostics = vec![message];
+        if repeated {
+            break;
         }
     }
 
     Err(PipelineError::Frontend(format!(
-        "{file}: error: semantic repair failed after {MAX_SEMANTIC_REPAIR_ATTEMPTS} attempt(s): {}",
+        "{file}: error: semantic repair failed after {attempts} attempt(s): {}",
         diagnostics.join("; ")
     )))
 }
@@ -610,42 +619,53 @@ fn lower_with_repair<F: Frontend + ?Sized>(
     let had_main = has_main(&module);
     let mut prior_reply = serde_json::to_string(&module).unwrap_or_default();
 
-    for _ in 0..MAX_SEMANTIC_REPAIR_ATTEMPTS {
-        let diagnostics = [diagnostic];
-        let output = match retry_frontend_call(file, &mut usage.repair, || {
+    let mut attempts = 0;
+    while attempts < MAX_SEMANTIC_REPAIR_ATTEMPTS {
+        attempts += 1;
+        let diagnostics = [diagnostic.clone()];
+        let (reply, next_diagnostic) = match retry_frontend_call(file, &mut usage.repair, || {
             frontend.repair_hir(source, file, other_skeletons, &prior_reply, &diagnostics)
         }) {
-            Ok(output) => output,
+            Ok(output) => {
+                accumulate_usage(&mut usage.repair, output.usage);
+                check_errors(&output.diagnostics)?;
+                let problems =
+                    repaired_module_problems(&output.hir, had_main, confirmed_skeleton, linked, i);
+                let next_diagnostic = if problems.is_empty() {
+                    match lower::lower_module(&output.hir) {
+                        Ok(ir) => {
+                            linked[i] = output.hir.to_skeleton();
+                            return Ok(ir);
+                        }
+                        Err(e) => e.to_string(),
+                    }
+                } else {
+                    problems.join("\n")
+                };
+                let reply = serde_json::to_string(&output.hir).unwrap_or_default();
+                (reply, next_diagnostic)
+            }
             Err(TerminalFailure::Frontend(message)) => {
                 return Err(PipelineError::Frontend(message));
             }
-            Err(TerminalFailure::InvalidHir { message, raw_reply }) => {
-                prior_reply = raw_reply;
-                diagnostic = message;
-                continue;
-            }
+            Err(TerminalFailure::InvalidHir { message, raw_reply }) => (raw_reply, message),
         };
-        accumulate_usage(&mut usage.repair, output.usage);
-        check_errors(&output.diagnostics)?;
-        prior_reply = serde_json::to_string(&output.hir).unwrap_or_default();
-
-        let problems =
-            repaired_module_problems(&output.hir, had_main, confirmed_skeleton, linked, i);
-        diagnostic = if problems.is_empty() {
-            match lower::lower_module(&output.hir) {
-                Ok(ir) => {
-                    linked[i] = output.hir.to_skeleton();
-                    return Ok(ir);
-                }
-                Err(e) => e.to_string(),
+        if reply == prior_reply {
+            // Unchanged from the very start -- a hand-written `.nir` always
+            // is -- so there was never a repair to report.
+            if attempts == 1 {
+                return Err(PipelineError::Frontend(format!(
+                    "{file}: error: {diagnostic}"
+                )));
             }
-        } else {
-            problems.join("\n")
-        };
+            break;
+        }
+        prior_reply = reply;
+        diagnostic = next_diagnostic;
     }
 
     Err(PipelineError::Frontend(format!(
-        "{file}: error: lowering repair failed after {MAX_SEMANTIC_REPAIR_ATTEMPTS} attempt(s): {diagnostic}"
+        "{file}: error: lowering repair failed after {attempts} attempt(s): {diagnostic}"
     )))
 }
 
@@ -2189,5 +2209,51 @@ mod tests {
         // Skeleton plus the rejected body, then the one repair.
         assert_eq!(usage.initial.unwrap().input_tokens, 2);
         assert_eq!(usage.repair.unwrap().input_tokens, 1);
+    }
+
+    #[test]
+    fn a_non_retryable_failure_claims_no_attempts() {
+        let result = retry_frontend_call::<()>("f", &mut None, || {
+            Err(FrontendError::Failed("f: error: bad key".to_string()))
+        });
+
+        assert!(matches!(result, Err(TerminalFailure::Frontend(m)) if m == "f: error: bad key"));
+    }
+
+    #[test]
+    fn a_lowering_failure_the_frontend_cannot_change_claims_no_repair() {
+        // What a hand-written `.nir` does: every "repair" is the same module.
+        let frontend = Scripted::new(&[("m.nir", &[unlowerable_extern_conflict_module()])]);
+
+        let err = compile_modules_to_ir(&frontend, &sources(&["m.nir"])).unwrap_err();
+
+        let message = err.to_string();
+        assert!(message.starts_with("m.nir: error: "), "{message}");
+        assert!(message.contains("same_name"), "{message}");
+        assert!(!message.contains("attempt"), "{message}");
+        assert_eq!(frontend.count("repair_hir"), 1);
+    }
+
+    #[test]
+    fn an_identical_invalid_reply_stops_repair_early() {
+        for kind in ["skeleton", "body"] {
+            let main = module("main", &[], &[]);
+            let mut frontend = Scripted::new(&[("main.md", &[main])]);
+            let replies = if kind == "skeleton" {
+                &mut frontend.skeletons
+            } else {
+                &mut frontend.bodies
+            };
+            replies
+                .get_mut()
+                .insert("main.md".into(), [Err("junk".to_string())].into());
+
+            let err = compile_modules_to_hir(&frontend, &sources(&["main.md"])).unwrap_err();
+
+            assert!(err.to_string().contains("after 1 attempt(s)"), "{err}");
+            let calls = frontend.calls.borrow();
+            let repairs = calls.iter().filter(|c| c.kind.starts_with("repair"));
+            assert_eq!(repairs.count(), 1, "{kind}");
+        }
     }
 }
