@@ -1096,3 +1096,12 @@ fn a_return_value_is_evaluated_before_the_defers_run() {
     assert_eq!(stdout, "42\n");
     assert_eq!(code, 0);
 }
+
+#[test]
+fn an_array_of_padded_adts_fits_inside_another_adt_and_a_box() {
+    let Some((stdout, code)) = compile_and_run("nested_adt_layout.nir") else {
+        return;
+    };
+    assert_eq!(stdout, "-1\ntruefalsetrue-1\ntruefalsetrue");
+    assert_eq!(code, 0);
+}

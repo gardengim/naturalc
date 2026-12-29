@@ -1705,16 +1705,17 @@ fn checked_layout_mul(lhs: u32, rhs: u32, context: &str) -> Result<u32, LowerErr
 }
 
 /// `name`'s own total emitted size: the `i32` tag plus its largest
-/// variant's payload buffer.
+/// variant's payload buffer, rounded up to the tag's 4-byte alignment as
+/// LLVM does -- the stride of an array of these, so anything smaller would
+/// let such an array overrun the buffer sized for it.
 fn adt_total_size(name: &str, adt_defs: &HashMap<String, AdtDef>) -> Result<u32, LowerError> {
     let def = adt_defs.get(name).ok_or_else(|| {
         LowerError::Unsupported(format!("ADT `{name}` not found during lowering"))
     })?;
-    checked_layout_add(
-        4,
-        adt_max_variant_size(def, adt_defs)?,
-        &format!("sizing ADT `{name}`"),
-    )
+    let context = format!("sizing ADT `{name}`");
+    checked_layout_add(4, adt_max_variant_size(def, adt_defs)?, &context)?
+        .checked_next_multiple_of(4)
+        .ok_or_else(|| LowerError::LayoutOverflow(context))
 }
 
 /// The byte size of `def`'s largest variant -- the payload buffer size
