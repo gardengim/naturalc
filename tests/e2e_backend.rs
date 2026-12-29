@@ -998,3 +998,29 @@ fn labels_spelled_like_registers_or_main_params_compile() {
     assert_eq!(stdout, "42\n");
     assert_eq!(code, 0);
 }
+
+#[test]
+fn division_by_zero_and_min_over_minus_one_trap() {
+    for fixture in [
+        "div_by_zero_traps.nir",
+        "rem_by_zero_traps.nir",
+        "div_min_by_minus_one_traps.nir",
+        "byte_rem_min_by_minus_one_traps.nir",
+    ] {
+        let Some(binary) = compile_fixture(fixture) else {
+            return;
+        };
+        let run = Command::new(&binary).output().expect("binary should run");
+        let _ = std::fs::remove_file(&binary);
+        assert_eq!(run.status.code(), None, "{fixture} should abort");
+    }
+}
+
+#[test]
+fn division_with_safe_divisors_still_computes() {
+    let Some((stdout, code)) = compile_and_run("div_edge_cases_that_do_not_trap.nir") else {
+        return;
+    };
+    assert_eq!(stdout, "-3\n-1\n-7\n0\n3\n0\n");
+    assert_eq!(code, 0);
+}

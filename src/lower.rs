@@ -886,6 +886,9 @@ fn lower_expr(
                 return lower_str_comparison(*op, &l, &r, instructions, reg);
             }
             let instr = binary_instruction(*op, &lhs.ty(), &l, &r)?;
+            if matches!(op, BinOp::Div | BinOp::Rem) && matches!(lhs.ty(), Ty::I64 | Ty::Byte) {
+                emit_division_check(&l, &r, rhs, instructions, reg)?;
+            }
             let dest = next_reg(reg);
             instructions.push(format!("  {dest} = {instr}"));
             Ok(dest)
@@ -969,10 +972,6 @@ fn lower_expr(
             // runtime-computed index (a compile-time-constant out-of-range
             // index is already rejected by hir::validate; this still checks
             // it too, uniformly, rather than special-casing literal indices).
-            let id = next_id(reg);
-            let ok_label = format!("index.ok.{id}");
-            let trap_label = format!("index.trap.{id}");
-
             let above_zero = next_reg(reg);
             instructions.push(format!("  {above_zero} = icmp sge i64 {index_operand}, 0"));
             let below_len = next_reg(reg);
@@ -981,15 +980,8 @@ fn lower_expr(
             ));
             let in_bounds = next_reg(reg);
             instructions.push(format!("  {in_bounds} = and i1 {above_zero}, {below_len}"));
-            instructions.push(format!(
-                "  br i1 {in_bounds}, label %{ok_label}, label %{trap_label}"
-            ));
+            emit_trap_unless(&in_bounds, "index", instructions, reg);
 
-            instructions.push(format!("{trap_label}:"));
-            instructions.push("  call void @abort()".to_string());
-            instructions.push("  unreachable".to_string());
-
-            instructions.push(format!("{ok_label}:"));
             let elem_ptr = next_reg(reg);
             instructions.push(format!(
                 "  {elem_ptr} = getelementptr {array_llvm_ty}, ptr {temp_ptr}, i64 0, i64 {index_operand}"
@@ -1116,16 +1108,7 @@ fn lower_expr(
             instructions.push(format!(
                 "  {tag_matches} = icmp eq i32 {tag}, {variant_index}"
             ));
-            let id = next_id(reg);
-            let ok_label = format!("adt_field.ok.{id}");
-            let trap_label = format!("adt_field.trap.{id}");
-            instructions.push(format!(
-                "  br i1 {tag_matches}, label %{ok_label}, label %{trap_label}"
-            ));
-            instructions.push(format!("{trap_label}:"));
-            instructions.push("  call void @abort()".to_string());
-            instructions.push("  unreachable".to_string());
-            instructions.push(format!("{ok_label}:"));
+            emit_trap_unless(&tag_matches, "adt_field", instructions, reg);
 
             let payload_ptr = adt_payload_ptr(&adt_llvm_ty, &temp_ptr, instructions, reg);
             let field_ptr = next_reg(reg);
@@ -1329,6 +1312,53 @@ fn lower_ptr_offset(
     Ok(gep)
 }
 
+/// Branches on the `i1` `ok`: false calls `abort()`, true falls through into
+/// a fresh `{name}.ok.N` block. The one shape of every runtime check here.
+fn emit_trap_unless(ok: &str, name: &str, instructions: &mut Vec<String>, reg: &mut usize) {
+    let id = next_id(reg);
+    instructions.push(format!(
+        "  br i1 {ok}, label %{name}.ok.{id}, label %{name}.trap.{id}"
+    ));
+    instructions.push(format!("{name}.trap.{id}:"));
+    instructions.push("  call void @abort()".to_string());
+    instructions.push("  unreachable".to_string());
+    instructions.push(format!("{name}.ok.{id}:"));
+}
+
+/// Integer `div`/`rem` by zero, and `MIN / -1`, are undefined behavior in
+/// LLVM (division by zero silently printed 0) -- trap instead. A literal
+/// divisor other than 0 and -1 can hit neither, so needs no check.
+fn emit_division_check(
+    l: &str,
+    r: &str,
+    rhs: &Expr,
+    instructions: &mut Vec<String>,
+    reg: &mut usize,
+) -> Result<(), LowerError> {
+    if matches!(rhs, Expr::IntLit { value, .. } if !matches!(value, 0 | -1)) {
+        return Ok(());
+    }
+    let ty = rhs.ty();
+    let min = if ty == Ty::Byte {
+        i64::from(i8::MIN)
+    } else {
+        i64::MIN
+    };
+    let llvm_ty = map_ty(&ty)?;
+    let mut emit = |instr: String| {
+        let dest = next_reg(reg);
+        instructions.push(format!("  {dest} = {instr}"));
+        dest
+    };
+    let non_zero = emit(format!("icmp ne {llvm_ty} {r}, 0"));
+    let not_min = emit(format!("icmp ne {llvm_ty} {l}, {min}"));
+    let not_minus_one = emit(format!("icmp ne {llvm_ty} {r}, -1"));
+    let no_overflow = emit(format!("or i1 {not_min}, {not_minus_one}"));
+    let ok = emit(format!("and i1 {non_zero}, {no_overflow}"));
+    emit_trap_unless(&ok, "div", instructions, reg);
+    Ok(())
+}
+
 /// Checks that `ptr_operand` (a `box`-allocated pointer, offset past its
 /// header -- see `Expr::Box`'s lowering above) is still "live". Traps via
 /// `abort()` if it was already freed (or was never a valid allocation),
@@ -1348,16 +1378,7 @@ fn emit_liveness_check(
     instructions.push(format!("  {live} = load i64, ptr {header_ptr}"));
     let is_live = next_reg(reg);
     instructions.push(format!("  {is_live} = icmp eq i64 {live}, 1"));
-    let id = next_id(reg);
-    let ok_label = format!("box_live.ok.{id}");
-    let trap_label = format!("box_live.trap.{id}");
-    instructions.push(format!(
-        "  br i1 {is_live}, label %{ok_label}, label %{trap_label}"
-    ));
-    instructions.push(format!("{trap_label}:"));
-    instructions.push("  call void @abort()".to_string());
-    instructions.push("  unreachable".to_string());
-    instructions.push(format!("{ok_label}:"));
+    emit_trap_unless(&is_live, "box_live", instructions, reg);
     header_ptr
 }
 
