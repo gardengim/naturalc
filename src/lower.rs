@@ -685,6 +685,18 @@ fn lower_stmts(
                 }
             }
             Stmt::Return { value } => {
+                // The value is computed *before* the defers run (as in Zig):
+                // `return unbox(p)` must read `p` before `defer dealloc(p)`
+                // frees it.
+                let ret = lower_return(
+                    value,
+                    fn_state.is_entry,
+                    fn_state.ret_ty,
+                    ctx,
+                    instructions,
+                    reg,
+                    locals,
+                )?;
                 // Check every defer in the function, in reverse (LIFO)
                 // order of textual registration, before the actual
                 // return -- each guarded by its own runtime flag, so a
@@ -713,15 +725,7 @@ fn lower_stmts(
                     instructions.push(format!("  br label %{skip_label}"));
                     instructions.push(format!("{skip_label}:"));
                 }
-                lower_return(
-                    value,
-                    fn_state.is_entry,
-                    fn_state.ret_ty,
-                    ctx,
-                    instructions,
-                    reg,
-                    locals,
-                )?;
+                instructions.push(ret);
                 block_open = false;
             }
             Stmt::Defer { .. } => {
@@ -855,6 +859,8 @@ fn lower_stmt_expr(
     }
 }
 
+/// Emits the code computing a `return`'s value, and returns the `ret`
+/// instruction itself for the caller to place after any defers.
 fn lower_return(
     value: &Option<Expr>,
     is_entry: bool,
@@ -863,9 +869,9 @@ fn lower_return(
     instructions: &mut Vec<String>,
     reg: &mut usize,
     locals: &Locals,
-) -> Result<(), LowerError> {
+) -> Result<String, LowerError> {
     match value {
-        None => instructions.push("  ret void".to_string()),
+        None => Ok("  ret void".to_string()),
         Some(expr) => {
             if is_entry && expr.ty() != Ty::I64 {
                 return Err(LowerError::Unsupported(
@@ -885,10 +891,9 @@ fn lower_return(
             } else {
                 map_ty(ret_ty)?
             };
-            instructions.push(format!("  ret {llvm_ty} {final_operand}"));
+            Ok(format!("  ret {llvm_ty} {final_operand}"))
         }
     }
-    Ok(())
 }
 
 fn lower_expr(

@@ -1086,3 +1086,13 @@ fn freed_box_checks_still_abort_when_optimized() {
         assert_eq!(run.status.signal(), Some(6), "{fixture} should abort()");
     }
 }
+
+#[test]
+fn a_return_value_is_evaluated_before_the_defers_run() {
+    // `return unbox(p) + 1` with `defer dealloc(p)` must not read freed memory.
+    let Some((stdout, code)) = compile_and_run("return_value_before_defer.nir") else {
+        return;
+    };
+    assert_eq!(stdout, "42\n");
+    assert_eq!(code, 0);
+}
