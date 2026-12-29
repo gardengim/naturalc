@@ -431,8 +431,11 @@ fn lower_function(function: &Function, ctx: &mut LowerCtx) -> Result<String, Low
         .partition(|line| line.contains(" = alloca "));
     body.extend(rest);
 
+    // `no-builtins`: an exported function may be named like a libc one
+    // (`llabs`), and -O1 and up would otherwise swap calls to it for the
+    // builtin. Clang's `-fno-builtin` flag has no effect on IR input.
     Ok(format!(
-        "define {linkage}{} @{}({param_list}) {{\nentry:\n{}\n}}\n",
+        "define {linkage}{} @{}({param_list}) \"no-builtins\" {{\nentry:\n{}\n}}\n",
         if is_entry {
             "i32".to_string()
         } else {

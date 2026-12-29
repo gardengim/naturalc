@@ -430,3 +430,37 @@ fn an_export_that_would_hijack_a_native_call_is_rejected() {
     let stderr = String::from_utf8_lossy(&run.stderr);
     assert!(stderr.contains("module `a` exports `write`"), "{stderr}");
 }
+
+#[test]
+fn an_exported_function_named_like_a_libc_builtin_is_not_replaced_when_optimizing() {
+    if !clang_available() {
+        return;
+    }
+    let scratch = ScratchDir::new("builtin-name");
+    let input = scratch.0.join("m.nir");
+    std::fs::write(
+        &input,
+        r#"{ "name": "m", "exports": ["llabs"], "functions": [
+             { "name": "llabs", "params": [ { "name": "a", "ty": "i64" } ], "ret_ty": "i64", "body": [
+               { "kind": "return", "value": { "kind": "binary", "op": "add", "ty": "i64",
+                 "lhs": { "kind": "var", "name": "a", "ty": "i64" }, "rhs": { "kind": "int_lit", "value": 47, "ty": "i64" } } } ] },
+             { "name": "main", "ret_ty": "i64", "body": [
+               { "kind": "return", "value": { "kind": "call", "callee": "llabs", "ty": "i64",
+                 "args": [ { "kind": "int_lit", "value": -5, "ty": "i64" } ] } } ] } ] }"#,
+    )
+    .expect("write m.nir");
+
+    let build = naturalc(
+        &[input.to_str().unwrap(), "-O", "2", "-o", "out"],
+        &scratch.0,
+    );
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let run = Command::new(scratch.0.join("out"))
+        .status()
+        .expect("binary should run");
+    assert_eq!(run.code(), Some(42));
+}
