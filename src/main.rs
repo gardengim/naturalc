@@ -31,6 +31,8 @@ fn main() {
         return;
     }
 
+    exit_on_usage_error(check_output_args(&args));
+
     if args.inputs.iter().all(|p| !needs_live_frontend(p)) {
         // The dev-path never calls an LLM, so there's nothing to cache --
         // and never wrapping it means it never creates `.naturalc/`.
@@ -73,6 +75,40 @@ fn main() {
     } else {
         run_backend(&args, built_frontend.as_ref());
     }
+}
+
+/// Usage checks on the output path, run before any compile work. Returns
+/// the message for a usage error (exit 2).
+fn check_output_args(args: &Args) -> Result<(), String> {
+    let Some(output) = canonical_path(&args.output) else {
+        return Ok(());
+    };
+    for input in resolve_inputs(args) {
+        if canonical_path(&input).as_ref() == Some(&output) {
+            return Err(format!(
+                "`-o {}` names the input `{}`; the output would overwrite the source. \
+                 Pass a different output path",
+                args.output.display(),
+                input.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The absolute, symlink-resolved form of `path`. A path that does not
+/// exist yet resolves through its parent directory, so an output can be
+/// compared with an input before anything is written.
+fn canonical_path(path: &Path) -> Option<PathBuf> {
+    if let Ok(resolved) = std::fs::canonicalize(path) {
+        return Some(resolved);
+    }
+    let name = path.file_name()?;
+    let parent = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    Some(std::fs::canonicalize(parent).ok()?.join(name))
 }
 
 /// Dispatches each call by `file`'s extension: `.nir` -> [`HirJsonFrontend`]
@@ -801,6 +837,27 @@ mod tests {
         let prompt = frontend::build_system_prompt(&modules);
         assert!(prompt.contains("\"read_key\""));
         assert!(prompt.contains("Non-blocking"));
+    }
+
+    #[test]
+    fn output_naming_an_input_is_a_usage_error_in_either_spelling() {
+        let dir = std::env::temp_dir().join(format!("naturalc-o-input-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let input = dir.join("src.nir");
+        std::fs::write(&input, "{}").unwrap();
+
+        let mut args = args_with_no_cache(false);
+        args.inputs = vec![input.clone()];
+        args.output = input.clone();
+        assert!(check_output_args(&args).is_err());
+
+        // Same file via a different spelling (`./` segment).
+        args.output = dir.join(".").join("src.nir");
+        assert!(check_output_args(&args).is_err());
+
+        args.output = dir.join("other.out");
+        assert!(check_output_args(&args).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

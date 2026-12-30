@@ -31,9 +31,22 @@ impl Drop for ScratchDir {
     }
 }
 
+/// Provider key variables are removed from the child's environment, so a
+/// test never reaches a live model by accident.
+const PROVIDER_KEY_VARS: [&str; 5] = [
+    "ANTHROPIC_API_KEY",
+    "OPENAI_API_KEY",
+    "GEMINI_API_KEY",
+    "XAI_API_KEY",
+    "MISTRAL_API_KEY",
+];
+
 fn naturalc(args: &[&str], cwd: &std::path::Path) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_naturalc"))
-        .args(args)
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_naturalc"));
+    for var in PROVIDER_KEY_VARS {
+        cmd.env_remove(var);
+    }
+    cmd.args(args)
         .current_dir(cwd)
         .output()
         .expect("naturalc binary should run")
@@ -463,4 +476,20 @@ fn an_exported_function_named_like_a_libc_builtin_is_not_replaced_when_optimizin
         .status()
         .expect("binary should run");
     assert_eq!(run.code(), Some(42));
+}
+
+#[test]
+fn output_path_naming_an_input_is_a_usage_error_and_the_input_is_untouched() {
+    let scratch = ScratchDir::new("output-is-input");
+    let source = scratch.0.join("hello.nir");
+    std::fs::copy(fixture_path("hello_world.nir"), &source).expect("copy fixture");
+    let before = std::fs::read(&source).unwrap();
+
+    for output in ["hello.nir", "./hello.nir"] {
+        let run = naturalc(&["hello.nir", "-o", output], &scratch.0);
+        assert_eq!(run.status.code(), Some(2), "output `{output}`");
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(stderr.contains("would overwrite the source"), "{stderr}");
+        assert_eq!(std::fs::read(&source).unwrap(), before);
+    }
 }
