@@ -1194,3 +1194,12 @@ fn box_sizes_match_llvms_layout_of_every_adt() {
     let _ = std::fs::remove_file(&binary);
     assert_eq!(run.status.code(), Some(0), "number of mismatched ADT sizes");
 }
+
+#[test]
+fn concat_frees_its_temporaries_without_touching_live_or_literal_strings() {
+    let Some((stdout, code)) = compile_and_run("concat_temporaries.nir") else {
+        return;
+    };
+    assert_eq!(stdout, "ababab\nlitab1ab\n2ababab\n3ab\n\nabababablit");
+    assert_eq!(code, 0);
+}

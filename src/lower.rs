@@ -46,8 +46,10 @@ const RUNTIME_DECLS: &[(&str, &str)] = &[
     ("free", "declare void @free(ptr)"),
     // `concat`.
     ("strlen", "declare i64 @strlen(ptr)"),
-    ("strcpy", "declare ptr @strcpy(ptr, ptr)"),
-    ("strcat", "declare ptr @strcat(ptr, ptr)"),
+    (
+        MEMCPY,
+        "declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)",
+    ),
     // Arrays and ADTs are zeroed and copied in place: LLVM's compile time
     // explodes on large first-class aggregate loads and stores.
     (MEMSET, "declare void @llvm.memset.p0.i64(ptr, i8, i64, i1)"),
@@ -62,6 +64,7 @@ const RUNTIME_DECLS: &[(&str, &str)] = &[
 const FPTOSI_I64: &str = "llvm.fptosi.sat.i64.f64";
 const FPTOSI_I8: &str = "llvm.fptosi.sat.i8.f64";
 const MEMSET: &str = "llvm.memset.p0.i64";
+const MEMCPY: &str = "llvm.memcpy.p0.p0.i64";
 const MEMMOVE: &str = "llvm.memmove.p0.p0.i64";
 
 /// Errors produced while lowering HIR to LLVM IR text.
@@ -284,7 +287,9 @@ impl LowerCtx {
     fn calls_native(&self, symbol: &str) -> bool {
         // The memory intrinsics become calls to these.
         let via_intrinsic = matches!(symbol, "memcpy" | "memmove" | "memset")
-            && (self.runtime.contains(MEMSET) || self.runtime.contains(MEMMOVE));
+            && [MEMSET, MEMCPY, MEMMOVE]
+                .iter()
+                .any(|i| self.runtime.contains(i));
         via_intrinsic
             || self.runtime.contains(symbol)
             || self.extern_decls.iter().any(|(s, ..)| s == symbol)
@@ -984,7 +989,22 @@ fn lower_expr(
             let l = lower_expr(lhs, ctx, instructions, reg, locals)?;
             let r = lower_expr(rhs, ctx, instructions, reg, locals)?;
             if *op == BinOp::Concat {
-                return Ok(lower_concat(&l, &r, ctx, instructions, reg));
+                let buf = lower_concat(&l, &r, ctx, instructions, reg);
+                // A nested `concat`'s buffer has no other use, so it's freed
+                // here. Any other operand may be a literal or still be live.
+                for (expr, operand) in [(lhs, &l), (rhs, &r)] {
+                    if matches!(
+                        **expr,
+                        Expr::Binary {
+                            op: BinOp::Concat,
+                            ..
+                        }
+                    ) {
+                        ctx.need("free");
+                        instructions.push(format!("  call void @free(ptr {operand})"));
+                    }
+                }
+                return Ok(buf);
             }
             if lhs.ty() == Ty::Str {
                 ctx.need("strcmp");
@@ -1659,8 +1679,8 @@ fn lower_str_comparison(
 }
 
 /// Lowers `BinOp::Concat` for real: `strlen` both operands, `malloc` a
-/// buffer sized to fit both plus a null terminator, `strcpy`/`strcat` to
-/// build the result -- no longer restricted to `print`'s argument
+/// buffer sized to fit both plus a null terminator, `memcpy` each by its
+/// length to build the result -- no longer restricted to `print`'s argument
 /// (SPEC.md "Native Primitives, Part 4a"), yields an ordinary `str` value
 /// usable anywhere. Infallible (unlike `lower_str_comparison`, `Concat`
 /// has no other operator to reject here -- `hir::validate` already
@@ -1672,7 +1692,7 @@ fn lower_concat(
     instructions: &mut Vec<String>,
     reg: &mut usize,
 ) -> String {
-    for symbol in ["strlen", "malloc", "strcpy", "strcat"] {
+    for symbol in ["strlen", "malloc", MEMCPY] {
         ctx.need(symbol);
     }
     let len_l = next_reg(reg);
@@ -1685,10 +1705,19 @@ fn lower_concat(
     instructions.push(format!("  {total} = add i64 {sum}, 1"));
     let buf = next_reg(reg);
     instructions.push(format!("  {buf} = call ptr @malloc(i64 {total})"));
-    let copied = next_reg(reg);
-    instructions.push(format!("  {copied} = call ptr @strcpy(ptr {buf}, ptr {l})"));
-    let catted = next_reg(reg);
-    instructions.push(format!("  {catted} = call ptr @strcat(ptr {buf}, ptr {r})"));
+    instructions.push(format!(
+        "  call void @{MEMCPY}(ptr {buf}, ptr {l}, i64 {len_l}, i1 false)"
+    ));
+    let tail = next_reg(reg);
+    instructions.push(format!(
+        "  {tail} = getelementptr i8, ptr {buf}, i64 {len_l}"
+    ));
+    // `r`'s length plus its null terminator.
+    let tail_len = next_reg(reg);
+    instructions.push(format!("  {tail_len} = add i64 {len_r}, 1"));
+    instructions.push(format!(
+        "  call void @{MEMCPY}(ptr {tail}, ptr {r}, i64 {tail_len}, i1 false)"
+    ));
     buf
 }
 
@@ -2113,7 +2142,7 @@ mod tests {
             assert!(!ir.contains(declaration), "{declaration}");
         }
         let ir = lower_module(&fixture_module("concat_stored_in_a_let.nir")).unwrap();
-        for symbol in ["malloc", "strlen", "strcpy", "strcat"] {
+        for symbol in ["malloc", "strlen", MEMCPY] {
             let declared = RUNTIME_DECLS
                 .iter()
                 .any(|(s, d)| *s == symbol && ir.contains(d));
@@ -2638,7 +2667,7 @@ mod tests {
         // flatten into a direct `printf` sequence (SPEC.md "Native
         // Primitives, Part 4a") -- this fixture's "Sum: " + int_to_str
         // (sum) + "\n" genuinely materializes a real `str` value via
-        // `strlen`/`malloc`/`strcpy`/`strcat` (`lower_concat`). `to_str`
+        // `strlen`/`malloc`/`memcpy` (`lower_concat`). `to_str`
         // itself is no longer a compiler intrinsic (SPEC.md "Native
         // Primitives, Part 4b") -- `int_to_str`/`bool_to_str` are
         // ordinary imported functions now, lowered as plain `call`s (this
@@ -2652,8 +2681,8 @@ mod tests {
         assert!(ir.contains("call ptr @int_to_str(i64"));
         assert!(ir.contains("call ptr @bool_to_str(i1"));
         assert!(ir.contains("call i64 @strlen(ptr"));
-        assert!(ir.contains("call ptr @strcpy(ptr"));
-        assert!(ir.contains("call ptr @strcat(ptr"));
+        assert!(ir.contains("call void @llvm.memcpy.p0.p0.i64(ptr"));
+        assert!(!ir.contains("@strcpy") && !ir.contains("@strcat"));
         assert!(ir.contains("call ptr @malloc(i64"));
 
         // Every result reaches `print` as an ordinary call, not a raw
@@ -2662,7 +2691,17 @@ mod tests {
     }
 
     #[test]
-    fn arrays_fixture_lowers_via_insertvalue_getelementptr_and_a_bounds_trap() {
+    fn concat_frees_only_the_buffers_of_syntactically_nested_concats() {
+        let module = fixture_module("concat_temporaries.nir");
+        let ir = lower_module(&module).expect("should lower");
+
+        // Four of the fixture's `concat`s have a `concat` operand, one of
+        // them on both sides. Variables, literals and call results stay.
+        assert_eq!(ir.matches("call void @free(ptr ").count(), 5);
+    }
+
+    #[test]
+    fn arrays_fixture_lowers_via_getelementptr_and_a_bounds_trap() {
         let module = fixture_module("arrays.nir");
         let ir = lower_module(&module).expect("should lower");
 
