@@ -255,6 +255,19 @@ fn check_errors<'a>(
     }
 }
 
+/// C functions that array copies and zeroing turn into, which no `declare`
+/// line in the IR names.
+const COMPILER_CALLS: &[&str] = &[
+    "memcpy",
+    "memmove",
+    "memset",
+    "bzero",
+    "__bzero",
+    "memset_pattern4",
+    "memset_pattern8",
+    "memset_pattern16",
+];
+
 /// An export keeps its bare name in the linked binary, so one spelled like a
 /// native function some module calls would silently take over those calls.
 /// `lower_module` only sees its own module; this looks across all of them.
@@ -262,6 +275,25 @@ fn check_native_clashes(
     irs: &[(String, String)],
     modules: &[ModuleSkeleton],
 ) -> Result<(), PipelineError> {
+    for module in modules {
+        if let Some(name) = module
+            .exports
+            .iter()
+            .find(|e| COMPILER_CALLS.contains(&e.as_str()))
+        {
+            return Err(PipelineError::Diagnostics(
+                Diagnostic::error(
+                    "link",
+                    format!(
+                        "module `{}` exports `{name}`, which compiled code calls behind the \
+                         scenes -- rename the exported function",
+                        module.name
+                    ),
+                )
+                .to_string(),
+            ));
+        }
+    }
     for ((file, ir), caller) in irs.iter().zip(modules) {
         let natives = ir
             .lines()
@@ -985,7 +1017,7 @@ pub fn compile_modules_to_ir_with_extra_skeletons<F: Frontend + ?Sized>(
     }
     let mut callers = linked[..irs.len()].to_vec();
     for (file, module) in stdlib::needed(&linked) {
-        let ir = lower::lower_module(module)
+        let ir = lower::lower_module(&module)
             .map_err(|e| PipelineError::Frontend(format!("{file}: error: {e}")))?;
         irs.push((file.to_string(), ir));
         callers.push(module.to_skeleton());

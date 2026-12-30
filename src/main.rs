@@ -165,6 +165,18 @@ fn check_api_key_has_provider(
     Ok(())
 }
 
+#[cfg(unix)]
+fn same_file(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let id = |p: &Path| std::fs::metadata(p).map(|m| (m.dev(), m.ino())).ok();
+    id(a).is_some() && id(a) == id(b)
+}
+
+#[cfg(not(unix))]
+fn same_file(_: &Path, _: &Path) -> bool {
+    false
+}
+
 /// Usage checks on the output path, run before any compile work. Returns
 /// the message for a usage error (exit 2).
 fn check_output_args(args: &Args) -> Result<(), String> {
@@ -190,7 +202,7 @@ fn check_output_args(args: &Args) -> Result<(), String> {
         return Ok(());
     };
     for input in resolve_inputs(args) {
-        if canonical_path(&input).as_ref() == Some(&output) {
+        if canonical_path(&input).as_ref() == Some(&output) || same_file(&input, output_arg) {
             return Err(format!(
                 "`-o {}` names the input `{}`; the output would overwrite the source. \
                  Pass a different output path",
@@ -541,11 +553,13 @@ fn lib_modules_for_prompt(args: &Args) -> Vec<hir::Module> {
         .collect();
     // The built-in libraries are always callable, so the model hears about
     // each one the inputs don't already provide.
-    for (_, builtin) in stdlib::modules() {
-        if !modules.iter().any(|m| m.name == builtin.name) {
-            modules.push(builtin.clone());
-        }
-    }
+    let taken: Vec<String> = modules.iter().flat_map(|m| m.exports.clone()).collect();
+    let taken: Vec<&str> = taken.iter().map(String::as_str).collect();
+    modules.extend(
+        stdlib::modules()
+            .iter()
+            .filter_map(|(_, builtin)| stdlib::without(builtin, &taken)),
+    );
     // Sorted by module name, so the order of `-I`/command-line inputs can't
     // change the system prompt, and with it the cache key.
     modules.sort_by(|a, b| a.name.cmp(&b.name));
@@ -708,9 +722,11 @@ impl Frontend for HirJsonFrontend {
 /// to be the only input); otherwise the input's stem in the current
 /// directory, e.g. `app.txt` -> `app.o`.
 fn per_module_output_path(args: &Args, input: &str, extension: &str) -> PathBuf {
-    // `-o` names the user's one input, never a built-in library's output.
+    // `-o` names the user's one input; a built-in library's output goes
+    // beside it.
+    let builtin = stdlib::is_builtin(input);
     if let Some(output) = &args.output
-        && !stdlib::is_builtin(input)
+        && !builtin
     {
         return output.clone();
     }
@@ -718,7 +734,11 @@ fn per_module_output_path(args: &Args, input: &str, extension: &str) -> PathBuf 
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("out");
-    PathBuf::from(format!("{stem}.{extension}"))
+    let name = format!("{stem}.{extension}");
+    match args.output.as_deref().and_then(Path::parent) {
+        Some(directory) if builtin => directory.join(name),
+        _ => PathBuf::from(name),
+    }
 }
 
 /// Fails when two of `files` would write the same stem-named output, which
@@ -731,7 +751,8 @@ fn check_distinct_stems(files: &[&str]) -> Result<(), String> {
             .and_then(|s| s.to_str())
             .unwrap_or("out")
             .to_string();
-        if let Some((_, other)) = seen.iter().find(|(s, _)| *s == stem) {
+        // Ignoring case, as macOS does by default.
+        if let Some((_, other)) = seen.iter().find(|(s, _)| s.eq_ignore_ascii_case(&stem)) {
             return Err(format!(
                 "`{other}` and `{file}` would both write `{stem}.*`; rename one input, or \
                  compile them separately"
@@ -927,7 +948,15 @@ fn run_emit_hir(
         serde_json::to_string_pretty(&all)
     }
     .expect("HIR always serializes to JSON");
-    println!("{json}");
+    match &args.output {
+        None => println!("{json}"),
+        Some(path) => {
+            if let Err(e) = std::fs::write(path, format!("{json}\n")) {
+                eprintln!("naturalc: failed to write `{}`: {e}", path.display());
+                std::process::exit(1);
+            }
+        }
+    }
     // Parsed and checked, and printed: the replies are good (see `commit`).
     for (file, _) in sources {
         frontend.commit(file);
@@ -1063,6 +1092,26 @@ mod tests {
         let prompt = frontend::build_system_prompt(&modules);
         assert!(prompt.contains("\"read_key\""));
         assert!(prompt.contains("Non-blocking"));
+    }
+
+    /// Only a shared export hides a built-in's function, not a shared module
+    /// name.
+    #[test]
+    fn a_user_module_named_like_a_built_in_does_not_hide_it_from_the_prompt() {
+        let path = std::env::temp_dir().join(format!("naturalc-own-io-{}.nir", std::process::id()));
+        std::fs::write(
+            &path,
+            r#"{ "name": "io", "exports": ["helper"], "functions": [ { "name": "helper", "ret_ty": "unit", "body": [ { "kind": "return" } ] } ] }"#,
+        )
+        .unwrap();
+        let mut args = args_with_no_cache(false);
+        args.inputs = vec![path.clone()];
+
+        let prompt = frontend::build_system_prompt(&lib_modules_for_prompt(&args));
+
+        assert!(prompt.contains("\"read_key\""));
+        assert!(prompt.contains("\"helper\""));
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

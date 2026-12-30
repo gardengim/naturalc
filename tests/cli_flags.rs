@@ -450,15 +450,19 @@ fn compile_only_writes_the_needed_library_object_beside_the_users() {
     let scratch = ScratchDir::new("builtin-std-c");
     let input = fixture_path("hello_world.nir");
 
-    let build = naturalc(&[input.to_str().unwrap(), "-c", "-o", "app.o"], &scratch.0);
+    std::fs::create_dir(scratch.0.join("out")).expect("mkdir");
+    let build = naturalc(
+        &[input.to_str().unwrap(), "-c", "-o", "out/app.o"],
+        &scratch.0,
+    );
     assert!(
         build.status.success(),
         "{}",
         String::from_utf8_lossy(&build.stderr)
     );
-    assert!(scratch.0.join("app.o").exists());
-    assert!(scratch.0.join("naturalc_std_io.o").exists());
-    assert!(!scratch.0.join("naturalc_std_math.o").exists());
+    assert!(scratch.0.join("out/app.o").exists());
+    assert!(scratch.0.join("out/naturalc_std_io.o").exists());
+    assert!(!scratch.0.join("out/naturalc_std_math.o").exists());
 }
 
 #[test]
@@ -717,4 +721,107 @@ fn a_nir_only_compile_prints_no_model_progress() {
     );
     let stderr = String::from_utf8_lossy(&run.stderr);
     assert!(!stderr.contains("naturalc: asking"), "{stderr}");
+}
+
+/// A module with one function, `name() -> i64`, that it exports.
+fn library(module: &str, name: &str) -> String {
+    format!(
+        r#"{{ "name": "{module}", "exports": ["{name}"], "functions": [ {{ "name": "{name}", "ret_ty": "i64",
+             "body": [ {{ "kind": "return", "value": {{ "kind": "int_lit", "value": 7, "ty": "i64" }} }} ] }} ] }}"#
+    )
+}
+
+#[test]
+fn an_export_named_like_a_compiler_generated_call_is_rejected() {
+    for name in ["memcpy", "memmove", "bzero"] {
+        let scratch = ScratchDir::new(&format!("compiler-call-{name}"));
+        std::fs::write(scratch.0.join("lib.nir"), library("lib", name)).expect("write lib.nir");
+        let input = fixture_path("hello_world.nir");
+
+        let run = naturalc(&[input.to_str().unwrap(), "lib.nir"], &scratch.0);
+
+        assert_eq!(run.status.code(), Some(1), "{name}");
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(stderr.contains(&format!("exports `{name}`")), "{stderr}");
+    }
+}
+
+/// The user's `sleep_ms` wins, and the rest of the built-in `io` (here,
+/// `print`) is still available.
+#[test]
+fn a_users_export_takes_priority_over_the_same_name_in_a_built_in_library() {
+    if !clang_available() {
+        return;
+    }
+    let scratch = ScratchDir::new("builtin-shadow");
+    std::fs::write(scratch.0.join("timer.nir"), library("timer", "sleep_ms"))
+        .expect("write timer.nir");
+    std::fs::write(
+        scratch.0.join("app.nir"),
+        r#"{ "name": "app",
+             "imports": [ { "name": "print", "params": ["str"], "ret_ty": "unit" },
+                          { "name": "sleep_ms", "params": [], "ret_ty": "i64" } ],
+             "functions": [ { "name": "main", "ret_ty": "i64", "body": [
+               { "kind": "expr", "expr": { "kind": "call", "callee": "print", "ty": "unit",
+                 "args": [ { "kind": "str_lit", "value": "hi", "ty": "str" } ] } },
+               { "kind": "return", "value": { "kind": "call", "callee": "sleep_ms", "args": [], "ty": "i64" } } ] } ] }"#,
+    )
+    .expect("write app.nir");
+
+    let build = naturalc(&["app.nir", "timer.nir", "-o", "out"], &scratch.0);
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let run = Command::new(scratch.0.join("out"))
+        .output()
+        .expect("binary should run");
+    assert_eq!(run.status.code(), Some(7));
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "hi");
+}
+
+#[test]
+fn outputs_that_differ_only_in_case_are_refused() {
+    let scratch = ScratchDir::new("case-stems");
+    std::fs::create_dir(scratch.0.join("sub")).expect("mkdir");
+    std::fs::write(scratch.0.join("Util.nir"), library("a", "one")).expect("write");
+    std::fs::write(scratch.0.join("sub/util.nir"), library("b", "two")).expect("write");
+
+    let run = naturalc(&["Util.nir", "sub/util.nir", "-c"], &scratch.0);
+
+    assert_eq!(run.status.code(), Some(2));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_hard_link_to_an_input_is_not_overwritten() {
+    let scratch = ScratchDir::new("hard-link");
+    let source = library("a", "one");
+    std::fs::write(scratch.0.join("app.nir"), &source).expect("write");
+    std::fs::hard_link(scratch.0.join("app.nir"), scratch.0.join("out")).expect("link");
+
+    let run = naturalc(&["app.nir", "--emit=llvm", "-o", "out"], &scratch.0);
+
+    assert_eq!(run.status.code(), Some(2));
+    assert_eq!(
+        std::fs::read_to_string(scratch.0.join("app.nir")).unwrap(),
+        source
+    );
+}
+
+#[test]
+fn emit_hir_writes_to_the_output_path_when_given() {
+    let scratch = ScratchDir::new("emit-hir-o");
+    let input = fixture_path("hello_world.nir");
+
+    let run = naturalc(
+        &[input.to_str().unwrap(), "--emit=hir", "-o", "app.json"],
+        &scratch.0,
+    );
+
+    assert!(run.status.success());
+    assert!(run.stdout.is_empty());
+    let written = std::fs::read_to_string(scratch.0.join("app.json")).expect("app.json");
+    assert!(written.contains("\"main\""), "{written}");
 }

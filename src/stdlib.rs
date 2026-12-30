@@ -40,21 +40,31 @@ pub fn is_builtin(file: &str) -> bool {
     SOURCES.iter().any(|(name, _)| *name == file)
 }
 
+/// `module` minus the exports in `taken`: the user's definition of a name
+/// wins. The function itself stays, private, for the rest of the library.
+/// `None` when nothing is left to offer.
+pub fn without(module: &Module, taken: &[&str]) -> Option<Module> {
+    let mut module = module.clone();
+    module.exports.retain(|e| !taken.contains(&e.as_str()));
+    (!module.exports.is_empty()).then_some(module)
+}
+
 /// The built-in libraries that export something `skeletons` import and none
-/// of them exports.
-pub fn needed(skeletons: &[ModuleSkeleton]) -> Vec<&'static (&'static str, Module)> {
-    let unresolved: Vec<&str> = skeletons
+/// of them exports, without the names `skeletons` already export.
+pub fn needed(skeletons: &[ModuleSkeleton]) -> Vec<(&'static str, Module)> {
+    let taken: Vec<&str> = skeletons
+        .iter()
+        .flat_map(|s| &s.exports)
+        .map(String::as_str)
+        .collect();
+    let imports: Vec<&str> = skeletons
         .iter()
         .flat_map(|s| &s.imports)
         .map(|import| import.name.as_str())
-        .filter(|name| {
-            !skeletons
-                .iter()
-                .any(|s| s.exports.iter().any(|e| e == name))
-        })
         .collect();
     modules()
         .iter()
-        .filter(|(_, m)| m.exports.iter().any(|e| unresolved.contains(&e.as_str())))
+        .filter_map(|(file, module)| Some((*file, without(module, &taken)?)))
+        .filter(|(_, m)| m.exports.iter().any(|e| imports.contains(&e.as_str())))
         .collect()
 }
