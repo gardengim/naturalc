@@ -32,6 +32,7 @@ fn main() {
     }
 
     exit_on_usage_error(check_output_args(&args));
+    exit_on_error(check_inputs_readable(&args));
 
     if args.inputs.iter().all(|p| !needs_live_frontend(p)) {
         // The dev-path never calls an LLM, so there's nothing to cache --
@@ -83,6 +84,21 @@ fn check_output_args(args: &Args) -> Result<(), String> {
     let Some(output_arg) = &args.output else {
         return Ok(());
     };
+    if output_arg.is_dir() {
+        return Err(format!(
+            "`-o {}` is a directory; name the output file inside it",
+            output_arg.display()
+        ));
+    }
+    if let Some(parent) = output_arg.parent().filter(|p| !p.as_os_str().is_empty())
+        && !parent.is_dir()
+    {
+        return Err(format!(
+            "`-o {}`: the directory `{}` does not exist",
+            output_arg.display(),
+            parent.display()
+        ));
+    }
     let Some(output) = canonical_path(output_arg) else {
         return Ok(());
     };
@@ -102,6 +118,27 @@ fn check_output_args(args: &Args) -> Result<(), String> {
              to its own file named after its stem (got {} inputs)",
             args.inputs.len()
         ));
+    }
+    Ok(())
+}
+
+/// Every input must be readable before any provider is chosen, so a typo
+/// in a file name is reported as that, not as a missing API key.
+fn check_inputs_readable(args: &Args) -> Result<(), String> {
+    for input in resolve_inputs(args) {
+        if let Err(e) = std::fs::File::open(&input) {
+            let mut message = format!("failed to read `{}`: {e}", input.display());
+            if input.is_relative() {
+                let cwd = std::env::current_dir()
+                    .map(|d| d.display().to_string())
+                    .unwrap_or_else(|_| "?".to_string());
+                message.push_str(&format!(
+                    " (a relative path is relative to the current directory `{cwd}`; \
+                     `-I <DIR>` adds directories to search)"
+                ));
+            }
+            return Err(message);
+        }
     }
     Ok(())
 }

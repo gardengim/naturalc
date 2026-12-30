@@ -568,3 +568,37 @@ fn inputs_with_the_same_stem_are_refused_instead_of_overwriting_each_other() {
         assert!(!scratch.0.join("x.ll").exists());
     }
 }
+
+#[test]
+fn a_missing_input_is_reported_as_unreadable_even_with_no_api_key() {
+    let scratch = ScratchDir::new("missing-input");
+
+    let run = naturalc(&["notes.md"], &scratch.0);
+    assert_eq!(run.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(stderr.contains("failed to read `notes.md`"), "{stderr}");
+    assert!(
+        stderr.contains("relative to the current directory"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("-I"), "{stderr}");
+    assert!(!stderr.contains("no provider"), "{stderr}");
+}
+
+#[test]
+fn an_output_that_is_a_directory_or_has_no_parent_fails_before_compiling() {
+    let scratch = ScratchDir::new("bad-output-path");
+    write_standalone_module(&scratch.0, "m.nir");
+    std::fs::create_dir_all(scratch.0.join("outdir")).unwrap();
+
+    let run = naturalc(&["m.nir", "-o", "outdir"], &scratch.0);
+    assert_eq!(run.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(stderr.contains("is a directory"), "{stderr}");
+
+    let run = naturalc(&["m.nir", "-o", "nodir/out"], &scratch.0);
+    assert_eq!(run.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(stderr.contains("does not exist"), "{stderr}");
+    assert!(!scratch.0.join("nodir").exists());
+}
