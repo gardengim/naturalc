@@ -28,7 +28,7 @@ pub use xai::XAIFrontend;
 pub use prompt::build_system_prompt;
 pub(crate) use prompt::{parse_envelope, parse_skeleton_envelope};
 
-use std::cell::Cell;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use clap::ValueEnum;
 use thiserror::Error;
@@ -140,7 +140,7 @@ impl Provider {
 /// Reasoning/thinking effort level, threaded from `--effort` into every
 /// provider's request. Per-provider wire mapping resolved in SPEC.md's Open
 /// Questions §4 (Task 22.5): Claude gets a top-level `output_config.effort`
-/// field, OpenAI a `reasoning.effort` field, Gemini a numeric
+/// field, OpenAI a `reasoning_effort` field, Gemini a numeric
 /// `generationConfig.thinkingConfig.thinkingBudget` (its default model,
 /// `gemini-2.5-pro`, is 2.5-generation and has no named-level field).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
@@ -153,7 +153,7 @@ pub enum Effort {
 
 impl Effort {
     /// The wire-level string Claude's `output_config.effort` and OpenAI's
-    /// `reasoning.effort` both expect verbatim.
+    /// `reasoning_effort` both expect verbatim.
     pub fn as_str(self) -> &'static str {
         match self {
             Effort::Low => "low",
@@ -348,16 +348,14 @@ pub(crate) fn print_verbose_reply(
     thinking: Option<&str>,
     usage: Option<TokenUsage>,
 ) {
-    if let Some(thinking) = thinking {
-        eprintln!("naturalc: {file}: model thinking:\n{thinking}");
-    }
-    eprintln!("naturalc: {file}: model reply:\n{text}");
-    if let Some(usage) = usage {
-        eprintln!(
-            "naturalc: {file}: token usage: {} input, {} output",
-            usage.input_tokens, usage.output_tokens
-        );
-    }
+    // Written at once, so concurrent calls' output doesn't interleave.
+    let thinking = thinking.map(|t| format!("naturalc: {file}: model thinking:\n{t}\n"));
+    let usage = usage.map(|u| format!("\nnaturalc: {file}: token usage: {u}"));
+    eprintln!(
+        "{}naturalc: {file}: model reply:\n{text}{}",
+        thinking.unwrap_or_default(),
+        usage.unwrap_or_default()
+    );
 }
 
 /// List known model(s) for `provider`, or for all five providers (in
@@ -432,10 +430,22 @@ pub struct SkeletonOutput {
 }
 
 /// Token counts for one frontend call, as reported by the provider.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TokenUsage {
     pub input_tokens: u64,
     pub output_tokens: u64,
+    /// The part of `input_tokens` the provider read from its prompt cache.
+    pub cached_input_tokens: u64,
+}
+
+impl std::fmt::Display for TokenUsage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} input", self.input_tokens)?;
+        if self.cached_input_tokens > 0 {
+            write!(f, " ({} cached)", self.cached_input_tokens)?;
+        }
+        write!(f, ", {} output", self.output_tokens)
+    }
 }
 
 /// A frontend failed to produce any HIR at all for this attempt (as
@@ -448,6 +458,9 @@ pub enum FrontendError {
     Failed(String),
     #[error("{0}")]
     Retryable(String),
+    /// [`Self::Retryable`], with the wait the provider asked for.
+    #[error("{0}")]
+    RetryAfter(String, std::time::Duration),
     /// The reply failed to deserialize or failed [`crate::hir::validate`] --
     /// unlike [`Self::Failed`], the offending `raw_reply` is kept so the
     /// pipeline can build a repair request from it instead of just giving
@@ -473,8 +486,15 @@ impl FrontendError {
     }
 }
 
-/// Translates program-shaped source text into HIR.
-pub trait Frontend {
+/// Translates program-shaped source text into HIR. `Sync`, because the
+/// pipeline makes different files' Pass 2 calls from several threads.
+pub trait Frontend: Sync {
+    /// Whether compiling `file` costs a model call. `false` for a file the
+    /// frontend reads directly.
+    fn needs_llm(&self, _file: &str) -> bool {
+        true
+    }
+
     /// Pass 1 of the "Agentic Frontend" two-stage generation: produces a
     /// signature-only [`ModuleSkeleton`] for `source`, with no function
     /// bodies. See SPEC.md's "Agentic Frontend" section. `other_skeletons`
@@ -569,6 +589,10 @@ pub trait Frontend {
 /// (always a no-op/`None`) instead of dispatching to whatever the boxed
 /// frontend actually implements.
 impl Frontend for Box<dyn Frontend> {
+    fn needs_llm(&self, file: &str) -> bool {
+        self.as_ref().needs_llm(file)
+    }
+
     fn compile_to_skeleton(
         &self,
         source: &str,
@@ -630,7 +654,7 @@ impl Frontend for Box<dyn Frontend> {
 /// with the same HIR and diagnostics. Used to exercise the pipeline's
 /// retry policy and diagnostic handling without a live LLM.
 pub struct MockFrontend {
-    call_count: Cell<usize>,
+    call_count: AtomicUsize,
     fail_until_call: usize,
     success_hir: Option<Module>,
     diagnostics: Vec<Diagnostic>,
@@ -645,7 +669,7 @@ pub struct MockFrontend {
     /// behavior -- simulates a reply that fails deserialization or
     /// `hir::validate`, needing repair rather than a blind resend.
     invalid_reply: Option<String>,
-    repair_call_count: Cell<usize>,
+    repair_call_count: AtomicUsize,
     /// `repair_hir`'s first `repair_fail_until_call` calls return
     /// `Retryable` (transport failure *during* a repair call) before
     /// succeeding with `success_hir` -- lets a test prove transport
@@ -677,13 +701,13 @@ impl MockFrontend {
     /// Every call succeeds with `hir` and no diagnostics.
     pub fn succeeding(hir: Module) -> Self {
         Self {
-            call_count: Cell::new(0),
+            call_count: AtomicUsize::new(0),
             fail_until_call: 0,
             success_hir: Some(hir),
             diagnostics: Vec::new(),
             skeleton_hir: None,
             invalid_reply: None,
-            repair_call_count: Cell::new(0),
+            repair_call_count: AtomicUsize::new(0),
             repair_fail_until_call: 0,
             repair_always_invalid: false,
             lowering_repair_hir: None,
@@ -694,13 +718,13 @@ impl MockFrontend {
     /// Every call succeeds with `hir`, carrying the given diagnostics.
     pub fn succeeding_with_diagnostics(hir: Module, diagnostics: Vec<Diagnostic>) -> Self {
         Self {
-            call_count: Cell::new(0),
+            call_count: AtomicUsize::new(0),
             fail_until_call: 0,
             success_hir: Some(hir),
             diagnostics,
             skeleton_hir: None,
             invalid_reply: None,
-            repair_call_count: Cell::new(0),
+            repair_call_count: AtomicUsize::new(0),
             repair_fail_until_call: 0,
             repair_always_invalid: false,
             lowering_repair_hir: None,
@@ -712,13 +736,13 @@ impl MockFrontend {
     /// succeeds with `hir`.
     pub fn failing_then_succeeding(failures: usize, hir: Module) -> Self {
         Self {
-            call_count: Cell::new(0),
+            call_count: AtomicUsize::new(0),
             fail_until_call: failures,
             success_hir: Some(hir),
             diagnostics: Vec::new(),
             skeleton_hir: None,
             invalid_reply: None,
-            repair_call_count: Cell::new(0),
+            repair_call_count: AtomicUsize::new(0),
             repair_fail_until_call: 0,
             repair_always_invalid: false,
             lowering_repair_hir: None,
@@ -729,13 +753,13 @@ impl MockFrontend {
     /// Every call returns `Err`.
     pub fn always_failing() -> Self {
         Self {
-            call_count: Cell::new(0),
+            call_count: AtomicUsize::new(0),
             fail_until_call: usize::MAX,
             success_hir: None,
             diagnostics: Vec::new(),
             skeleton_hir: None,
             invalid_reply: None,
-            repair_call_count: Cell::new(0),
+            repair_call_count: AtomicUsize::new(0),
             repair_fail_until_call: 0,
             repair_always_invalid: false,
             lowering_repair_hir: None,
@@ -748,13 +772,13 @@ impl MockFrontend {
     /// `repaired_hir`.
     pub fn invalid_then_repaired(invalid_reply: impl Into<String>, repaired_hir: Module) -> Self {
         Self {
-            call_count: Cell::new(0),
+            call_count: AtomicUsize::new(0),
             fail_until_call: 0,
             success_hir: Some(repaired_hir.clone()),
             diagnostics: Vec::new(),
             skeleton_hir: Some(repaired_hir),
             invalid_reply: Some(invalid_reply.into()),
-            repair_call_count: Cell::new(0),
+            repair_call_count: AtomicUsize::new(0),
             repair_fail_until_call: 0,
             repair_always_invalid: false,
             lowering_repair_hir: None,
@@ -771,13 +795,13 @@ impl MockFrontend {
         repaired_hir: Module,
     ) -> Self {
         Self {
-            call_count: Cell::new(0),
+            call_count: AtomicUsize::new(0),
             fail_until_call: 0,
             success_hir: Some(repaired_hir.clone()),
             diagnostics: Vec::new(),
             skeleton_hir: Some(repaired_hir),
             invalid_reply: Some(invalid_reply.into()),
-            repair_call_count: Cell::new(0),
+            repair_call_count: AtomicUsize::new(0),
             repair_fail_until_call: repair_failures,
             repair_always_invalid: false,
             lowering_repair_hir: None,
@@ -791,13 +815,13 @@ impl MockFrontend {
     /// reached without it.
     pub fn invalid_always(skeleton_source: Module, invalid_reply: impl Into<String>) -> Self {
         Self {
-            call_count: Cell::new(0),
+            call_count: AtomicUsize::new(0),
             fail_until_call: 0,
             success_hir: None,
             diagnostics: Vec::new(),
             skeleton_hir: Some(skeleton_source),
             invalid_reply: Some(invalid_reply.into()),
-            repair_call_count: Cell::new(0),
+            repair_call_count: AtomicUsize::new(0),
             repair_fail_until_call: 0,
             repair_always_invalid: true,
             lowering_repair_hir: None,
@@ -812,41 +836,13 @@ impl MockFrontend {
     /// initial reply is semantically valid HIR the backend can't yet lower.
     pub fn lowering_fails_then_repaired(unlowerable_hir: Module, repaired_hir: Module) -> Self {
         Self {
-            call_count: Cell::new(0),
+            call_count: AtomicUsize::new(0),
             fail_until_call: 0,
             success_hir: Some(unlowerable_hir),
             diagnostics: Vec::new(),
             skeleton_hir: Some(repaired_hir.clone()),
             invalid_reply: None,
-            repair_call_count: Cell::new(0),
-            repair_fail_until_call: 0,
-            repair_always_invalid: false,
-            lowering_repair_hir: Some(repaired_hir),
-            repair_diagnostics: None,
-        }
-    }
-
-    /// Pass 1's skeleton (derived from `promised_skeleton_hir`) promises an
-    /// export Pass 2's first `compile_to_hir` reply (`broken_hir`) doesn't
-    /// honor; `repair_hir` then succeeds with `repaired_hir`, which does.
-    /// Models the "own Pass 2 output contradicts its own confirmed Pass 1
-    /// skeleton" bug `own_skeleton_mismatch` (`pipeline.rs`) guards against
-    /// -- both `broken_hir` and `repaired_hir` are otherwise valid,
-    /// lowerable HIR on their own; only their signature relationship to
-    /// `promised_skeleton_hir` differs.
-    pub fn own_skeleton_broken_then_repaired(
-        promised_skeleton_hir: Module,
-        broken_hir: Module,
-        repaired_hir: Module,
-    ) -> Self {
-        Self {
-            call_count: Cell::new(0),
-            fail_until_call: 0,
-            success_hir: Some(broken_hir),
-            diagnostics: Vec::new(),
-            skeleton_hir: Some(promised_skeleton_hir),
-            invalid_reply: None,
-            repair_call_count: Cell::new(0),
+            repair_call_count: AtomicUsize::new(0),
             repair_fail_until_call: 0,
             repair_always_invalid: false,
             lowering_repair_hir: Some(repaired_hir),
@@ -895,8 +891,7 @@ impl Frontend for MockFrontend {
             });
         }
 
-        let attempt = self.call_count.get() + 1;
-        self.call_count.set(attempt);
+        let attempt = self.call_count.fetch_add(1, Ordering::SeqCst) + 1;
 
         if attempt <= self.fail_until_call {
             return Err(FrontendError::Retryable(format!(
@@ -941,8 +936,7 @@ impl Frontend for MockFrontend {
             });
         }
 
-        let attempt = self.repair_call_count.get() + 1;
-        self.repair_call_count.set(attempt);
+        let attempt = self.repair_call_count.fetch_add(1, Ordering::SeqCst) + 1;
 
         if attempt <= self.repair_fail_until_call {
             return Err(FrontendError::Retryable(format!(
@@ -965,6 +959,42 @@ impl Frontend for MockFrontend {
     }
 }
 
+/// A failed request. One that timed out after connecting is not resent: the
+/// provider may still be generating (and billing) its reply, and a second
+/// try would wait just as long.
+pub(crate) fn send_failure(timed_out: bool, connecting: bool, message: String) -> FrontendError {
+    if timed_out && !connecting {
+        FrontendError::Failed(format!("{message} (timed out; not resent)"))
+    } else {
+        FrontendError::Retryable(message)
+    }
+}
+
+/// The `retry-after` header, in its seconds form. The HTTP-date form is left
+/// to the pipeline's own backoff.
+pub(crate) fn retry_after(headers: &reqwest::header::HeaderMap) -> Option<std::time::Duration> {
+    let value = headers.get(reqwest::header::RETRY_AFTER)?.to_str().ok()?;
+    value
+        .trim()
+        .parse()
+        .ok()
+        .map(std::time::Duration::from_secs)
+}
+
+/// Fails with [`FrontendError::RetryAfter`] if `parsed` is a retryable reply
+/// and the provider named a `wait`; otherwise leaves it to the caller.
+pub(crate) fn honour_retry_after<T>(
+    wait: Option<std::time::Duration>,
+    parsed: Result<T, FrontendError>,
+) -> Result<(), FrontendError> {
+    match (wait, parsed) {
+        (Some(wait), Err(FrontendError::Retryable(message))) => {
+            Err(FrontendError::RetryAfter(message, wait))
+        }
+        _ => Ok(()),
+    }
+}
+
 pub(crate) fn read_response_body(
     mut response: reqwest::blocking::Response,
     file: &str,
@@ -974,9 +1004,12 @@ pub(crate) fn read_response_body(
     let mut chunk = [0; 8192];
     loop {
         let n = response.read(&mut chunk).map_err(|e| {
-            FrontendError::Retryable(format!(
-                "{file}: error: failed to read API response body: {e}"
-            ))
+            let timed_out = e
+                .get_ref()
+                .and_then(|e| e.downcast_ref::<reqwest::Error>())
+                .is_some_and(reqwest::Error::is_timeout);
+            let message = format!("{file}: error: failed to read API response body: {e}");
+            send_failure(timed_out, false, message)
         })?;
         if n == 0 {
             break;
@@ -998,6 +1031,61 @@ pub(crate) fn read_response_body(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_request_that_timed_out_after_connecting_is_not_resent() {
+        let failure = |timed_out, connecting| send_failure(timed_out, connecting, "m".into());
+
+        assert!(matches!(
+            failure(true, false),
+            FrontendError::Failed(m) if m.contains("not resent")
+        ));
+        for (timed_out, connecting) in [(true, true), (false, true), (false, false)] {
+            assert!(matches!(
+                failure(timed_out, connecting),
+                FrontendError::Retryable(_)
+            ));
+        }
+    }
+
+    #[test]
+    fn retry_after_is_read_in_seconds() {
+        let read = |value: &str| {
+            let mut headers = reqwest::header::HeaderMap::new();
+            headers.insert(reqwest::header::RETRY_AFTER, value.parse().unwrap());
+            retry_after(&headers)
+        };
+
+        assert_eq!(read("7"), Some(std::time::Duration::from_secs(7)));
+        assert_eq!(read("Wed, 21 Oct 2026 07:28:00 GMT"), None);
+        assert_eq!(retry_after(&Default::default()), None);
+    }
+
+    #[test]
+    fn only_a_retryable_reply_takes_the_servers_wait() {
+        let wait = Some(std::time::Duration::from_secs(7));
+        let retryable = || Err::<(), _>(FrontendError::Retryable("busy".into()));
+
+        assert!(matches!(
+            honour_retry_after(wait, retryable()),
+            Err(FrontendError::RetryAfter(m, w)) if m == "busy" && Some(w) == wait
+        ));
+        assert!(honour_retry_after(None, retryable()).is_ok());
+        assert!(honour_retry_after(wait, Err::<(), _>(FrontendError::Failed("no".into()))).is_ok());
+    }
+
+    #[test]
+    fn token_usage_mentions_cache_reads_only_when_there_are_some() {
+        let mut usage = TokenUsage {
+            input_tokens: 1200,
+            output_tokens: 3,
+            cached_input_tokens: 0,
+        };
+        assert_eq!(usage.to_string(), "1200 input, 3 output");
+
+        usage.cached_input_tokens = 1000;
+        assert_eq!(usage.to_string(), "1200 input (1000 cached), 3 output");
+    }
 
     #[test]
     fn mock_frontend_derives_a_skeleton_from_its_configured_hir() {

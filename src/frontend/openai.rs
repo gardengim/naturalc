@@ -24,7 +24,7 @@ const OPENAI_SPEC: ProviderSpec = ProviderSpec {
     model_env: "OPENAI_MODEL",
     default_model: DEFAULT_MODEL,
     effort_rules: &[],
-    default_effort_shape: EffortWireShape::ReasoningEffortObject,
+    default_effort_shape: EffortWireShape::ReasoningEffort,
     missing_api_key_hint: "OPENAI_API_KEY is not set. Get an API key from \
          https://platform.openai.com/api-keys and set it, e.g. \
          `export OPENAI_API_KEY=sk-...` (for an OpenAI-compatible proxy, also set \
@@ -49,7 +49,7 @@ impl OpenAIFrontend {
     /// otherwise `OPENAI_API_KEY` from the environment; `OPENAI_BASE_URL`
     /// comes from the environment; `explicit_model` (from `--model`) takes
     /// precedence over `OPENAI_MODEL` from the environment. `effort` (from
-    /// `--effort`) is threaded into every request's `reasoning.effort`
+    /// `--effort`) is threaded into every request's `reasoning_effort`
     /// field if given.
     pub fn from_env(
         explicit_key: Option<String>,

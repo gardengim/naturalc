@@ -11,10 +11,10 @@
 //! clang -- see that method's doc comment for why the write is deferred
 //! that long instead of happening inside `compile_to_hir` itself.
 
-use std::cell::RefCell;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 
@@ -48,19 +48,19 @@ pub struct CachingFrontend<F: Frontend> {
     cache_dir: PathBuf,
     prompt: String,
     verbose: bool,
-    log: RefCell<HashMap<String, CacheOutcome>>,
+    log: Mutex<HashMap<String, CacheOutcome>>,
     /// A cache-miss response staged in memory, keyed by `file`, not yet
     /// written to disk -- `compile_to_hir` populates this on a miss instead
     /// of writing immediately; [`Frontend::commit`] is what actually
     /// persists it, once the caller knows the response survived lowering
     /// *and* clang. A response that never gets `commit`ted (the pipeline
     /// fails downstream) is simply dropped, never touching disk.
-    pending: RefCell<HashMap<String, (PathBuf, FrontendOutput)>>,
+    pending: Mutex<HashMap<String, (PathBuf, FrontendOutput)>>,
     /// Same staging role as `pending`, for Pass 1's `compile_to_skeleton`
     /// -- kept as a separate map (rather than folded into `pending`) since
     /// a file's skeleton and body entries have different on-disk shapes
     /// and different cache keys.
-    pending_skeleton: RefCell<HashMap<String, (PathBuf, SkeletonOutput)>>,
+    pending_skeleton: Mutex<HashMap<String, (PathBuf, SkeletonOutput)>>,
 }
 
 impl<F: Frontend> CachingFrontend<F> {
@@ -91,16 +91,16 @@ impl<F: Frontend> CachingFrontend<F> {
             cache_dir: cache_dir.into(),
             prompt: prompt.into(),
             verbose,
-            log: RefCell::new(HashMap::new()),
-            pending: RefCell::new(HashMap::new()),
-            pending_skeleton: RefCell::new(HashMap::new()),
+            log: Mutex::new(HashMap::new()),
+            pending: Mutex::new(HashMap::new()),
+            pending_skeleton: Mutex::new(HashMap::new()),
         }
     }
 
     /// The hit/miss outcome recorded for `file` by the most recent call to
     /// `compile_to_hir`, if any.
     pub fn outcome_for(&self, file: &str) -> Option<CacheOutcome> {
-        self.log.borrow().get(file).copied()
+        self.log.lock().unwrap().get(file).copied()
     }
 
     /// Pass 1's cache key additionally folds in `other_skeletons` (every
@@ -142,11 +142,15 @@ impl<F: Frontend> CachingFrontend<F> {
     }
 
     fn record(&self, file: &str, outcome: CacheOutcome) {
-        self.log.borrow_mut().insert(file.to_string(), outcome);
+        self.log.lock().unwrap().insert(file.to_string(), outcome);
     }
 }
 
 impl<F: Frontend> Frontend for CachingFrontend<F> {
+    fn needs_llm(&self, file: &str) -> bool {
+        self.inner.needs_llm(file)
+    }
+
     fn compile_to_skeleton(
         &self,
         source: &str,
@@ -172,7 +176,8 @@ impl<F: Frontend> Frontend for CachingFrontend<F> {
         // entry; only the eventually-successful attempt's output should
         // ever be eligible to persist.
         self.pending_skeleton
-            .borrow_mut()
+            .lock()
+            .unwrap()
             .insert(file.to_string(), (path, output.clone()));
         Ok(output)
     }
@@ -202,7 +207,8 @@ impl<F: Frontend> Frontend for CachingFrontend<F> {
         // only the eventually-successful attempt's output should ever be
         // eligible to persist.
         self.pending
-            .borrow_mut()
+            .lock()
+            .unwrap()
             .insert(file.to_string(), (path, output.clone()));
         Ok(output)
     }
@@ -228,7 +234,8 @@ impl<F: Frontend> Frontend for CachingFrontend<F> {
             self.inner
                 .repair_skeleton(source, file, prior_reply, diagnostics, other_skeletons)?;
         self.pending_skeleton
-            .borrow_mut()
+            .lock()
+            .unwrap()
             .insert(file.to_string(), (path, output.clone()));
         Ok(output)
     }
@@ -249,7 +256,8 @@ impl<F: Frontend> Frontend for CachingFrontend<F> {
             self.inner
                 .repair_hir(source, file, other_skeletons, prior_reply, diagnostics)?;
         self.pending
-            .borrow_mut()
+            .lock()
+            .unwrap()
             .insert(file.to_string(), (path, output.clone()));
         Ok(output)
     }
@@ -259,19 +267,19 @@ impl<F: Frontend> Frontend for CachingFrontend<F> {
     }
 
     fn discard_hir(&self, file: &str) {
-        self.pending.borrow_mut().remove(file);
+        self.pending.lock().unwrap().remove(file);
     }
 
     fn commit(&self, file: &str) {
         // Best-effort: a cache write failure (permissions, disk full) must
         // never fail the compile that just succeeded.
-        if let Some((path, output)) = self.pending_skeleton.borrow_mut().remove(file)
+        if let Some((path, output)) = self.pending_skeleton.lock().unwrap().remove(file)
             && let Err(e) = write_skeleton_entry(&path, &output)
             && self.verbose
         {
             eprintln!("naturalc: cache write failed for `{}`: {e}", path.display());
         }
-        if let Some((path, output)) = self.pending.borrow_mut().remove(file)
+        if let Some((path, output)) = self.pending.lock().unwrap().remove(file)
             && let Err(e) = write_entry(&path, &output)
             && self.verbose
         {
@@ -460,8 +468,8 @@ fn write_entry(path: &Path, output: &FrontendOutput) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
-    use std::rc::Rc;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
     use crate::frontend::TokenUsage;
@@ -474,18 +482,27 @@ mod tests {
         hir::parse_module(&json).expect("fixture should validate")
     }
 
-    /// A [`Frontend`] that counts calls via a shared `Rc<Cell<usize>>` (so
+    #[derive(Default)]
+    struct Calls(AtomicUsize);
+
+    impl Calls {
+        fn get(&self) -> usize {
+            self.0.load(Ordering::SeqCst)
+        }
+    }
+
+    /// A [`Frontend`] that counts calls via a shared `Arc<Calls>` (so
     /// the test keeps a handle to the counter after moving the frontend
     /// into a `CachingFrontend`), and returns a fixed, configurable result.
     struct CountingFrontend {
-        calls: Rc<Cell<usize>>,
+        calls: Arc<Calls>,
         hir: Option<hir::Module>,
         diagnostics: Vec<Diagnostic>,
         usage: Option<TokenUsage>,
     }
 
     impl CountingFrontend {
-        fn succeeding(calls: Rc<Cell<usize>>, hir: hir::Module) -> Self {
+        fn succeeding(calls: Arc<Calls>, hir: hir::Module) -> Self {
             Self {
                 calls,
                 hir: Some(hir),
@@ -495,7 +512,7 @@ mod tests {
         }
 
         fn succeeding_with_diagnostics(
-            calls: Rc<Cell<usize>>,
+            calls: Arc<Calls>,
             hir: hir::Module,
             diagnostics: Vec<Diagnostic>,
         ) -> Self {
@@ -507,11 +524,7 @@ mod tests {
             }
         }
 
-        fn succeeding_with_usage(
-            calls: Rc<Cell<usize>>,
-            hir: hir::Module,
-            usage: TokenUsage,
-        ) -> Self {
+        fn succeeding_with_usage(calls: Arc<Calls>, hir: hir::Module, usage: TokenUsage) -> Self {
             Self {
                 calls,
                 hir: Some(hir),
@@ -520,7 +533,7 @@ mod tests {
             }
         }
 
-        fn always_failing(calls: Rc<Cell<usize>>) -> Self {
+        fn always_failing(calls: Arc<Calls>) -> Self {
             Self {
                 calls,
                 hir: None,
@@ -541,7 +554,7 @@ mod tests {
             // calls `compile_to_skeleton`, so this doesn't change any
             // existing assertion; new Task 54 tests rely on it counting
             // Pass 1 calls specifically.
-            self.calls.set(self.calls.get() + 1);
+            self.calls.0.fetch_add(1, Ordering::SeqCst);
             match &self.hir {
                 Some(hir) => Ok(SkeletonOutput {
                     skeleton: hir.to_skeleton(),
@@ -558,7 +571,7 @@ mod tests {
             file: &str,
             _other_skeletons: &[ModuleSkeleton],
         ) -> Result<FrontendOutput, FrontendError> {
-            self.calls.set(self.calls.get() + 1);
+            self.calls.0.fetch_add(1, Ordering::SeqCst);
             match &self.hir {
                 Some(hir) => Ok(FrontendOutput {
                     hir: hir.clone(),
@@ -618,7 +631,7 @@ mod tests {
     #[test]
     fn a_second_compile_of_the_same_source_is_a_cache_hit() {
         let dir = ScratchCacheDir::new("hit");
-        let calls = Rc::new(Cell::new(0));
+        let calls = Arc::new(Calls::default());
         let cached = CachingFrontend::new(
             CountingFrontend::succeeding(calls.clone(), hello_world_module()),
             &dir.0,
@@ -692,7 +705,7 @@ mod tests {
         // cache -- the next run should call the inner frontend again, not
         // replay the same broken response forever.
         let dir = ScratchCacheDir::new("never-committed");
-        let calls = Rc::new(Cell::new(0));
+        let calls = Arc::new(Calls::default());
         let cached = CachingFrontend::new(
             CountingFrontend::succeeding(calls.clone(), hello_world_module()),
             &dir.0,
@@ -729,7 +742,7 @@ mod tests {
         // This is the exact path main.rs's -v reporting uses: it only ever
         // holds a &dyn Frontend, never the concrete CachingFrontend type.
         let dir = ScratchCacheDir::new("dyn-dispatch");
-        let calls = Rc::new(Cell::new(0));
+        let calls = Arc::new(Calls::default());
         let cached = CachingFrontend::new(
             CountingFrontend::succeeding(calls, hello_world_module()),
             &dir.0,
@@ -753,7 +766,7 @@ mod tests {
     #[test]
     fn a_prompt_change_invalidates_the_cache() {
         let dir = ScratchCacheDir::new("prompt-change");
-        let calls = Rc::new(Cell::new(0));
+        let calls = Arc::new(Calls::default());
 
         let cached_v1 = CachingFrontend::with_prompt(
             CountingFrontend::succeeding(calls.clone(), hello_world_module()),
@@ -809,7 +822,7 @@ mod tests {
         // identical source never miss each other's skeleton cache entry
         // just because they're compiled in a different multi-file context.
         let dir = ScratchCacheDir::new("skeleton-source-only");
-        let calls = Rc::new(Cell::new(0));
+        let calls = Arc::new(Calls::default());
         let cached = CachingFrontend::new(
             CountingFrontend::succeeding(calls.clone(), hello_world_module()),
             &dir.0,
@@ -836,7 +849,7 @@ mod tests {
     #[test]
     fn pass_2_cache_key_changes_when_other_skeletons_changes_with_source_held_identical() {
         let dir = ScratchCacheDir::new("body-other-skeletons");
-        let calls = Rc::new(Cell::new(0));
+        let calls = Arc::new(Calls::default());
         let cached = CachingFrontend::new(
             CountingFrontend::succeeding(calls.clone(), hello_world_module()),
             &dir.0,
@@ -874,8 +887,8 @@ mod tests {
     #[test]
     fn two_different_inner_frontends_sharing_a_cache_dir_reuse_each_others_entries() {
         let dir = ScratchCacheDir::new("provider-agnostic");
-        let calls_a = Rc::new(Cell::new(0));
-        let calls_b = Rc::new(Cell::new(0));
+        let calls_a = Arc::new(Calls::default());
+        let calls_b = Arc::new(Calls::default());
 
         let frontend_a = CachingFrontend::new(
             CountingFrontend::succeeding(calls_a.clone(), hello_world_module()),
@@ -909,7 +922,7 @@ mod tests {
     #[test]
     fn a_corrupt_cache_entry_is_treated_as_a_miss_not_an_error() {
         let dir = ScratchCacheDir::new("corrupt");
-        let calls = Rc::new(Cell::new(0));
+        let calls = Arc::new(Calls::default());
         let cached = CachingFrontend::new(
             CountingFrontend::succeeding(calls.clone(), hello_world_module()),
             &dir.0,
@@ -937,7 +950,7 @@ mod tests {
     #[test]
     fn a_frontend_failure_is_never_cached() {
         let dir = ScratchCacheDir::new("failure-not-cached");
-        let calls = Rc::new(Cell::new(0));
+        let calls = Arc::new(Calls::default());
         let cached = CachingFrontend::new(
             CountingFrontend::always_failing(calls.clone()),
             &dir.0,
@@ -958,7 +971,7 @@ mod tests {
     #[test]
     fn an_output_with_error_diagnostics_is_still_cached() {
         let dir = ScratchCacheDir::new("error-diagnostics-cached");
-        let calls = Rc::new(Cell::new(0));
+        let calls = Arc::new(Calls::default());
         let inner = CountingFrontend::succeeding_with_diagnostics(
             calls.clone(),
             hello_world_module(),
@@ -984,7 +997,7 @@ mod tests {
     #[test]
     fn diagnostics_round_trip_re_attributed_to_the_current_file() {
         let dir = ScratchCacheDir::new("diagnostics-roundtrip");
-        let calls = Rc::new(Cell::new(0));
+        let calls = Arc::new(Calls::default());
         let inner = CountingFrontend::succeeding_with_diagnostics(
             calls.clone(),
             hello_world_module(),
@@ -1012,7 +1025,7 @@ mod tests {
     #[test]
     fn a_diagnostics_line_number_round_trips_through_the_cache() {
         let dir = ScratchCacheDir::new("diagnostics-line-roundtrip");
-        let calls = Rc::new(Cell::new(0));
+        let calls = Arc::new(Calls::default());
         let inner = CountingFrontend::succeeding_with_diagnostics(
             calls.clone(),
             hello_world_module(),
@@ -1041,7 +1054,7 @@ mod tests {
         // `line` field -- must still parse, with line: None, not be
         // treated as corrupt.
         let dir = ScratchCacheDir::new("pre-line-field-entry");
-        let calls = Rc::new(Cell::new(0));
+        let calls = Arc::new(Calls::default());
         let cached = CachingFrontend::new(
             CountingFrontend::succeeding(calls.clone(), hello_world_module()),
             &dir.0,
@@ -1073,13 +1086,14 @@ mod tests {
     #[test]
     fn a_cache_hit_reports_no_token_usage() {
         let dir = ScratchCacheDir::new("usage-not-cached");
-        let calls = Rc::new(Cell::new(0));
+        let calls = Arc::new(Calls::default());
         let inner = CountingFrontend::succeeding_with_usage(
             calls.clone(),
             hello_world_module(),
             TokenUsage {
                 input_tokens: 100,
                 output_tokens: 50,
+                cached_input_tokens: 0,
             },
         );
         let cached = CachingFrontend::new(inner, &dir.0, false, TEST_PROMPT.to_string());
@@ -1091,7 +1105,8 @@ mod tests {
             first.usage,
             Some(TokenUsage {
                 input_tokens: 100,
-                output_tokens: 50
+                output_tokens: 50,
+                cached_input_tokens: 0,
             })
         );
         cached.commit("main.txt");

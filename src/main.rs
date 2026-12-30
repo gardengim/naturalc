@@ -283,6 +283,10 @@ struct MixedFrontend<'a> {
 }
 
 impl Frontend for MixedFrontend<'_> {
+    fn needs_llm(&self, file: &str) -> bool {
+        !is_hir_json(Path::new(file))
+    }
+
     fn compile_to_skeleton(
         &self,
         source: &str,

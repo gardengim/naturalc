@@ -27,14 +27,15 @@ pub(crate) enum ApiStyle {
 /// `effort_wire_shape`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum EffortWireShape {
-    /// OpenAI-compatible: a top-level `{"reasoning": {"effort": "..."}}` object.
-    ReasoningEffortObject,
+    /// OpenAI-compatible: a top-level `"reasoning_effort": "..."` string.
+    ReasoningEffort,
     /// Anthropic-compatible (modern models): a top-level
     /// `{"output_config": {"effort": "..."}}` object, independent of `thinking`.
     OutputConfigEffort,
-    /// Anthropic-compatible legacy models (e.g. `claude-opus-4-5`): manual
-    /// thinking with `thinking: {"type": "enabled", "budget_tokens": N}` --
-    /// no `output_config` at all.
+    /// Anthropic-compatible models without adaptive thinking (Claude Haiku
+    /// and Opus 4.5): `thinking: {"type": "enabled", "budget_tokens": N}`
+    /// with an effort, no `thinking` field without one, and never
+    /// `output_config`.
     ThinkingBudgetTokens,
 }
 
@@ -248,22 +249,15 @@ pub(super) fn chat_completions_url(base_url: &str) -> String {
 }
 
 #[derive(Serialize)]
-struct ChatCompletionsRequest<'a> {
+pub(super) struct ChatCompletionsRequest<'a> {
     model: &'a str,
     messages: Vec<ChatMessage<'a>>,
     response_format: ResponseFormat<'a>,
+    /// `--effort`'s wire form for `ApiStyle::OpenAiCompatible`: the field
+    /// OpenAI, xAI and Mistral all document for Chat Completions. (The
+    /// nested `reasoning.effort` object belongs to the Responses API.)
     #[serde(skip_serializing_if = "Option::is_none")]
-    reasoning: Option<ReasoningConfig<'a>>,
-}
-
-/// `--effort`'s wire form for `ApiStyle::OpenAiCompatible` (SPEC.md Open
-/// Question 4, Task 22.5). The research pass confirmed this shape against
-/// OpenAI's general reasoning guide but not the `/v1/chat/completions`
-/// parameter table specifically -- re-verify before relying on it against a
-/// live model that claims `reasoning_effort` support instead.
-#[derive(Serialize)]
-struct ReasoningConfig<'a> {
-    effort: &'a str,
+    reasoning_effort: Option<&'a str>,
 }
 
 #[derive(Serialize)]
@@ -292,6 +286,14 @@ struct ChatCompletionsResponse {
 struct Usage {
     prompt_tokens: u64,
     completion_tokens: u64,
+    #[serde(default)]
+    prompt_tokens_details: Option<PromptTokensDetails>,
+}
+
+#[derive(Deserialize)]
+struct PromptTokensDetails {
+    #[serde(default)]
+    cached_tokens: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -313,18 +315,11 @@ struct ApiError {
 }
 
 impl GenericFrontend {
-    /// Sends one OpenAI-compatible chat-completions request with
-    /// `user_message` as the sole user turn, returning the raw
-    /// `(status, body_text)` -- shared by both
-    /// `compile_to_skeleton_openai_compatible` and
-    /// `compile_to_hir_openai_compatible`, which differ only in what
-    /// message they send and how they interpret the response.
-    fn send_openai_compatible(
-        &self,
-        user_message: &str,
-        file: &str,
-    ) -> Result<(u16, String), FrontendError> {
-        let request = ChatCompletionsRequest {
+    pub(super) fn chat_completions_request<'a>(
+        &'a self,
+        user_message: &'a str,
+    ) -> ChatCompletionsRequest<'a> {
+        ChatCompletionsRequest {
             model: &self.model,
             messages: vec![
                 ChatMessage {
@@ -339,17 +334,29 @@ impl GenericFrontend {
             response_format: ResponseFormat {
                 kind: "json_object",
             },
-            reasoning: self.effort.and_then(|effort| {
+            reasoning_effort: self.effort.and_then(|effort| {
                 match effort_wire_shape(self.spec, &self.model) {
-                    EffortWireShape::ReasoningEffortObject => Some(ReasoningConfig {
-                        effort: effort.as_str(),
-                    }),
+                    EffortWireShape::ReasoningEffort => Some(effort.as_str()),
                     EffortWireShape::OutputConfigEffort | EffortWireShape::ThinkingBudgetTokens => {
                         None
                     }
                 }
             }),
-        };
+        }
+    }
+
+    /// Sends one OpenAI-compatible chat-completions request with
+    /// `user_message` as the sole user turn, returning the raw
+    /// `(status, body_text)` -- shared by both
+    /// `compile_to_skeleton_openai_compatible` and
+    /// `compile_to_hir_openai_compatible`, which differ only in what
+    /// message they send and how they interpret the response.
+    fn send_openai_compatible(
+        &self,
+        user_message: &str,
+        file: &str,
+    ) -> Result<(u16, String), FrontendError> {
+        let request = self.chat_completions_request(user_message);
 
         let response = self
             .client
@@ -358,13 +365,17 @@ impl GenericFrontend {
             .json(&request)
             .send()
             .map_err(|e| {
-                FrontendError::Retryable(format!(
-                    "{file}: error: request to OpenAI API failed: {e}"
-                ))
+                let message = format!("{file}: error: request to OpenAI API failed: {e}");
+                super::send_failure(e.is_timeout(), e.is_connect(), message)
             })?;
 
         let status = response.status().as_u16();
+        let wait = super::retry_after(response.headers());
         let body_text = super::read_response_body(response, file)?;
+        super::honour_retry_after(
+            wait,
+            extract_openai_compatible_text(status, &body_text, file),
+        )?;
         Ok((status, body_text))
     }
 
@@ -482,6 +493,10 @@ fn extract_openai_compatible_text(
     let usage = body.usage.map(|u| TokenUsage {
         input_tokens: u.prompt_tokens,
         output_tokens: u.completion_tokens,
+        cached_input_tokens: u
+            .prompt_tokens_details
+            .and_then(|d| d.cached_tokens)
+            .unwrap_or(0),
     });
 
     Ok((text, usage))
@@ -645,14 +660,16 @@ fn parse_openai_compatible_models_list(
 }
 
 const ANTHROPIC_VERSION: &str = "2023-06-01";
+/// Room for the reply; a thinking budget is added on top.
 const ANTHROPIC_MAX_TOKENS: u32 = 16000;
 
 #[derive(Serialize)]
-struct MessagesRequest<'a> {
+pub(super) struct MessagesRequest<'a> {
     model: &'a str,
     max_tokens: u32,
     system: Vec<SystemBlock<'a>>,
-    thinking: ThinkingConfig<'a>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    thinking: Option<ThinkingConfig<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     output_config: Option<OutputConfig<'a>>,
     messages: Vec<MessageParam<'a>>,
@@ -751,56 +768,44 @@ struct AnthropicApiError {
 fn anthropic_thinking_and_output_config(
     effort: Option<Effort>,
     shape: EffortWireShape,
-) -> (ThinkingConfig<'static>, Option<OutputConfig<'static>>) {
-    match effort {
-        None => (
-            ThinkingConfig {
-                kind: "adaptive",
-                budget_tokens: None,
-            },
+) -> (
+    Option<ThinkingConfig<'static>>,
+    Option<OutputConfig<'static>>,
+) {
+    let adaptive = Some(ThinkingConfig {
+        kind: "adaptive",
+        budget_tokens: None,
+    });
+    match (shape, effort) {
+        (EffortWireShape::ThinkingBudgetTokens, effort) => (
+            effort.map(|effort| ThinkingConfig {
+                kind: "enabled",
+                budget_tokens: Some(effort.as_claude_thinking_budget_tokens()),
+            }),
             None,
         ),
-        Some(effort) => match shape {
-            EffortWireShape::OutputConfigEffort => (
-                ThinkingConfig {
-                    kind: "adaptive",
-                    budget_tokens: None,
-                },
-                Some(OutputConfig {
-                    effort: effort.as_str(),
-                }),
-            ),
-            EffortWireShape::ThinkingBudgetTokens => (
-                ThinkingConfig {
-                    kind: "enabled",
-                    budget_tokens: Some(effort.as_claude_thinking_budget_tokens()),
-                },
-                None,
-            ),
-            EffortWireShape::ReasoningEffortObject => (
-                ThinkingConfig {
-                    kind: "adaptive",
-                    budget_tokens: None,
-                },
-                None,
-            ),
-        },
+        (EffortWireShape::OutputConfigEffort, Some(effort)) => (
+            adaptive,
+            Some(OutputConfig {
+                effort: effort.as_str(),
+            }),
+        ),
+        (EffortWireShape::OutputConfigEffort, None) | (EffortWireShape::ReasoningEffort, _) => {
+            (adaptive, None)
+        }
     }
 }
 
 impl GenericFrontend {
-    fn send_anthropic_compatible(
-        &self,
-        user_message: &str,
-        file: &str,
-    ) -> Result<(u16, String), FrontendError> {
+    pub(super) fn messages_request<'a>(&'a self, user_message: &'a str) -> MessagesRequest<'a> {
         let (thinking, output_config) = anthropic_thinking_and_output_config(
             self.effort,
             effort_wire_shape(self.spec, &self.model),
         );
-        let request = MessagesRequest {
+        let budget = thinking.as_ref().and_then(|t| t.budget_tokens);
+        MessagesRequest {
             model: &self.model,
-            max_tokens: ANTHROPIC_MAX_TOKENS,
+            max_tokens: ANTHROPIC_MAX_TOKENS + budget.unwrap_or(0),
             system: vec![SystemBlock {
                 kind: "text",
                 text: &self.system_prompt,
@@ -812,7 +817,15 @@ impl GenericFrontend {
                 role: "user",
                 content: user_message,
             }],
-        };
+        }
+    }
+
+    fn send_anthropic_compatible(
+        &self,
+        user_message: &str,
+        file: &str,
+    ) -> Result<(u16, String), FrontendError> {
+        let request = self.messages_request(user_message);
 
         let response = self
             .client
@@ -822,13 +835,17 @@ impl GenericFrontend {
             .json(&request)
             .send()
             .map_err(|e| {
-                FrontendError::Retryable(format!(
-                    "{file}: error: request to Claude API failed: {e}"
-                ))
+                let message = format!("{file}: error: request to Claude API failed: {e}");
+                super::send_failure(e.is_timeout(), e.is_connect(), message)
             })?;
 
         let status = response.status().as_u16();
+        let wait = super::retry_after(response.headers());
         let body_text = super::read_response_body(response, file)?;
+        super::honour_retry_after(
+            wait,
+            extract_anthropic_compatible_text(status, &body_text, file),
+        )?;
         Ok((status, body_text))
     }
 
@@ -954,6 +971,7 @@ fn extract_anthropic_compatible_text(
             + u.cache_creation_input_tokens.unwrap_or(0)
             + u.cache_read_input_tokens.unwrap_or(0),
         output_tokens: u.output_tokens,
+        cached_input_tokens: u.cache_read_input_tokens.unwrap_or(0),
     });
 
     Ok((text, usage, thinking))
@@ -1017,7 +1035,7 @@ mod tests {
         model_env: "NATURALC_TEST_GENERIC_MODEL",
         default_model: "gpt-4.1",
         effort_rules: &[],
-        default_effort_shape: EffortWireShape::ReasoningEffortObject,
+        default_effort_shape: EffortWireShape::ReasoningEffort,
         missing_api_key_hint: "NATURALC_TEST_GENERIC_API_KEY is not set",
     };
 
@@ -1025,7 +1043,7 @@ mod tests {
     fn effort_wire_shape_falls_back_to_the_default_when_no_rule_matches() {
         assert_eq!(
             effort_wire_shape(&TEST_SPEC, "gpt-4.1"),
-            EffortWireShape::ReasoningEffortObject
+            EffortWireShape::ReasoningEffort
         );
     }
 
@@ -1130,7 +1148,7 @@ mod tests {
             response_format: ResponseFormat {
                 kind: "json_object",
             },
-            reasoning: None,
+            reasoning_effort: None,
         };
         let json: serde_json::Value = serde_json::to_value(&request).unwrap();
 
@@ -1141,39 +1159,16 @@ mod tests {
     }
 
     #[test]
-    fn reasoning_is_omitted_from_the_request_when_no_effort_is_set() {
-        let request = ChatCompletionsRequest {
-            model: "gpt-4.1",
-            messages: vec![ChatMessage {
-                role: "user",
-                content: "hello",
-            }],
-            response_format: ResponseFormat {
-                kind: "json_object",
-            },
-            reasoning: None,
-        };
-        let json: serde_json::Value = serde_json::to_value(&request).unwrap();
-        assert!(json.get("reasoning").is_none());
-    }
+    fn reasoning_effort_is_a_top_level_field_sent_only_with_an_effort() {
+        let mut frontend =
+            GenericFrontend::with_base_url(&TEST_SPEC, "key", "https://example.invalid");
+        let json = serde_json::to_value(frontend.chat_completions_request("hello")).unwrap();
+        assert!(json.get("reasoning_effort").is_none());
 
-    #[test]
-    fn reasoning_effort_is_included_in_the_request_when_set() {
-        let request = ChatCompletionsRequest {
-            model: "gpt-4.1",
-            messages: vec![ChatMessage {
-                role: "user",
-                content: "hello",
-            }],
-            response_format: ResponseFormat {
-                kind: "json_object",
-            },
-            reasoning: Some(ReasoningConfig {
-                effort: Effort::High.as_str(),
-            }),
-        };
-        let json: serde_json::Value = serde_json::to_value(&request).unwrap();
-        assert_eq!(json["reasoning"]["effort"], "high");
+        frontend.effort = Some(Effort::High);
+        let json = serde_json::to_value(frontend.chat_completions_request("hello")).unwrap();
+        assert_eq!(json["reasoning_effort"], "high");
+        assert!(json.get("reasoning").is_none());
     }
 
     fn hello_world_hir_json() -> String {
@@ -1406,10 +1401,10 @@ mod tests {
     }
 
     #[test]
-    fn effort_wire_shape_resolves_reasoning_effort_object_for_any_openai_model() {
+    fn effort_wire_shape_resolves_reasoning_effort_for_any_openai_model() {
         assert_eq!(
             effort_wire_shape(&TEST_SPEC, "any-openai-model"),
-            EffortWireShape::ReasoningEffortObject
+            EffortWireShape::ReasoningEffort
         );
     }
 
@@ -1417,14 +1412,14 @@ mod tests {
     fn no_effort_omits_both_output_config_and_thinking_budget_tokens_for_either_shape() {
         let (thinking, output_config) =
             anthropic_thinking_and_output_config(None, EffortWireShape::OutputConfigEffort);
+        let thinking = thinking.unwrap();
         assert_eq!(thinking.kind, "adaptive");
         assert_eq!(thinking.budget_tokens, None);
         assert!(output_config.is_none());
 
         let (thinking, output_config) =
             anthropic_thinking_and_output_config(None, EffortWireShape::ThinkingBudgetTokens);
-        assert_eq!(thinking.kind, "adaptive");
-        assert_eq!(thinking.budget_tokens, None);
+        assert!(thinking.is_none());
         assert!(output_config.is_none());
     }
 
@@ -1434,6 +1429,7 @@ mod tests {
             Some(Effort::Low),
             EffortWireShape::OutputConfigEffort,
         );
+        let thinking = thinking.unwrap();
         assert_eq!(thinking.kind, "adaptive");
         assert_eq!(thinking.budget_tokens, None);
         assert_eq!(
@@ -1448,6 +1444,7 @@ mod tests {
             Some(Effort::Medium),
             EffortWireShape::ThinkingBudgetTokens,
         );
+        let thinking = thinking.unwrap();
         assert_eq!(thinking.kind, "enabled");
         assert_eq!(
             thinking.budget_tokens,
@@ -1540,10 +1537,10 @@ mod tests {
                 text: "system prompt",
                 cache_control: CacheControl { kind: "ephemeral" },
             }],
-            thinking: ThinkingConfig {
+            thinking: Some(ThinkingConfig {
                 kind: "adaptive",
                 budget_tokens: None,
-            },
+            }),
             output_config: None,
             messages: vec![MessageParam {
                 role: "user",
@@ -1569,10 +1566,10 @@ mod tests {
                 text: "system prompt",
                 cache_control: CacheControl { kind: "ephemeral" },
             }],
-            thinking: ThinkingConfig {
+            thinking: Some(ThinkingConfig {
                 kind: "adaptive",
                 budget_tokens: None,
-            },
+            }),
             output_config: None,
             messages: vec![MessageParam {
                 role: "user",
@@ -1596,10 +1593,10 @@ mod tests {
                 text: "system prompt",
                 cache_control: CacheControl { kind: "ephemeral" },
             }],
-            thinking: ThinkingConfig {
+            thinking: Some(ThinkingConfig {
                 kind: "adaptive",
                 budget_tokens: None,
-            },
+            }),
             output_config: None,
             messages: vec![MessageParam {
                 role: "user",
@@ -1622,10 +1619,10 @@ mod tests {
                 text: "system prompt",
                 cache_control: CacheControl { kind: "ephemeral" },
             }],
-            thinking: ThinkingConfig {
+            thinking: Some(ThinkingConfig {
                 kind: "adaptive",
                 budget_tokens: None,
-            },
+            }),
             output_config: Some(OutputConfig {
                 effort: Effort::Low.as_str(),
             }),
@@ -1864,7 +1861,7 @@ mod tests {
         model_env: "IMAGINARY_MODEL",
         default_model: "imaginary-large",
         effort_rules: &[],
-        default_effort_shape: EffortWireShape::ReasoningEffortObject,
+        default_effort_shape: EffortWireShape::ReasoningEffort,
         missing_api_key_hint: "IMAGINARY_API_KEY is not set",
     };
 
@@ -1890,34 +1887,10 @@ mod tests {
             IMAGINARY_OPENAI_COMPATIBLE_SPEC.default_model
         );
 
-        // Replicates the exact request-building logic
-        // `GenericFrontend::compile_to_hir_openai_compatible` uses (that
-        // method itself makes a real network call, so it can't run in an
-        // offline test) -- proves the shared branch handles a brand-new
-        // spec correctly.
-        let request = ChatCompletionsRequest {
-            model: &frontend.model,
-            messages: vec![ChatMessage {
-                role: "user",
-                content: "hello",
-            }],
-            response_format: ResponseFormat {
-                kind: "json_object",
-            },
-            reasoning: frontend.effort.and_then(|effort| {
-                match effort_wire_shape(&IMAGINARY_OPENAI_COMPATIBLE_SPEC, &frontend.model) {
-                    EffortWireShape::ReasoningEffortObject => Some(ReasoningConfig {
-                        effort: effort.as_str(),
-                    }),
-                    EffortWireShape::OutputConfigEffort | EffortWireShape::ThinkingBudgetTokens => {
-                        None
-                    }
-                }
-            }),
-        };
+        let request = frontend.chat_completions_request("hello");
         let json: serde_json::Value = serde_json::to_value(&request).unwrap();
         assert_eq!(json["model"], "imaginary-large");
-        assert_eq!(json["reasoning"]["effort"], "medium");
+        assert_eq!(json["reasoning_effort"], "medium");
     }
 
     const IMAGINARY_ANTHROPIC_COMPATIBLE_SPEC: ProviderSpec = ProviderSpec {
@@ -2004,8 +1977,38 @@ mod tests {
                 usage,
                 Some(TokenUsage {
                     input_tokens: 7,
-                    output_tokens: 3
+                    output_tokens: 3,
+                    cached_input_tokens: 0
                 })
+            );
+        }
+    }
+
+    #[test]
+    fn prompt_cache_reads_are_reported() {
+        let openai = serde_json::json!({
+            "choices": [{"message": {"content": "{}"}}],
+            "usage": {
+                "prompt_tokens": 1200,
+                "completion_tokens": 3,
+                "prompt_tokens_details": {"cached_tokens": 1000},
+            },
+        })
+        .to_string();
+        let anthropic = serde_json::json!({
+            "content": [{"type": "text", "text": "{}"}],
+            "usage": {"input_tokens": 200, "cache_read_input_tokens": 1000, "output_tokens": 3},
+        })
+        .to_string();
+
+        let (_, openai) = extract_openai_compatible_text(200, &openai, "f").unwrap();
+        let (_, anthropic, _) = extract_anthropic_compatible_text(200, &anthropic, "f").unwrap();
+
+        for usage in [openai, anthropic] {
+            let usage = usage.unwrap();
+            assert_eq!(
+                (usage.input_tokens, usage.cached_input_tokens),
+                (1200, 1000)
             );
         }
     }
