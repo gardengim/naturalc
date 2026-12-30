@@ -406,3 +406,13 @@ acceptance criteria per task: `tasks/plan.md`.
 - [x] Task 94: evaluation script, expectations, docs (M)
 - [x] **Checkpoint AI:** offline-green; clippy + fmt clean; every
       reproduced defect has a regression test
+
+## Phase 25: Performance and usability (2026-12-30)
+
+Details: `tasks/plan.md`.
+
+- [ ] Task 95: faster generated code (L)
+- [ ] Task 96: fewer and safer model calls (L)
+- [ ] Task 97: CLI behaviour (M)
+- [ ] Task 98: pending user decisions (S-M)
+- [ ] **Checkpoint AJ:** offline-green, CI green, -O0/-O2 agree
