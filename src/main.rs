@@ -553,12 +553,16 @@ fn resolve_inputs(args: &Args) -> Vec<PathBuf> {
 /// via `classify_inputs`; this pass only ever improves prompt quality, it
 /// never gates compilation.
 fn lib_modules_for_prompt(args: &Args) -> Vec<hir::Module> {
-    resolve_inputs(args)
+    let mut modules: Vec<hir::Module> = resolve_inputs(args)
         .into_iter()
         .filter(|p| is_hir_json(p))
         .filter_map(|p| std::fs::read_to_string(&p).ok())
         .filter_map(|json| hir::parse_module(&json).ok())
-        .collect()
+        .collect();
+    // Sorted by module name, so the order of `-I`/command-line inputs can't
+    // change the system prompt, and with it the cache key.
+    modules.sort_by(|a, b| a.name.cmp(&b.name));
+    modules
 }
 
 fn resolve_input(input: &Path, include_dirs: &[PathBuf]) -> PathBuf {
@@ -1247,5 +1251,29 @@ mod tests {
         assert!(went_to_model(Some(CacheOutcome::Miss)));
         assert!(went_to_model(None));
         assert!(!went_to_model(Some(CacheOutcome::Hit)));
+    }
+
+    #[test]
+    fn library_order_on_the_command_line_does_not_change_the_prompt() {
+        let mut forward = args_with_no_cache(false);
+        forward.inputs = vec![
+            PathBuf::from("lib/std/io.nir"),
+            PathBuf::from("lib/std/math.nir"),
+        ];
+        let mut reverse = args_with_no_cache(false);
+        reverse.inputs = vec![
+            PathBuf::from("lib/std/math.nir"),
+            PathBuf::from("lib/std/io.nir"),
+        ];
+
+        let names: Vec<String> = lib_modules_for_prompt(&forward)
+            .into_iter()
+            .map(|m| m.name)
+            .collect();
+        assert_eq!(names, vec!["io".to_string(), "math".to_string()]);
+        assert_eq!(
+            frontend::build_system_prompt(&lib_modules_for_prompt(&forward)),
+            frontend::build_system_prompt(&lib_modules_for_prompt(&reverse)),
+        );
     }
 }
