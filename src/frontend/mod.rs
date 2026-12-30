@@ -28,7 +28,7 @@ pub use xai::XAIFrontend;
 pub use prompt::build_system_prompt;
 pub(crate) use prompt::{parse_envelope, parse_skeleton_envelope};
 
-use std::cell::Cell;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use clap::ValueEnum;
 use thiserror::Error;
@@ -348,13 +348,14 @@ pub(crate) fn print_verbose_reply(
     thinking: Option<&str>,
     usage: Option<TokenUsage>,
 ) {
-    if let Some(thinking) = thinking {
-        eprintln!("naturalc: {file}: model thinking:\n{thinking}");
-    }
-    eprintln!("naturalc: {file}: model reply:\n{text}");
-    if let Some(usage) = usage {
-        eprintln!("naturalc: {file}: token usage: {usage}");
-    }
+    // Written at once, so concurrent calls' output doesn't interleave.
+    let thinking = thinking.map(|t| format!("naturalc: {file}: model thinking:\n{t}\n"));
+    let usage = usage.map(|u| format!("\nnaturalc: {file}: token usage: {u}"));
+    eprintln!(
+        "{}naturalc: {file}: model reply:\n{text}{}",
+        thinking.unwrap_or_default(),
+        usage.unwrap_or_default()
+    );
 }
 
 /// List known model(s) for `provider`, or for all five providers (in
@@ -485,8 +486,9 @@ impl FrontendError {
     }
 }
 
-/// Translates program-shaped source text into HIR.
-pub trait Frontend {
+/// Translates program-shaped source text into HIR. `Sync`, because the
+/// pipeline makes different files' Pass 2 calls from several threads.
+pub trait Frontend: Sync {
     /// Whether compiling `file` costs a model call. `false` for a file the
     /// frontend reads directly.
     fn needs_llm(&self, _file: &str) -> bool {
@@ -652,7 +654,7 @@ impl Frontend for Box<dyn Frontend> {
 /// with the same HIR and diagnostics. Used to exercise the pipeline's
 /// retry policy and diagnostic handling without a live LLM.
 pub struct MockFrontend {
-    call_count: Cell<usize>,
+    call_count: AtomicUsize,
     fail_until_call: usize,
     success_hir: Option<Module>,
     diagnostics: Vec<Diagnostic>,
@@ -667,7 +669,7 @@ pub struct MockFrontend {
     /// behavior -- simulates a reply that fails deserialization or
     /// `hir::validate`, needing repair rather than a blind resend.
     invalid_reply: Option<String>,
-    repair_call_count: Cell<usize>,
+    repair_call_count: AtomicUsize,
     /// `repair_hir`'s first `repair_fail_until_call` calls return
     /// `Retryable` (transport failure *during* a repair call) before
     /// succeeding with `success_hir` -- lets a test prove transport
@@ -699,13 +701,13 @@ impl MockFrontend {
     /// Every call succeeds with `hir` and no diagnostics.
     pub fn succeeding(hir: Module) -> Self {
         Self {
-            call_count: Cell::new(0),
+            call_count: AtomicUsize::new(0),
             fail_until_call: 0,
             success_hir: Some(hir),
             diagnostics: Vec::new(),
             skeleton_hir: None,
             invalid_reply: None,
-            repair_call_count: Cell::new(0),
+            repair_call_count: AtomicUsize::new(0),
             repair_fail_until_call: 0,
             repair_always_invalid: false,
             lowering_repair_hir: None,
@@ -716,13 +718,13 @@ impl MockFrontend {
     /// Every call succeeds with `hir`, carrying the given diagnostics.
     pub fn succeeding_with_diagnostics(hir: Module, diagnostics: Vec<Diagnostic>) -> Self {
         Self {
-            call_count: Cell::new(0),
+            call_count: AtomicUsize::new(0),
             fail_until_call: 0,
             success_hir: Some(hir),
             diagnostics,
             skeleton_hir: None,
             invalid_reply: None,
-            repair_call_count: Cell::new(0),
+            repair_call_count: AtomicUsize::new(0),
             repair_fail_until_call: 0,
             repair_always_invalid: false,
             lowering_repair_hir: None,
@@ -734,13 +736,13 @@ impl MockFrontend {
     /// succeeds with `hir`.
     pub fn failing_then_succeeding(failures: usize, hir: Module) -> Self {
         Self {
-            call_count: Cell::new(0),
+            call_count: AtomicUsize::new(0),
             fail_until_call: failures,
             success_hir: Some(hir),
             diagnostics: Vec::new(),
             skeleton_hir: None,
             invalid_reply: None,
-            repair_call_count: Cell::new(0),
+            repair_call_count: AtomicUsize::new(0),
             repair_fail_until_call: 0,
             repair_always_invalid: false,
             lowering_repair_hir: None,
@@ -751,13 +753,13 @@ impl MockFrontend {
     /// Every call returns `Err`.
     pub fn always_failing() -> Self {
         Self {
-            call_count: Cell::new(0),
+            call_count: AtomicUsize::new(0),
             fail_until_call: usize::MAX,
             success_hir: None,
             diagnostics: Vec::new(),
             skeleton_hir: None,
             invalid_reply: None,
-            repair_call_count: Cell::new(0),
+            repair_call_count: AtomicUsize::new(0),
             repair_fail_until_call: 0,
             repair_always_invalid: false,
             lowering_repair_hir: None,
@@ -770,13 +772,13 @@ impl MockFrontend {
     /// `repaired_hir`.
     pub fn invalid_then_repaired(invalid_reply: impl Into<String>, repaired_hir: Module) -> Self {
         Self {
-            call_count: Cell::new(0),
+            call_count: AtomicUsize::new(0),
             fail_until_call: 0,
             success_hir: Some(repaired_hir.clone()),
             diagnostics: Vec::new(),
             skeleton_hir: Some(repaired_hir),
             invalid_reply: Some(invalid_reply.into()),
-            repair_call_count: Cell::new(0),
+            repair_call_count: AtomicUsize::new(0),
             repair_fail_until_call: 0,
             repair_always_invalid: false,
             lowering_repair_hir: None,
@@ -793,13 +795,13 @@ impl MockFrontend {
         repaired_hir: Module,
     ) -> Self {
         Self {
-            call_count: Cell::new(0),
+            call_count: AtomicUsize::new(0),
             fail_until_call: 0,
             success_hir: Some(repaired_hir.clone()),
             diagnostics: Vec::new(),
             skeleton_hir: Some(repaired_hir),
             invalid_reply: Some(invalid_reply.into()),
-            repair_call_count: Cell::new(0),
+            repair_call_count: AtomicUsize::new(0),
             repair_fail_until_call: repair_failures,
             repair_always_invalid: false,
             lowering_repair_hir: None,
@@ -813,13 +815,13 @@ impl MockFrontend {
     /// reached without it.
     pub fn invalid_always(skeleton_source: Module, invalid_reply: impl Into<String>) -> Self {
         Self {
-            call_count: Cell::new(0),
+            call_count: AtomicUsize::new(0),
             fail_until_call: 0,
             success_hir: None,
             diagnostics: Vec::new(),
             skeleton_hir: Some(skeleton_source),
             invalid_reply: Some(invalid_reply.into()),
-            repair_call_count: Cell::new(0),
+            repair_call_count: AtomicUsize::new(0),
             repair_fail_until_call: 0,
             repair_always_invalid: true,
             lowering_repair_hir: None,
@@ -834,13 +836,13 @@ impl MockFrontend {
     /// initial reply is semantically valid HIR the backend can't yet lower.
     pub fn lowering_fails_then_repaired(unlowerable_hir: Module, repaired_hir: Module) -> Self {
         Self {
-            call_count: Cell::new(0),
+            call_count: AtomicUsize::new(0),
             fail_until_call: 0,
             success_hir: Some(unlowerable_hir),
             diagnostics: Vec::new(),
             skeleton_hir: Some(repaired_hir.clone()),
             invalid_reply: None,
-            repair_call_count: Cell::new(0),
+            repair_call_count: AtomicUsize::new(0),
             repair_fail_until_call: 0,
             repair_always_invalid: false,
             lowering_repair_hir: Some(repaired_hir),
@@ -889,8 +891,7 @@ impl Frontend for MockFrontend {
             });
         }
 
-        let attempt = self.call_count.get() + 1;
-        self.call_count.set(attempt);
+        let attempt = self.call_count.fetch_add(1, Ordering::SeqCst) + 1;
 
         if attempt <= self.fail_until_call {
             return Err(FrontendError::Retryable(format!(
@@ -935,8 +936,7 @@ impl Frontend for MockFrontend {
             });
         }
 
-        let attempt = self.repair_call_count.get() + 1;
-        self.repair_call_count.set(attempt);
+        let attempt = self.repair_call_count.fetch_add(1, Ordering::SeqCst) + 1;
 
         if attempt <= self.repair_fail_until_call {
             return Err(FrontendError::Retryable(format!(
