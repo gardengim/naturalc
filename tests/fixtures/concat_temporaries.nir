@@ -1,0 +1,35 @@
+{
+ "name": "concat_temporaries",
+ "exports": [],
+ "imports": [
+  {"name": "print", "params": ["str"], "ret_ty": "unit"}
+ ],
+ "adts": [
+
+ ],
+ "functions": [
+  {"name": "ident", "params": [{"name": "s", "ty": "str"}], "ret_ty": "str", "body": [
+   {"kind": "return", "value": {"kind": "var", "name": "s", "ty": "str"}}
+  ]},
+  {"name": "main", "params": [], "ret_ty": "i64", "body": [
+   {"kind": "let", "name": "a", "ty": "str", "value": {"kind": "str_lit", "value": "ab", "ty": "str"}},
+   {"kind": "let", "name": "s", "ty": "str", "value": {"kind": "str_lit", "value": "", "ty": "str"}},
+   {"kind": "let", "name": "i", "ty": "i64", "value": {"kind": "int_lit", "value": 0, "ty": "i64"}},
+   {"kind": "label", "name": "head"},
+   {"kind": "assign", "name": "s", "value": {"kind": "binary", "op": "concat", "lhs": {"kind": "var", "name": "s", "ty": "str"}, "rhs": {"kind": "var", "name": "a", "ty": "str"}, "ty": "str"}},
+   {"kind": "assign", "name": "i", "value": {"kind": "binary", "op": "add", "lhs": {"kind": "var", "name": "i", "ty": "i64"}, "rhs": {"kind": "int_lit", "value": 1, "ty": "i64"}, "ty": "i64"}},
+   {"kind": "cond_jump", "cond": {"kind": "binary", "op": "lt", "lhs": {"kind": "var", "name": "i", "ty": "i64"}, "rhs": {"kind": "int_lit", "value": 3, "ty": "i64"}, "ty": "bool"}, "if_true": "head", "if_false": "done"},
+   {"kind": "label", "name": "done"},
+   {"kind": "expr", "expr": {"kind": "call", "callee": "print", "args": [{"kind": "binary", "op": "concat", "lhs": {"kind": "var", "name": "s", "ty": "str"}, "rhs": {"kind": "str_lit", "value": "\n", "ty": "str"}, "ty": "str"}], "ty": "unit"}},
+   {"kind": "expr", "expr": {"kind": "call", "callee": "print", "args": [{"kind": "binary", "op": "concat", "lhs": {"kind": "call", "callee": "ident", "args": [{"kind": "str_lit", "value": "lit", "ty": "str"}], "ty": "str"}, "rhs": {"kind": "call", "callee": "ident", "args": [{"kind": "var", "name": "a", "ty": "str"}], "ty": "str"}, "ty": "str"}], "ty": "unit"}},
+   {"kind": "expr", "expr": {"kind": "call", "callee": "print", "args": [{"kind": "binary", "op": "concat", "lhs": {"kind": "binary", "op": "concat", "lhs": {"kind": "str_lit", "value": "1", "ty": "str"}, "rhs": {"kind": "var", "name": "a", "ty": "str"}, "ty": "str"}, "rhs": {"kind": "str_lit", "value": "\n", "ty": "str"}, "ty": "str"}], "ty": "unit"}},
+   {"kind": "expr", "expr": {"kind": "call", "callee": "print", "args": [{"kind": "binary", "op": "concat", "lhs": {"kind": "str_lit", "value": "2", "ty": "str"}, "rhs": {"kind": "binary", "op": "concat", "lhs": {"kind": "var", "name": "s", "ty": "str"}, "rhs": {"kind": "str_lit", "value": "\n", "ty": "str"}, "ty": "str"}, "ty": "str"}], "ty": "unit"}},
+   {"kind": "expr", "expr": {"kind": "call", "callee": "print", "args": [{"kind": "binary", "op": "concat", "lhs": {"kind": "binary", "op": "concat", "lhs": {"kind": "str_lit", "value": "3", "ty": "str"}, "rhs": {"kind": "str_lit", "value": "", "ty": "str"}, "ty": "str"}, "rhs": {"kind": "binary", "op": "concat", "lhs": {"kind": "var", "name": "a", "ty": "str"}, "rhs": {"kind": "str_lit", "value": "\n", "ty": "str"}, "ty": "str"}, "ty": "str"}], "ty": "unit"}},
+   {"kind": "expr", "expr": {"kind": "call", "callee": "print", "args": [{"kind": "binary", "op": "concat", "lhs": {"kind": "binary", "op": "concat", "lhs": {"kind": "str_lit", "value": "", "ty": "str"}, "rhs": {"kind": "str_lit", "value": "", "ty": "str"}, "ty": "str"}, "rhs": {"kind": "str_lit", "value": "\n", "ty": "str"}, "ty": "str"}], "ty": "unit"}},
+   {"kind": "expr", "expr": {"kind": "call", "callee": "print", "args": [{"kind": "var", "name": "a", "ty": "str"}], "ty": "unit"}},
+   {"kind": "expr", "expr": {"kind": "call", "callee": "print", "args": [{"kind": "var", "name": "s", "ty": "str"}], "ty": "unit"}},
+   {"kind": "expr", "expr": {"kind": "call", "callee": "print", "args": [{"kind": "str_lit", "value": "lit", "ty": "str"}], "ty": "unit"}},
+   {"kind": "return", "value": {"kind": "int_lit", "value": 0, "ty": "i64"}}
+  ]}
+ ]
+}

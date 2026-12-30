@@ -1105,3 +1105,101 @@ fn an_array_of_padded_adts_fits_inside_another_adt_and_a_box() {
     assert_eq!(stdout, "-1\ntruefalsetrue-1\ntruefalsetrue");
     assert_eq!(code, 0);
 }
+
+#[test]
+fn elements_of_arrays_are_read_in_place_through_nesting_adts_and_boxes() {
+    let Some((stdout, code)) = compile_and_run("index_in_place.nir") else {
+        return;
+    };
+    assert_eq!(stdout, "6\n3\n4\n90\n5\n15\n31\n0\n23\n");
+    assert_eq!(code, 0);
+}
+
+#[test]
+fn a_nested_index_is_bounds_checked_at_each_level() {
+    // `a[0][3]` of a [2 x [3 x i64]] is inside the object but outside the row.
+    let Some(binary) = compile_fixture("index_nested_out_of_bounds.nir") else {
+        return;
+    };
+    let run = Command::new(&binary).output().expect("binary should run");
+    let _ = std::fs::remove_file(&binary);
+    assert_eq!(run.status.code(), None, "should abort");
+}
+
+#[test]
+fn array_literals_and_aggregate_copies_keep_value_semantics() {
+    let Some((stdout, code)) = compile_and_run("array_literals.nir") else {
+        return;
+    };
+    assert_eq!(
+        stdout,
+        "2\n1\n2\n4\n3\n7\n6\n-1\n4\ny\n10\n-128\ntrue\n2\n2\n2\n0\n"
+    );
+    assert_eq!(code, 0);
+}
+
+#[test]
+fn small_fields_nested_in_adts_arrays_and_boxes_read_back_intact() {
+    let Some((stdout, code)) = compile_and_run("adt_layout_roundtrip.nir") else {
+        return;
+    };
+    assert_eq!(
+        stdout,
+        "truefalsefalsefalse1\ntrue2\ntruefalsefalsefalse11\ntrue12\ntruefalsetruefalsetruetrue1000000007\n-1\n0\ntruefalsetruefalse2\ntrue3\ntruefalsetruefalse12\ntrue13\ntruefalsetruefalsetruetrue2000000014\n-2\n0\ntruefalsefalsefalse1\ntrue2\ntruefalsefalsefalse11\ntrue12\ntruefalsetruefalsetruetrue1000000007\n-1\n0\ntruefalsetruefalse2\ntrue3\ntruefalsetruefalse12\ntrue13\ntruefalsetruefalsetruetrue2000000014\n-2\n0\n123456789\n"
+    );
+    assert_eq!(code, 0);
+}
+
+#[test]
+fn box_sizes_match_llvms_layout_of_every_adt() {
+    if !clang_available() {
+        return;
+    }
+    // Bytes per ADT: a 4-byte tag, then the largest variant's packed fields
+    // rounded up to 4. LLVM must agree (array strides are its layout), and
+    // `box` must allocate that plus its 8-byte header.
+    let sizes = [
+        ("Flag", 8),
+        ("Trio", 8),
+        ("Five", 12),
+        ("Nothing", 4),
+        ("Num", 16),
+        ("Mix", 40),
+        ("Deep", 120),
+    ];
+    let json = std::fs::read_to_string("tests/fixtures/adt_layout_sizes.nir").unwrap();
+    let module = hir::parse_module(&json).unwrap();
+    let mut ir = lower::lower_module(&module).unwrap();
+    let mut main = String::from("define i32 @main() {\n  %n0 = add i32 0, 0\n");
+    for (i, (name, bytes)) in sizes.iter().enumerate() {
+        let body = ir.split("define ").find(|f| {
+            f.split('(')
+                .next()
+                .unwrap()
+                .ends_with(&format!("@fn.box_{name}"))
+        });
+        let malloc = format!("call ptr @malloc(i64 {})", bytes + 8);
+        assert!(body.unwrap().contains(&malloc), "{name}: {body:?}");
+        main.push_str(&format!(
+            "  %bad{i} = icmp ne i64 ptrtoint (ptr getelementptr (%adt.{name}, ptr null, i32 1) to i64), {bytes}\n  \
+             %z{i} = zext i1 %bad{i} to i32\n  %n{} = add i32 %n{i}, %z{i}\n",
+            i + 1
+        ));
+    }
+    main.push_str(&format!("  ret i32 %n{}\n}}\n", sizes.len()));
+    ir.push_str(&main);
+    let binary = std::env::temp_dir().join(format!("naturalc-adt-sizes-{}", std::process::id()));
+    link::link_modules(&[&ir], &binary).unwrap();
+    let run = Command::new(&binary).output().unwrap();
+    let _ = std::fs::remove_file(&binary);
+    assert_eq!(run.status.code(), Some(0), "number of mismatched ADT sizes");
+}
+
+#[test]
+fn concat_frees_its_temporaries_without_touching_live_or_literal_strings() {
+    let Some((stdout, code)) = compile_and_run("concat_temporaries.nir") else {
+        return;
+    };
+    assert_eq!(stdout, "ababab\nlitab1ab\n2ababab\n3ab\n\nabababablit");
+    assert_eq!(code, 0);
+}
