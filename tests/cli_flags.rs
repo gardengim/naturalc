@@ -493,3 +493,78 @@ fn output_path_naming_an_input_is_a_usage_error_and_the_input_is_untouched() {
         assert_eq!(std::fs::read(&source).unwrap(), before);
     }
 }
+
+/// A one-function module that needs no imports, written into `dir`.
+fn write_standalone_module(dir: &std::path::Path, relative: &str) -> PathBuf {
+    let path = dir.join(relative);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &path,
+        r#"{ "name": "m", "functions": [ { "name": "main", "ret_ty": "i64",
+             "body": [ { "kind": "return", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } } ] } ] }"#,
+    )
+    .expect("write module");
+    path
+}
+
+#[test]
+fn compile_only_honours_an_explicit_output_path_for_a_single_input() {
+    if !clang_available() {
+        return;
+    }
+    let scratch = ScratchDir::new("c-explicit-o");
+    write_standalone_module(&scratch.0, "m.nir");
+
+    let run = naturalc(&["m.nir", "-c", "-o", "named.o"], &scratch.0);
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert!(scratch.0.join("named.o").exists());
+    assert!(!scratch.0.join("m.o").exists());
+}
+
+#[test]
+fn emit_llvm_honours_an_explicit_output_path_for_a_single_input() {
+    let scratch = ScratchDir::new("emit-llvm-explicit-o");
+    write_standalone_module(&scratch.0, "m.nir");
+
+    let run = naturalc(&["m.nir", "--emit=llvm", "-o", "named.ll"], &scratch.0);
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert!(scratch.0.join("named.ll").exists());
+    assert!(!scratch.0.join("m.ll").exists());
+}
+
+#[test]
+fn explicit_output_with_several_inputs_under_compile_only_is_a_usage_error() {
+    let scratch = ScratchDir::new("c-o-several");
+    write_standalone_module(&scratch.0, "a.nir");
+    write_standalone_module(&scratch.0, "b.nir");
+
+    let run = naturalc(&["a.nir", "b.nir", "-c", "-o", "x.o"], &scratch.0);
+    assert_eq!(run.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(stderr.contains("needs a single input"), "{stderr}");
+    assert!(!scratch.0.join("x.o").exists());
+}
+
+#[test]
+fn inputs_with_the_same_stem_are_refused_instead_of_overwriting_each_other() {
+    let scratch = ScratchDir::new("same-stem");
+    write_standalone_module(&scratch.0, "a/x.nir");
+    write_standalone_module(&scratch.0, "b/x.nir");
+
+    for flag in ["-c", "--emit=llvm"] {
+        let run = naturalc(&["a/x.nir", "b/x.nir", flag], &scratch.0);
+        assert_eq!(run.status.code(), Some(2), "flag {flag}");
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(stderr.contains("would both write `x.*`"), "{stderr}");
+        assert!(!scratch.0.join("x.o").exists());
+        assert!(!scratch.0.join("x.ll").exists());
+    }
+}

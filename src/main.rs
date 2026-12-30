@@ -80,7 +80,10 @@ fn main() {
 /// Usage checks on the output path, run before any compile work. Returns
 /// the message for a usage error (exit 2).
 fn check_output_args(args: &Args) -> Result<(), String> {
-    let Some(output) = canonical_path(&args.output) else {
+    let Some(output_arg) = &args.output else {
+        return Ok(());
+    };
+    let Some(output) = canonical_path(output_arg) else {
         return Ok(());
     };
     for input in resolve_inputs(args) {
@@ -88,10 +91,17 @@ fn check_output_args(args: &Args) -> Result<(), String> {
             return Err(format!(
                 "`-o {}` names the input `{}`; the output would overwrite the source. \
                  Pass a different output path",
-                args.output.display(),
+                output_arg.display(),
                 input.display()
             ));
         }
+    }
+    if args.inputs.len() > 1 && (args.compile_only || args.emit == Some(EmitKind::Llvm)) {
+        return Err(format!(
+            "`-o` with `-c` or `--emit=llvm` needs a single input; each input is written \
+             to its own file named after its stem (got {} inputs)",
+            args.inputs.len()
+        ));
     }
     Ok(())
 }
@@ -540,14 +550,40 @@ impl Frontend for HirJsonFrontend {
     }
 }
 
-/// Per-module dump path for `-c` (`.o`) and `--emit=llvm` (`.ll`): the
-/// input file's stem in the current directory, e.g. `app.txt` -> `app.o`.
-/// Always derived from the input, never from `-o` -- clang itself rejects
-/// `-c`/`-o` together with more than one source, and this keeps `-c` and
-/// `--emit=llvm` consistent with each other regardless of input count.
-fn stem_output_path(input: &Path, extension: &str) -> PathBuf {
-    let stem = input.file_stem().and_then(|s| s.to_str()).unwrap_or("out");
+/// Output path for one module's `-c` (`.o`) or `--emit=llvm` (`.ll`) file.
+/// A single input honours an explicit `-o` (checked in `check_output_args`
+/// to be the only input); otherwise the input's stem in the current
+/// directory, e.g. `app.txt` -> `app.o`.
+fn per_module_output_path(args: &Args, input: &str, extension: &str) -> PathBuf {
+    if let Some(output) = &args.output {
+        return output.clone();
+    }
+    let stem = Path::new(input)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("out");
     PathBuf::from(format!("{stem}.{extension}"))
+}
+
+/// Fails when two of `files` would write the same stem-named output, which
+/// would silently overwrite one with the other.
+fn check_distinct_stems(files: &[&str]) -> Result<(), String> {
+    let mut seen: Vec<(String, &str)> = Vec::new();
+    for file in files {
+        let stem = Path::new(file)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("out")
+            .to_string();
+        if let Some((_, other)) = seen.iter().find(|(s, _)| *s == stem) {
+            return Err(format!(
+                "`{other}` and `{file}` would both write `{stem}.*`; rename one input, or \
+                 compile them separately"
+            ));
+        }
+        seen.push((stem, file));
+    }
+    Ok(())
 }
 
 fn report_token_usage(usage: pipeline::UsageTotals) {
@@ -606,6 +642,19 @@ fn run_backend(args: &Args, frontend: &dyn Frontend) {
         return;
     }
 
+    if (args.compile_only || args.emit == Some(EmitKind::Llvm)) && args.output.is_none() {
+        let files: Vec<&str> = classified
+            .sources
+            .iter()
+            .map(|(file, _)| file.as_str())
+            .chain(classified.raw_ir.iter().map(|(file, _)| file.as_str()))
+            .collect();
+        if let Err(message) = check_distinct_stems(&files) {
+            eprintln!("naturalc: {message}");
+            std::process::exit(2);
+        }
+    }
+
     let frontend_start = Instant::now();
     let (mut irs, diagnostics, usage) =
         exit_on_error(pipeline::compile_modules_to_ir_with_extra_skeletons(
@@ -630,7 +679,7 @@ fn run_backend(args: &Args, frontend: &dyn Frontend) {
 
     if args.emit == Some(EmitKind::Llvm) {
         for (file, ir) in &irs {
-            let path = stem_output_path(Path::new(file), "ll");
+            let path = per_module_output_path(args, file, "ll");
             if let Err(e) = std::fs::write(&path, ir) {
                 eprintln!("naturalc: failed to write `{}`: {e}", path.display());
                 std::process::exit(1);
@@ -644,7 +693,7 @@ fn run_backend(args: &Args, frontend: &dyn Frontend) {
 
     if args.compile_only {
         for (file, ir) in &irs {
-            let path = stem_output_path(Path::new(file), "o");
+            let path = per_module_output_path(args, file, "o");
             exit_on_error(link::compile_object(ir, &path, args.opt_level));
             // Only now -- clang actually assembled this file's IR without
             // error -- is its frontend response worth caching; see
@@ -660,9 +709,10 @@ fn run_backend(args: &Args, frontend: &dyn Frontend) {
 
     let link_start = Instant::now();
     let ir_refs: Vec<&str> = irs.iter().map(|(_file, ir)| ir.as_str()).collect();
+    let output = args.output.as_deref().unwrap_or(Path::new("a.out"));
     exit_on_error(link::link_modules_with_opt(
         &ir_refs,
-        &args.output,
+        output,
         args.opt_level,
         &args.link_libs,
         &args.link_search_dirs,
@@ -807,7 +857,7 @@ mod tests {
     fn args_with_no_cache(no_cache: bool) -> Args {
         Args {
             inputs: vec![PathBuf::from("main.txt")],
-            output: PathBuf::from("a.out"),
+            output: None,
             compile_only: false,
             emit: None,
             opt_level: 0,
@@ -848,14 +898,14 @@ mod tests {
 
         let mut args = args_with_no_cache(false);
         args.inputs = vec![input.clone()];
-        args.output = input.clone();
+        args.output = Some(input.clone());
         assert!(check_output_args(&args).is_err());
 
         // Same file via a different spelling (`./` segment).
-        args.output = dir.join(".").join("src.nir");
+        args.output = Some(dir.join(".").join("src.nir"));
         assert!(check_output_args(&args).is_err());
 
-        args.output = dir.join("other.out");
+        args.output = Some(dir.join("other.out"));
         assert!(check_output_args(&args).is_ok());
         let _ = std::fs::remove_dir_all(&dir);
     }

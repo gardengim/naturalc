@@ -19,9 +19,10 @@ pub struct Args {
     #[arg(required_unless_present = "list_models")]
     pub inputs: Vec<PathBuf>,
 
-    /// Output path for the linked executable (or object file with -c)
-    #[arg(short = 'o', long = "output", default_value = "a.out")]
-    pub output: PathBuf,
+    /// Output path: the executable (default `a.out`). With `-c` or
+    /// `--emit=llvm` it names the single output file instead.
+    #[arg(short = 'o', long = "output")]
+    pub output: Option<PathBuf>,
 
     /// Compile to object file(s); do not link
     #[arg(short = 'c')]
@@ -143,7 +144,7 @@ mod tests {
     fn defaults_are_applied() {
         let args = parse(&["input.txt"]);
         assert_eq!(args.inputs, vec![PathBuf::from("input.txt")]);
-        assert_eq!(args.output, PathBuf::from("a.out"));
+        assert_eq!(args.output, None);
         assert!(!args.compile_only);
         assert_eq!(args.emit, None);
         assert_eq!(args.opt_level, 0);
@@ -258,7 +259,7 @@ mod tests {
     #[test]
     fn short_output_flag_sets_output_path() {
         let args = parse(&["input.txt", "-o", "main"]);
-        assert_eq!(args.output, PathBuf::from("main"));
+        assert_eq!(args.output, Some(PathBuf::from("main")));
     }
 
     #[test]
