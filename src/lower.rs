@@ -147,19 +147,20 @@ pub fn lower_module(module: &Module) -> Result<String, LowerError> {
     let mut out = String::new();
     out.push_str(&format!("; ModuleID = '{}'\n", module.name));
 
-    // One named LLVM type per `AdtDef`: a tagged union, `{ i32, [N x i8] }`
-    // -- a discriminant tag plus a raw byte buffer sized to the largest
+    // One named LLVM type per `AdtDef`: a tagged union, `{ i32, [N x i32] }`
+    // -- a discriminant tag plus a payload big enough for the largest
     // variant. LLVM has no native union type, so variant fields are
-    // written/read via `getelementptr i8` byte offsets into the buffer
-    // (see `lower_adt_lit`/`lower_adt_field`) rather than named struct
-    // fields -- every variant of one `AdtDef` shares the same buffer,
-    // reinterpreted per read/write. Emitted up front, like the old
-    // `%struct.Name` types were, so later uses can reference them by name
-    // regardless of textual order.
+    // written/read via `getelementptr i8` byte offsets into the payload
+    // rather than named struct fields -- every variant of one `AdtDef`
+    // shares it, reinterpreted per read/write. The payload is words, not
+    // bytes, because a by-value move copies it element by element; `i32`
+    // keeps the size exactly `adt_total_size`, with no padding after the tag.
+    // Emitted up front so later uses can reference them by name regardless
+    // of textual order.
     for def in &module.adts {
-        let max_size = adt_max_variant_size(def, &ctx.adt_defs)?;
+        let words = (adt_total_size(&def.name, &ctx.adt_defs)? - 4) / 4;
         out.push_str(&format!(
-            "%adt.{} = type {{ i32, [{max_size} x i8] }}\n",
+            "%adt.{} = type {{ i32, [{words} x i32] }}\n",
             def.name
         ));
     }
@@ -1803,10 +1804,10 @@ fn checked_layout_mul(lhs: u32, rhs: u32, context: &str) -> Result<u32, LowerErr
     })
 }
 
-/// `name`'s own total emitted size: the `i32` tag plus its largest
-/// variant's payload buffer, rounded up to the tag's 4-byte alignment as
-/// LLVM does -- the stride of an array of these, so anything smaller would
-/// let such an array overrun the buffer sized for it.
+/// `name`'s own total emitted size: the `i32` tag plus its largest variant,
+/// rounded up to whole `i32` words -- exactly LLVM's size for the emitted
+/// type, and so the stride of an array of these. Anything smaller would let
+/// such an array overrun the buffer sized for it.
 fn adt_total_size(name: &str, adt_defs: &HashMap<String, AdtDef>) -> Result<u32, LowerError> {
     let def = adt_defs.get(name).ok_or_else(|| {
         LowerError::Unsupported(format!("ADT `{name}` not found during lowering"))
@@ -1817,8 +1818,8 @@ fn adt_total_size(name: &str, adt_defs: &HashMap<String, AdtDef>) -> Result<u32,
         .ok_or(LowerError::LayoutOverflow(context))
 }
 
-/// The byte size of `def`'s largest variant -- the payload buffer size
-/// its emitted `%adt.<Name> = type { i32, [N x i8] }` needs.
+/// The byte size of `def`'s largest variant, before `adt_total_size` rounds
+/// it up to whole words.
 fn adt_max_variant_size(
     def: &AdtDef,
     adt_defs: &HashMap<String, AdtDef>,
@@ -1880,7 +1881,7 @@ fn map_ty(ty: &Ty) -> Result<String, LowerError> {
         Ty::Array { elem, len } => Ok(format!("[{len} x {}]", map_ty(elem)?)),
         // The named type itself isn't emitted until Task 30 lands real ADT
         // lowering; this is a forward reference to what that task will
-        // declare (`%adt.<Name> = type { i32, [N x i8] }`).
+        // declare (`%adt.<Name> = type { i32, [N x i32] }`).
         Ty::Adt(name) => Ok(format!("%adt.{name}")),
         Ty::Box(_) | Ty::Owned(_) | Ty::Ptr => Ok("ptr".to_string()),
     }
@@ -2506,7 +2507,7 @@ mod tests {
         // Circle{radius:f64} = 8 bytes, Rectangle{width,height:f64} = 16
         // bytes -- the emitted type's payload buffer is sized to the
         // larger variant.
-        assert!(ir.contains("%adt.Shape = type { i32, [16 x i8] }"));
+        assert!(ir.contains("%adt.Shape = type { i32, [4 x i32] }"));
         assert!(ir.contains("alloca %adt.Shape"));
         // The tag is field 0; the payload buffer is field 1.
         assert!(ir.contains("getelementptr %adt.Shape, ptr"));
@@ -2533,10 +2534,10 @@ mod tests {
         let module = fixture_module("structs.nir");
         let ir = lower_module(&module).expect("should lower");
 
-        assert!(ir.contains("%adt.Point = type { i32, [16 x i8] }"));
+        assert!(ir.contains("%adt.Point = type { i32, [4 x i32] }"));
         // Line's fields: start (Point, 4-byte tag + 16-byte payload = 20)
         // + end (Point, 20) + weights ([2 x i64], 16) = 56 bytes.
-        assert!(ir.contains("%adt.Line = type { i32, [56 x i8] }"));
+        assert!(ir.contains("%adt.Line = type { i32, [14 x i32] }"));
         // See `adt_shapes_fixture_...`'s comment above -- `to_str`'s own
         // malloc is expected now, not evidence the struct layout allocates.
     }

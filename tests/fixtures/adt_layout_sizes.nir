@@ -1,0 +1,39 @@
+{
+ "name": "adt_layout_sizes",
+ "exports": [],
+ "imports": [
+
+ ],
+ "adts": [
+  {"name": "Flag", "variants": [{"name": "F", "fields": [{"name": "on", "ty": "bool"}]}]},
+  {"name": "Trio", "variants": [{"name": "T", "fields": [{"name": "a", "ty": "bool"}, {"name": "b", "ty": "byte"}, {"name": "c", "ty": "bool"}]}]},
+  {"name": "Five", "variants": [{"name": "V", "fields": [{"name": "a", "ty": "bool"}, {"name": "b", "ty": "bool"}, {"name": "c", "ty": "bool"}, {"name": "d", "ty": "bool"}, {"name": "e", "ty": "bool"}]}]},
+  {"name": "Nothing", "variants": [{"name": "N", "fields": []}]},
+  {"name": "Num", "variants": [{"name": "N", "fields": [{"name": "n", "ty": "i64"}, {"name": "t", "ty": "byte"}]}]},
+  {"name": "Mix", "variants": [{"name": "S", "fields": [{"name": "b", "ty": "byte"}]}, {"name": "L", "fields": [{"name": "xs", "ty": {"array": {"elem": {"adt": "Flag"}, "len": 3}}}, {"name": "t", "ty": {"adt": "Trio"}}, {"name": "z", "ty": "byte"}]}]},
+  {"name": "Deep", "variants": [{"name": "D", "fields": [{"name": "m", "ty": {"array": {"elem": {"adt": "Mix"}, "len": 2}}}, {"name": "five", "ty": {"adt": "Five"}}, {"name": "flag", "ty": "bool"}, {"name": "num", "ty": {"adt": "Num"}}, {"name": "none", "ty": {"adt": "Nothing"}}]}]}
+ ],
+ "functions": [
+  {"name": "box_Flag", "params": [{"name": "v", "ty": {"adt": "Flag"}}], "ret_ty": {"box": {"adt": "Flag"}}, "body": [
+   {"kind": "return", "value": {"kind": "box", "value": {"kind": "var", "name": "v", "ty": {"adt": "Flag"}}, "ty": {"box": {"adt": "Flag"}}}}
+  ]},
+  {"name": "box_Trio", "params": [{"name": "v", "ty": {"adt": "Trio"}}], "ret_ty": {"box": {"adt": "Trio"}}, "body": [
+   {"kind": "return", "value": {"kind": "box", "value": {"kind": "var", "name": "v", "ty": {"adt": "Trio"}}, "ty": {"box": {"adt": "Trio"}}}}
+  ]},
+  {"name": "box_Five", "params": [{"name": "v", "ty": {"adt": "Five"}}], "ret_ty": {"box": {"adt": "Five"}}, "body": [
+   {"kind": "return", "value": {"kind": "box", "value": {"kind": "var", "name": "v", "ty": {"adt": "Five"}}, "ty": {"box": {"adt": "Five"}}}}
+  ]},
+  {"name": "box_Nothing", "params": [{"name": "v", "ty": {"adt": "Nothing"}}], "ret_ty": {"box": {"adt": "Nothing"}}, "body": [
+   {"kind": "return", "value": {"kind": "box", "value": {"kind": "var", "name": "v", "ty": {"adt": "Nothing"}}, "ty": {"box": {"adt": "Nothing"}}}}
+  ]},
+  {"name": "box_Num", "params": [{"name": "v", "ty": {"adt": "Num"}}], "ret_ty": {"box": {"adt": "Num"}}, "body": [
+   {"kind": "return", "value": {"kind": "box", "value": {"kind": "var", "name": "v", "ty": {"adt": "Num"}}, "ty": {"box": {"adt": "Num"}}}}
+  ]},
+  {"name": "box_Mix", "params": [{"name": "v", "ty": {"adt": "Mix"}}], "ret_ty": {"box": {"adt": "Mix"}}, "body": [
+   {"kind": "return", "value": {"kind": "box", "value": {"kind": "var", "name": "v", "ty": {"adt": "Mix"}}, "ty": {"box": {"adt": "Mix"}}}}
+  ]},
+  {"name": "box_Deep", "params": [{"name": "v", "ty": {"adt": "Deep"}}], "ret_ty": {"box": {"adt": "Deep"}}, "body": [
+   {"kind": "return", "value": {"kind": "box", "value": {"kind": "var", "name": "v", "ty": {"adt": "Deep"}}, "ty": {"box": {"adt": "Deep"}}}}
+  ]}
+ ]
+}
