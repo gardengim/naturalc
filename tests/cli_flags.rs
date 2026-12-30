@@ -206,10 +206,8 @@ fn the_dev_path_never_creates_a_naturalc_cache_directory() {
 #[test]
 fn emit_hir_prints_valid_pretty_printed_hir_json_to_stdout() {
     let scratch = ScratchDir::new("emit-hir");
-    // `--emit=hir` prints one JSON document per input file -- a single
-    // trivial, `print`-free fixture keeps stdout parseable as one document
-    // (`hello_world.nir` would need `lib/std/io.nir` alongside it now,
-    // producing a second, unrelated document).
+    // A single input prints one module object -- `trivial_return.nir` is a
+    // `print`-free fixture, so no second input is needed to parse it.
     let input = fixture_path("trivial_return.nir");
 
     let run = naturalc(&[input.to_str().unwrap(), "--emit=hir"], &scratch.0);
@@ -648,4 +646,34 @@ fn api_key_without_a_provider_tells_the_user_to_pass_provider() {
         "{}",
         String::from_utf8_lossy(&run.stderr)
     );
+}
+
+#[test]
+fn emit_hir_with_several_inputs_prints_one_json_array() {
+    let scratch = ScratchDir::new("emit-hir-several");
+    std::fs::write(
+        scratch.0.join("a.nir"),
+        r#"{ "name": "alpha", "functions": [ { "name": "main", "ret_ty": "i64",
+             "body": [ { "kind": "return", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } } ] } ] }"#,
+    )
+    .unwrap();
+    std::fs::write(
+        scratch.0.join("b.nir"),
+        r#"{ "name": "beta", "functions": [ { "name": "helper", "ret_ty": "i64",
+             "body": [ { "kind": "return", "value": { "kind": "int_lit", "value": 1, "ty": "i64" } } ] } ] }"#,
+    )
+    .unwrap();
+
+    let run = naturalc(&["a.nir", "b.nir", "--emit=hir"], &scratch.0);
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let value: serde_json::Value = serde_json::from_slice(&run.stdout)
+        .expect("several inputs should print one valid JSON document");
+    let modules = value.as_array().expect("expected a JSON array of modules");
+    assert_eq!(modules.len(), 2);
+    assert_eq!(modules[0]["name"], "alpha");
+    assert_eq!(modules[1]["name"], "beta");
 }

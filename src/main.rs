@@ -798,8 +798,9 @@ fn run_backend(args: &Args, frontend: &dyn Frontend) {
 }
 
 /// `--emit=hir`: run the frontend and cross-module linkage checks (same
-/// gating as a normal compile) but stop before lowering, and print each
-/// module's validated HIR as pretty-printed JSON to stdout.
+/// gating as a normal compile) but stop before lowering, and print the
+/// validated HIR as pretty-printed JSON to stdout -- one module object for
+/// a single input, a JSON array of modules for several.
 fn run_emit_hir(
     args: &Args,
     frontend: &dyn Frontend,
@@ -821,10 +822,16 @@ fn run_emit_hir(
         report_token_usage(usage);
     }
 
-    for (_file, module) in &modules {
-        let json = serde_json::to_string_pretty(module).expect("HIR always serializes to JSON");
-        println!("{json}");
+    // One input prints its module object as before; several print a single
+    // JSON array, so stdout is one valid document either way.
+    let json = if let [(_, module)] = modules.as_slice() {
+        serde_json::to_string_pretty(module)
+    } else {
+        let all: Vec<&hir::Module> = modules.iter().map(|(_, module)| module).collect();
+        serde_json::to_string_pretty(&all)
     }
+    .expect("HIR always serializes to JSON");
+    println!("{json}");
 }
 
 #[cfg(test)]
