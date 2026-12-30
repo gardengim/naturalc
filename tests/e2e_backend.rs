@@ -1125,3 +1125,15 @@ fn a_nested_index_is_bounds_checked_at_each_level() {
     let _ = std::fs::remove_file(&binary);
     assert_eq!(run.status.code(), None, "should abort");
 }
+
+#[test]
+fn array_literals_and_aggregate_copies_keep_value_semantics() {
+    let Some((stdout, code)) = compile_and_run("array_literals.nir") else {
+        return;
+    };
+    assert_eq!(
+        stdout,
+        "2\n1\n2\n4\n3\n7\n6\n-1\n4\ny\n10\n-128\ntrue\n2\n2\n2\n0\n"
+    );
+    assert_eq!(code, 0);
+}

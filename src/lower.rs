@@ -48,12 +48,21 @@ const RUNTIME_DECLS: &[(&str, &str)] = &[
     ("strlen", "declare i64 @strlen(ptr)"),
     ("strcpy", "declare ptr @strcpy(ptr, ptr)"),
     ("strcat", "declare ptr @strcat(ptr, ptr)"),
+    // Arrays and ADTs are zeroed and copied in place: LLVM's compile time
+    // explodes on large first-class aggregate loads and stores.
+    (MEMSET, "declare void @llvm.memset.p0.i64(ptr, i8, i64, i1)"),
+    (
+        MEMMOVE,
+        "declare void @llvm.memmove.p0.p0.i64(ptr, ptr, i64, i1)",
+    ),
     // `f64` -> integer casts.
     (FPTOSI_I64, "declare i64 @llvm.fptosi.sat.i64.f64(double)"),
     (FPTOSI_I8, "declare i8 @llvm.fptosi.sat.i8.f64(double)"),
 ];
 const FPTOSI_I64: &str = "llvm.fptosi.sat.i64.f64";
 const FPTOSI_I8: &str = "llvm.fptosi.sat.i8.f64";
+const MEMSET: &str = "llvm.memset.p0.i64";
+const MEMMOVE: &str = "llvm.memmove.p0.p0.i64";
 
 /// Errors produced while lowering HIR to LLVM IR text.
 #[derive(Debug, Error)]
@@ -103,6 +112,7 @@ pub fn lower_module(module: &Module) -> Result<String, LowerError> {
 
     let mut ctx = LowerCtx {
         string_constants: Vec::new(),
+        array_constants: Vec::new(),
         function_sigs,
         adt_defs,
         extern_decls: Vec::new(),
@@ -158,6 +168,11 @@ pub fn lower_module(module: &Module) -> Result<String, LowerError> {
         out.push_str(&format!(
             "@{name} = private unnamed_addr constant [{len} x i8] c\"{escaped}\"\n"
         ));
+    }
+
+    for definition in &ctx.array_constants {
+        out.push_str(definition);
+        out.push('\n');
     }
 
     out.push('\n');
@@ -218,6 +233,8 @@ struct LowerCtx {
     /// (global name, escaped byte content, byte length including the null
     /// terminator) for every string literal encountered, in encounter order.
     string_constants: Vec<(String, String, usize)>,
+    /// One global definition per all-literal array literal.
+    array_constants: Vec<String>,
     /// (param types, return type) for every function in the module, built
     /// once up front so a function's own body (including recursive calls
     /// to itself) can resolve any callee without a separate forward-decl
@@ -264,7 +281,12 @@ impl LowerCtx {
 
     /// Whether the emitted bodies call the native (C ABI) function `symbol`.
     fn calls_native(&self, symbol: &str) -> bool {
-        self.runtime.contains(symbol) || self.extern_decls.iter().any(|(s, ..)| s == symbol)
+        // The memory intrinsics become calls to these.
+        let via_intrinsic = matches!(symbol, "memcpy" | "memmove" | "memset")
+            && (self.runtime.contains(MEMSET) || self.runtime.contains(MEMMOVE));
+        via_intrinsic
+            || self.runtime.contains(symbol)
+            || self.extern_decls.iter().any(|(s, ..)| s == symbol)
     }
 
     fn intern_string(&mut self, value: &str) -> String {
@@ -353,14 +375,22 @@ fn lower_function(function: &Function, ctx: &mut LowerCtx) -> Result<String, Low
     for stmt in &function.body {
         if let Stmt::Let { name, ty, .. } = stmt {
             let llvm_ty = map_ty(ty)?;
-            let zero = if *ty == Ty::Str {
-                format!("@{}", ctx.intern_string(""))
-            } else {
-                "zeroinitializer".to_string()
-            };
             let ptr_reg = next_reg(&mut reg);
             instructions.push(format!("  {ptr_reg} = alloca {llvm_ty}"));
-            instructions.push(format!("  store {llvm_ty} {zero}, ptr {ptr_reg}"));
+            if matches!(ty, Ty::Array { .. } | Ty::Adt(_)) {
+                let size = ty_byte_size(ty, &ctx.adt_defs)?;
+                ctx.need(MEMSET);
+                instructions.push(format!(
+                    "  call void @{MEMSET}(ptr {ptr_reg}, i8 0, i64 {size}, i1 false)"
+                ));
+            } else {
+                let zero = if *ty == Ty::Str {
+                    format!("@{}", ctx.intern_string(""))
+                } else {
+                    "zeroinitializer".to_string()
+                };
+                instructions.push(format!("  store {llvm_ty} {zero}, ptr {ptr_reg}"));
+            }
             locals.insert(name.clone(), (ptr_reg, ty.clone()));
         }
     }
@@ -738,22 +768,16 @@ fn lower_stmts(
             }
             // A `let`'s slot already exists (see `lower_function`).
             Stmt::Let { name, value, .. } | Stmt::Assign { name, value } => {
-                let operand = lower_expr(value, ctx, instructions, reg, locals)?;
-                let (ptr_reg, ty) = locals.get(name).cloned().ok_or_else(|| {
+                let (ptr_reg, _) = locals.get(name).ok_or_else(|| {
                     LowerError::Unsupported(format!(
                         "assignment to unknown variable `{name}` during lowering"
                     ))
                 })?;
-                let llvm_ty = map_ty(&ty)?;
-                instructions.push(format!("  store {llvm_ty} {operand}, ptr {ptr_reg}"));
+                lower_store(value, ptr_reg, "", ctx, instructions, reg, locals)?;
             }
             Stmt::Store { ptr, offset, value } => {
                 let gep = lower_ptr_offset(ptr, offset, ctx, instructions, reg, locals)?;
-                let value_operand = lower_expr(value, ctx, instructions, reg, locals)?;
-                let llvm_ty = map_ty(&value.ty())?;
-                instructions.push(format!(
-                    "  store {llvm_ty} {value_operand}, ptr {gep}, align 1"
-                ));
+                lower_store(value, &gep, ", align 1", ctx, instructions, reg, locals)?;
             }
         }
     }
@@ -1005,88 +1029,14 @@ fn lower_expr(
             ));
             Ok(dest)
         }
-        Expr::ArrayLit { elements, ty } => {
-            // Arrays are ordinary SSA aggregate values here, the same way a
-            // scalar is a value in a register -- built field-by-field from
-            // `undef` via `insertvalue`, no alloca/store needed for the
-            // literal itself. This is what lets `let`/`assign`/call-argument
-            // lowering treat an array exactly like any other typed operand,
-            // with no array-specific cases anywhere but here and `Index`.
-            let Ty::Array { elem, .. } = ty else {
-                return Err(LowerError::Unsupported(
-                    "array literal declared as a non-array type during lowering".to_string(),
-                ));
-            };
-            let array_llvm_ty = map_ty(ty)?;
-            let elem_llvm_ty = map_ty(elem)?;
-            let mut current = "undef".to_string();
-            for (i, element) in elements.iter().enumerate() {
-                let operand = lower_expr(element, ctx, instructions, reg, locals)?;
-                let dest = next_reg(reg);
-                instructions.push(format!(
-                    "  {dest} = insertvalue {array_llvm_ty} {current}, {elem_llvm_ty} {operand}, {i}"
-                ));
-                current = dest;
-            }
-            Ok(current)
-        }
-        Expr::Index { ty, .. } | Expr::AdtField { ty, .. } => {
+        Expr::Index { ty, .. }
+        | Expr::AdtField { ty, .. }
+        | Expr::ArrayLit { ty, .. }
+        | Expr::AdtLit { ty, .. } => {
             let (ptr, align) = lower_addr(expr, ctx, instructions, reg, locals)?;
             let llvm_ty = map_ty(ty)?;
             let dest = next_reg(reg);
             instructions.push(format!("  {dest} = load {llvm_ty}, ptr {ptr}{align}"));
-            Ok(dest)
-        }
-        Expr::AdtLit {
-            adt,
-            variant,
-            fields,
-            ..
-        } => {
-            // Like `StructLit` before it, an ADT literal needs an address
-            // for `getelementptr` -- alloca a temp slot, store the tag and
-            // each field into it, then load the whole aggregate back out
-            // as the SSA value this expression produces.
-            let def = ctx.adt_defs.get(adt).cloned().ok_or_else(|| {
-                LowerError::Unsupported(format!("ADT `{adt}` not found during lowering"))
-            })?;
-            let variant_index = def
-                .variants
-                .iter()
-                .position(|v| &v.name == variant)
-                .ok_or_else(|| {
-                    LowerError::Unsupported(format!(
-                        "ADT `{adt}` has no variant `{variant}` during lowering"
-                    ))
-                })?;
-            let variant_def = &def.variants[variant_index];
-            let adt_llvm_ty = format!("%adt.{adt}");
-
-            let temp_ptr = next_reg(reg);
-            instructions.push(format!("  {temp_ptr} = alloca {adt_llvm_ty}"));
-
-            let tag_ptr = next_reg(reg);
-            instructions.push(format!(
-                "  {tag_ptr} = getelementptr {adt_llvm_ty}, ptr {temp_ptr}, i32 0, i32 0"
-            ));
-            instructions.push(format!("  store i32 {variant_index}, ptr {tag_ptr}"));
-
-            let payload_ptr = adt_payload_ptr(&adt_llvm_ty, &temp_ptr, instructions, reg);
-            for field_init in fields {
-                let offset = adt_field_byte_offset(variant_def, &field_init.name, &ctx.adt_defs)?;
-                let field_llvm_ty = map_ty(&field_init.value.ty())?;
-                let value_operand = lower_expr(&field_init.value, ctx, instructions, reg, locals)?;
-                let field_ptr = next_reg(reg);
-                instructions.push(format!(
-                    "  {field_ptr} = getelementptr i8, ptr {payload_ptr}, i32 {offset}"
-                ));
-                instructions.push(format!(
-                    "  store {field_llvm_ty} {value_operand}, ptr {field_ptr}, align 1"
-                ));
-            }
-
-            let dest = next_reg(reg);
-            instructions.push(format!("  {dest} = load {adt_llvm_ty}, ptr {temp_ptr}"));
             Ok(dest)
         }
         Expr::AdtTag { value, .. } => {
@@ -1110,7 +1060,6 @@ fn lower_expr(
                     "box declared as a non-box type during lowering".to_string(),
                 ));
             };
-            let inner_llvm_ty = map_ty(inner_ty)?;
             let size = ty_byte_size(inner_ty, &ctx.adt_defs)?;
             // Every `box` allocation carries an 8-byte header (an `i64`
             // "live"/"freed" sentinel) immediately before the payload --
@@ -1120,16 +1069,13 @@ fn lower_expr(
             // params, arrays of boxes) keeps treating it as an ordinary
             // opaque `ptr`, exactly as before.
             let alloc_size = checked_layout_add(size, 8, "sizing a box allocation's header")?;
-            let value_operand = lower_expr(value, ctx, instructions, reg, locals)?;
             let raw = next_reg(reg);
             ctx.need("malloc");
             instructions.push(format!("  {raw} = call ptr @malloc(i64 {alloc_size})"));
             instructions.push(format!("  store i64 1, ptr {raw}"));
             let ptr = next_reg(reg);
             instructions.push(format!("  {ptr} = getelementptr i8, ptr {raw}, i64 8"));
-            instructions.push(format!(
-                "  store {inner_llvm_ty} {value_operand}, ptr {ptr}"
-            ));
+            lower_store(value, &ptr, "", ctx, instructions, reg, locals)?;
             Ok(ptr)
         }
         Expr::Unbox { value, ty } => {
@@ -1237,9 +1183,82 @@ fn lower_expr(
     }
 }
 
+/// Stores `value` at `dest`. An array or ADT already in memory is copied
+/// there directly, never passing through a first-class aggregate.
+fn lower_store(
+    value: &Expr,
+    dest: &str,
+    align: &str,
+    ctx: &mut LowerCtx,
+    instructions: &mut Vec<String>,
+    reg: &mut usize,
+    locals: &Locals,
+) -> Result<(), LowerError> {
+    let ty = value.ty();
+    let in_memory = matches!(
+        value,
+        Expr::Var { .. }
+            | Expr::Index { .. }
+            | Expr::AdtField { .. }
+            | Expr::ArrayLit { .. }
+            | Expr::AdtLit { .. }
+    );
+    if in_memory && matches!(ty, Ty::Array { .. } | Ty::Adt(_)) {
+        let (src, _) = lower_addr(value, ctx, instructions, reg, locals)?;
+        let size = ty_byte_size(&ty, &ctx.adt_defs)?;
+        ctx.need(MEMMOVE);
+        instructions.push(format!(
+            "  call void @{MEMMOVE}(ptr {dest}, ptr {src}, i64 {size}, i1 false)"
+        ));
+    } else {
+        let operand = lower_expr(value, ctx, instructions, reg, locals)?;
+        let llvm_ty = map_ty(&ty)?;
+        instructions.push(format!("  store {llvm_ty} {operand}, ptr {dest}{align}"));
+    }
+    Ok(())
+}
+
+/// Whether `expr` is a literal LLVM can spell as a constant.
+fn is_constant(expr: &Expr) -> bool {
+    match expr {
+        Expr::IntLit { .. }
+        | Expr::FloatLit { .. }
+        | Expr::BoolLit { .. }
+        | Expr::StrLit { .. } => true,
+        Expr::ArrayLit { elements, .. } => elements.iter().all(is_constant),
+        _ => false,
+    }
+}
+
+/// The typed LLVM constant (`i64 7`, `[2 x i1] [i1 1, i1 0]`) for an
+/// [`is_constant`] expression.
+fn constant_text(expr: &Expr, ctx: &mut LowerCtx) -> Result<String, LowerError> {
+    let value = match expr {
+        Expr::IntLit { value, .. } => value.to_string(),
+        Expr::FloatLit { value, .. } => format_f64_literal(*value),
+        Expr::BoolLit { value, .. } => u8::from(*value).to_string(),
+        Expr::StrLit { value, .. } => format!("@{}", ctx.intern_string(value)),
+        Expr::ArrayLit { elements, .. } => {
+            let elements = elements
+                .iter()
+                .map(|e| constant_text(e, ctx))
+                .collect::<Result<Vec<_>, _>>()?;
+            format!("[{}]", elements.join(", "))
+        }
+        other => {
+            return Err(LowerError::Unsupported(format!(
+                "`{other:?}` is not a constant"
+            )));
+        }
+    };
+    Ok(format!("{} {value}", map_ty(&expr.ty())?))
+}
+
 /// Lowers `expr` to where its value sits in memory, plus the alignment
 /// suffix a load from there needs. A local, and any element or field of one,
-/// is addressed in place; anything else is computed and spilled to a slot.
+/// is addressed in place; an all-literal array is a constant global; other
+/// array and ADT literals are built in a slot; anything else is computed and
+/// spilled to one.
 fn lower_addr(
     expr: &Expr,
     ctx: &mut LowerCtx,
@@ -1329,6 +1348,81 @@ fn lower_addr(
             ));
             // Fields are packed, so nothing under one is known to be aligned.
             Ok((field_ptr, ", align 1"))
+        }
+        Expr::ArrayLit { elements, ty } => {
+            let Ty::Array { .. } = ty else {
+                return Err(LowerError::Unsupported(
+                    "array literal declared as a non-array type during lowering".to_string(),
+                ));
+            };
+            if is_constant(expr) {
+                let constant = constant_text(expr, ctx)?;
+                let name = format!("@.arr.{}", ctx.array_constants.len());
+                ctx.array_constants
+                    .push(format!("{name} = private unnamed_addr constant {constant}"));
+                return Ok((name, ""));
+            }
+            // A fresh slot, so `a = [a[1], a[0]]` reads the old `a`.
+            let array_llvm_ty = map_ty(ty)?;
+            let slot = next_reg(reg);
+            instructions.push(format!("  {slot} = alloca {array_llvm_ty}"));
+            for (i, element) in elements.iter().enumerate() {
+                let elem_ptr = next_reg(reg);
+                instructions.push(format!(
+                    "  {elem_ptr} = getelementptr {array_llvm_ty}, ptr {slot}, i64 0, i64 {i}"
+                ));
+                lower_store(element, &elem_ptr, "", ctx, instructions, reg, locals)?;
+            }
+            Ok((slot, ""))
+        }
+        Expr::AdtLit {
+            adt,
+            variant,
+            fields,
+            ..
+        } => {
+            let def = ctx.adt_defs.get(adt).cloned().ok_or_else(|| {
+                LowerError::Unsupported(format!("ADT `{adt}` not found during lowering"))
+            })?;
+            let variant_index = def
+                .variants
+                .iter()
+                .position(|v| &v.name == variant)
+                .ok_or_else(|| {
+                    LowerError::Unsupported(format!(
+                        "ADT `{adt}` has no variant `{variant}` during lowering"
+                    ))
+                })?;
+            let variant_def = &def.variants[variant_index];
+            let adt_llvm_ty = format!("%adt.{adt}");
+
+            let slot = next_reg(reg);
+            instructions.push(format!("  {slot} = alloca {adt_llvm_ty}"));
+
+            let tag_ptr = next_reg(reg);
+            instructions.push(format!(
+                "  {tag_ptr} = getelementptr {adt_llvm_ty}, ptr {slot}, i32 0, i32 0"
+            ));
+            instructions.push(format!("  store i32 {variant_index}, ptr {tag_ptr}"));
+
+            let payload_ptr = adt_payload_ptr(&adt_llvm_ty, &slot, instructions, reg);
+            for field_init in fields {
+                let offset = adt_field_byte_offset(variant_def, &field_init.name, &ctx.adt_defs)?;
+                let field_ptr = next_reg(reg);
+                instructions.push(format!(
+                    "  {field_ptr} = getelementptr i8, ptr {payload_ptr}, i32 {offset}"
+                ));
+                lower_store(
+                    &field_init.value,
+                    &field_ptr,
+                    ", align 1",
+                    ctx,
+                    instructions,
+                    reg,
+                    locals,
+                )?;
+            }
+            Ok((slot, ""))
         }
         _ => {
             let value = lower_expr(expr, ctx, instructions, reg, locals)?;
@@ -1909,9 +2003,11 @@ mod tests {
         assert!(ir.contains("store i1 1, ptr %t.3, align 1"));
         assert!(ir.contains("load i1, ptr %t.5, align 1"));
         assert!(ir.contains("store ptr @.str.0, ptr %t.3, align 1"));
-        assert!(ir.contains("store [2 x i64]"));
+        // Array and ADT literals are copied to the address, not stored as
+        // first-class aggregates.
+        assert!(ir.contains("call void @llvm.memmove.p0.p0.i64(ptr %t.3, ptr @.arr.0, i64 16,"));
+        assert!(ir.contains("call void @llvm.memmove.p0.p0.i64(ptr %t.3, ptr %t."));
         assert!(ir.contains("load [2 x i64]"));
-        assert!(ir.contains("store %adt.Pair"));
         assert!(ir.contains("load %adt.Pair"));
         // A ptr-typed store/load (the `test_ptr` function storing one
         // alloc'd pointer into another) uses the same `ptr` LLVM type as
@@ -2569,9 +2665,11 @@ mod tests {
         let module = fixture_module("arrays.nir");
         let ir = lower_module(&module).expect("should lower");
 
-        // ArrayLit builds the value with insertvalue from undef, one
-        // element at a time -- no alloca for the literal itself.
-        assert!(ir.contains("insertvalue [3 x i64] undef, i64"));
+        // An all-literal array is a constant global copied into the slot.
+        assert!(ir.contains("private unnamed_addr constant [3 x i64] [i64 "));
+        assert!(ir.contains("call void @llvm.memmove.p0.p0.i64("));
+        assert!(!ir.contains("insertvalue"));
+        assert!(!ir.contains("store [3 x i64]"));
 
         // Index bounds-checks and GEPs straight into the local's slot: no
         // copy of the array, and no slot besides the `let`'s own.
@@ -2588,6 +2686,18 @@ mod tests {
         // allocation there; not asserting "no malloc anywhere in the IR"
         // overall, since the fixture prints an element via `to_str`, which
         // legitimately mallocs its own formatting buffer now (Task 63).
+    }
+
+    #[test]
+    fn aggregates_are_built_zeroed_and_copied_without_first_class_stores() {
+        let module = fixture_module("array_literals.nir");
+        let ir = lower_module(&module).expect("should lower");
+
+        assert!(ir.contains("call void @llvm.memset.p0.i64("));
+        assert!(!ir.contains("insertvalue"));
+        // The one aggregate store left spills `unbox`'s result to index it.
+        assert_eq!(ir.matches("store [").count(), 1);
+        assert!(!ir.contains("store %adt."));
     }
 
     #[test]
