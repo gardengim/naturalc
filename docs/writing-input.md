@@ -131,9 +131,8 @@ Scope" section.
 Compile any of them the same way:
 
 ```sh
-cargo run -- examples/fizzbuzz.txt lib/std/*.nir -o fizzbuzz && ./fizzbuzz
+cargo run -- examples/fizzbuzz.txt -o fizzbuzz && ./fizzbuzz
 ```
 
-`lib/std/*.nir` is the standard library. Printing, number-to-text
-conversion, and `exit` come from it, so leave it out only for a program that
-uses none of them.
+The standard library (printing, number-to-text conversion, `exit`, math) is
+built in, so there is nothing else to pass.

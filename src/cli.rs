@@ -14,9 +14,9 @@ use crate::frontend::{Effort, Provider};
     about = "Compile natural language to native machine code"
 )]
 pub struct Args {
-    /// Input files to compile, one module each. Standard-library modules
-    /// are inputs too: pass the `lib/std/*.nir` files you use. Not required
-    /// with `--list-models`.
+    /// Input files to compile, one module each. The standard library (print,
+    /// exit, number-to-text, math) is built in. Not required with
+    /// `--list-models`.
     #[arg(required_unless_present = "list_models")]
     pub inputs: Vec<PathBuf>,
 

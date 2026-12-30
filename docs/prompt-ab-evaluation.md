@@ -6,7 +6,7 @@ Use this checklist for any substantial edit to `SYSTEM_PROMPT_TEMPLATE`. The off
 
 - Compare two explicit commits or worktrees: the baseline and the candidate.
 - Use the same provider, model, reasoning effort, input files, and standard-library inputs for both.
-- Pass every required `lib/std/*.nir` file explicitly. Most printing examples need `lib/std/io.nir` and `lib/std/string.nir`; keep that library set identical between baseline and candidate.
+- The standard library is built into the compiler, so the prompt lists all of it. To compare against a build that predates this, pass `lib/std/*.nir` to the baseline.
 - Use `--no-cache` so every trial reaches the provider.
 - Use `-v --emit hir` to record timing, token usage, retries, diagnostics, and generated HIR.
 - Keep API keys in the provider environment variable or `.env`. Never put a key in the command line or results file.

@@ -29,20 +29,22 @@ cargo test
 cargo clippy -- -D warnings
 
 # Compile and run a plain-English program (needs a provider API key -- see below)
-cargo run -- examples/fizzbuzz.txt lib/std/*.nir -o fizzbuzz && ./fizzbuzz
+cargo run -- examples/fizzbuzz.txt -o fizzbuzz && ./fizzbuzz
 
 # Compile from hand-written HIR JSON directly -- no LLM call, no key needed
-cargo run -- tests/fixtures/hello_world.nir lib/std/io.nir -o hello && ./hello
+cargo run -- tests/fixtures/hello_world.nir -o hello && ./hello
 ```
 
-### The standard library is an input, not a built-in
+### The standard library is built in
 
 Printing, number-to-text conversion, `exit`, and math functions live in
-`lib/std/*.nir` and are compiled like any other file, so pass the ones your
-program needs (or all of them, as above). The model is only told about the
-library files you pass; without `lib/std/io.nir` a program can't print.
+`lib/std/*.nir`. They are built into the compiler and added to a compile only
+when a program imports from them, so you don't pass them yourself. A file you
+do pass wins: an input that exports the same function is used instead. With
+`-c` or `--emit=llvm`, a library the program needs is written next to your own
+output as `naturalc_std_<name>.o` / `.ll`; link it too.
 
-| File | Provides |
+| Source | Provides |
 |------|----------|
 | `lib/std/io.nir` | `print`, plus raw-terminal input (`read_key`, `enable_raw_mode`, `disable_raw_mode`, `sleep_ms`) |
 | `lib/std/string.nir` | `int_to_str`, `float_to_str`, `bool_to_str` |

@@ -2770,6 +2770,10 @@ compile, not hand-maintained prose in `prompt.rs`.
   field) instead of embedding a `&'static str`; `CachingFrontend`'s cache
   key uses that same string, so a different library selection this run
   correctly produces different cache keys.
+- **Revised 2026-12-30: `lib/std` is built into the binary** (`src/stdlib.rs`).
+  The prompt lists every built-in library the inputs don't replace, and one is
+  linked only when an import would otherwise go unresolved. User libraries are
+  still ordinary inputs, as below; there is still no discovery by name on disk.
 - **A library is source code, not something "included."** Deliberately
   *not* built on `-I` (Part 5's flag stays exactly what it already was: a
   filename-resolution search path, never a directory scan) -- a `.nir`
