@@ -62,20 +62,114 @@ fn main() {
 
     if should_use_cache(&args) {
         let cached = CachingFrontend::new(built_frontend, CACHE_DIR, args.verbose, system_prompt);
+        let live = ProgressFrontend {
+            inner: &cached,
+            provider,
+        };
         if mixed_sources {
-            run_backend(&args, &MixedFrontend { live: &cached });
+            run_backend(&args, &MixedFrontend { live: &live });
         } else {
-            run_backend(&args, &cached);
+            run_backend(&args, &live);
         }
-    } else if mixed_sources {
-        run_backend(
-            &args,
-            &MixedFrontend {
-                live: built_frontend.as_ref(),
-            },
-        );
     } else {
-        run_backend(&args, built_frontend.as_ref());
+        let live = ProgressFrontend {
+            inner: built_frontend.as_ref(),
+            provider,
+        };
+        if mixed_sources {
+            run_backend(&args, &MixedFrontend { live: &live });
+        } else {
+            run_backend(&args, &live);
+        }
+    }
+}
+
+/// Prints one stderr line per file that reached the model, so a slow
+/// compile shows what it is waiting on. Sits outside `CachingFrontend`, so
+/// it can ask the cache whether the call was a hit and stay silent then.
+/// Only `compile_to_hir` records a cache outcome, so the skeleton pass is
+/// silent and the body pass carries the line for each file.
+struct ProgressFrontend<'a> {
+    inner: &'a dyn Frontend,
+    provider: frontend::Provider,
+}
+
+impl ProgressFrontend<'_> {
+    fn announce(&self, file: &str, repair: bool) {
+        let suffix = if repair { " (repair)" } else { "" };
+        eprintln!(
+            "naturalc: sent `{file}` to {}{suffix}",
+            self.provider.as_str()
+        );
+    }
+}
+
+/// Whether a `compile_to_hir` call with this cache outcome went to the
+/// model -- every call except a cache hit.
+fn went_to_model(outcome: Option<CacheOutcome>) -> bool {
+    outcome != Some(CacheOutcome::Hit)
+}
+
+impl Frontend for ProgressFrontend<'_> {
+    fn compile_to_skeleton(
+        &self,
+        source: &str,
+        file: &str,
+        other_skeletons: &[ModuleSkeleton],
+    ) -> Result<SkeletonOutput, FrontendError> {
+        self.inner
+            .compile_to_skeleton(source, file, other_skeletons)
+    }
+
+    fn compile_to_hir(
+        &self,
+        source: &str,
+        file: &str,
+        other_skeletons: &[ModuleSkeleton],
+    ) -> Result<FrontendOutput, FrontendError> {
+        let output = self.inner.compile_to_hir(source, file, other_skeletons);
+        if went_to_model(self.inner.cache_outcome(file)) {
+            self.announce(file, false);
+        }
+        output
+    }
+
+    fn repair_skeleton(
+        &self,
+        source: &str,
+        file: &str,
+        prior_reply: &str,
+        diagnostics: &[String],
+        other_skeletons: &[ModuleSkeleton],
+    ) -> Result<SkeletonOutput, FrontendError> {
+        self.announce(file, true);
+        self.inner
+            .repair_skeleton(source, file, prior_reply, diagnostics, other_skeletons)
+    }
+
+    fn repair_hir(
+        &self,
+        source: &str,
+        file: &str,
+        other_skeletons: &[ModuleSkeleton],
+        prior_reply: &str,
+        diagnostics: &[String],
+    ) -> Result<FrontendOutput, FrontendError> {
+        self.announce(file, true);
+        self.inner
+            .repair_hir(source, file, other_skeletons, prior_reply, diagnostics)
+    }
+
+    fn cache_outcome(&self, file: &str) -> Option<CacheOutcome> {
+        self.inner.cache_outcome(file)
+    }
+
+    fn commit(&self, file: &str) {
+        self.inner.commit(file);
+    }
+
+    fn discard_hir(&self, file: &str) {
+        self.inner.discard_hir(file);
     }
 }
 
@@ -1146,5 +1240,12 @@ mod tests {
         assert_eq!(output.hir.name, "from_mock");
         assert_eq!(replay.outcome_for("main.md"), Some(CacheOutcome::Hit));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_cache_hit_is_the_only_call_that_does_not_go_to_the_model() {
+        assert!(went_to_model(Some(CacheOutcome::Miss)));
+        assert!(went_to_model(None));
+        assert!(!went_to_model(Some(CacheOutcome::Hit)));
     }
 }

@@ -677,3 +677,18 @@ fn emit_hir_with_several_inputs_prints_one_json_array() {
     assert_eq!(modules[0]["name"], "alpha");
     assert_eq!(modules[1]["name"], "beta");
 }
+
+#[test]
+fn a_nir_only_compile_prints_no_model_progress() {
+    let scratch = ScratchDir::new("no-progress-nir");
+    write_standalone_module(&scratch.0, "m.nir");
+
+    let run = naturalc(&["m.nir", "--emit=hir"], &scratch.0);
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(!stderr.contains("sent `"), "{stderr}");
+}
