@@ -421,18 +421,44 @@ fn a_provider_prefixed_model_with_no_explicit_provider_flag_is_accepted() {
 }
 
 #[test]
-fn a_missing_stdlib_input_names_the_file_to_pass() {
-    let scratch = ScratchDir::new("missing-stdlib");
+fn the_standard_library_is_added_when_a_program_imports_from_it() {
+    if !clang_available() {
+        return;
+    }
+    let scratch = ScratchDir::new("builtin-std");
     let input = fixture_path("hello_world.nir");
 
-    let run = naturalc(&[input.to_str().unwrap()], &scratch.0);
-
-    assert_eq!(run.status.code(), Some(1));
-    let stderr = String::from_utf8_lossy(&run.stderr);
+    let build = naturalc(&[input.to_str().unwrap(), "-o", "hello"], &scratch.0);
     assert!(
-        stderr.contains("add lib/std/io.nir to the compile's inputs"),
-        "{stderr}"
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
     );
+    let run = Command::new(scratch.0.join("hello"))
+        .output()
+        .expect("binary should run");
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "Hello, world!\n");
+}
+
+/// `-c` keeps `-o` for the user's module and writes the library it needs
+/// beside it, so the objects still link by hand.
+#[test]
+fn compile_only_writes_the_needed_library_object_beside_the_users() {
+    if !clang_available() {
+        return;
+    }
+    let scratch = ScratchDir::new("builtin-std-c");
+    let input = fixture_path("hello_world.nir");
+
+    let build = naturalc(&[input.to_str().unwrap(), "-c", "-o", "app.o"], &scratch.0);
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert!(scratch.0.join("app.o").exists());
+    assert!(scratch.0.join("naturalc_std_io.o").exists());
+    assert!(!scratch.0.join("naturalc_std_math.o").exists());
 }
 
 #[test]

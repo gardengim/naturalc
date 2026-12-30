@@ -22,7 +22,7 @@
 //!     `retry_frontend_call` for transport retries -- the two budgets
 //!     compose rather than substitute for each other.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -32,7 +32,7 @@ use thiserror::Error;
 use crate::diag::Diagnostic;
 use crate::frontend::{Frontend, FrontendError, TokenUsage};
 use crate::hir::{Module, ModuleSkeleton, Ty};
-use crate::{hir, link, lower};
+use crate::{hir, link, lower, stdlib};
 
 /// How many times to retry the frontend after it fails to produce any HIR
 /// before giving up with a compile error. `2` means up to 3 total attempts.
@@ -53,39 +53,6 @@ const MAX_RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(60);
 /// transport failures and still applies *inside* every individual repair
 /// attempt (see this module's doc comment).
 pub const MAX_SEMANTIC_REPAIR_ATTEMPTS: usize = 2;
-
-/// `(file stem, exports)` of every `lib/std/*.nir`, to name the missing
-/// input when an import of one of these goes unresolved. A test keeps this
-/// in step with the files.
-const STDLIB_EXPORTS: &[(&str, &[&str])] = &[
-    (
-        "io",
-        &[
-            "print",
-            "enable_raw_mode",
-            "disable_raw_mode",
-            "read_key",
-            "sleep_ms",
-        ],
-    ),
-    (
-        "math",
-        &[
-            "sqrt_f64",
-            "abs_f64",
-            "abs_i64",
-            "pow_f64",
-            "fmin_f64",
-            "min_i64",
-            "fmax_f64",
-            "max_i64",
-            "floor_f64",
-            "ceil_f64",
-        ],
-    ),
-    ("process", &["exit"]),
-    ("string", &["int_to_str", "float_to_str", "bool_to_str"]),
-];
 
 /// Backoff before the first retry (doubles, capped at 16s, on each
 /// subsequent attempt). Near-zero under `cargo test` so retry tests don't
@@ -320,34 +287,21 @@ fn check_native_clashes(
     Ok(())
 }
 
-/// One hint per imported standard-library function that nothing exports --
-/// a missing compile input, which no amount of repair can supply.
-fn stdlib_hints(skeletons: &[ModuleSkeleton]) -> BTreeSet<String> {
+/// `skeletons`, plus those of the built-in libraries they need (see
+/// [`stdlib::needed`]). Every linkage check sees the program this way.
+fn with_std(skeletons: &[ModuleSkeleton]) -> Vec<ModuleSkeleton> {
+    let std = stdlib::needed(skeletons);
     skeletons
         .iter()
-        .flat_map(|s| &s.imports)
-        .map(|import| &import.name)
-        .filter(|name| !skeletons.iter().any(|s| s.exports.contains(name)))
-        .filter_map(|name| {
-            let (file, _) = STDLIB_EXPORTS
-                .iter()
-                .find(|(_, exports)| exports.contains(&name.as_str()))?;
-            Some(format!(
-                "`{name}` is in the standard library: add lib/std/{file}.nir to the compile's inputs"
-            ))
-        })
+        .cloned()
+        .chain(std.iter().map(|(_, module)| module.to_skeleton()))
         .collect()
 }
 
 /// The `link` error for `skeletons`, if they don't link.
 fn linkage_error(skeletons: &[ModuleSkeleton]) -> Option<Diagnostic> {
-    let error = hir::validate_skeleton_linkage(skeletons).err()?;
-    let mut message = error.to_string();
-    for hint in stdlib_hints(skeletons) {
-        message.push('\n');
-        message.push_str(&hint);
-    }
-    Some(Diagnostic::error("link", message))
+    let error = hir::validate_skeleton_linkage(&with_std(skeletons)).err()?;
+    Some(Diagnostic::error("link", error.to_string()))
 }
 
 /// Every skeleton except `skeletons[skip]`, then `extra_skeletons` -- the
@@ -396,11 +350,8 @@ fn repair_linkage<T: PartialEq + Serialize>(
             .map(&to_skeleton)
             .chain(extra_skeletons.iter().cloned())
             .collect();
-        if !stdlib_hints(&skeletons).is_empty() {
-            break;
-        }
         let mut blamed: BTreeMap<usize, Vec<String>> = BTreeMap::new();
-        for issue in hir::linkage_issues(&skeletons) {
+        for issue in hir::linkage_issues(&with_std(&skeletons)) {
             let target = issue
                 .modules
                 .iter()
@@ -683,7 +634,7 @@ fn repaired_module_problems(
     let mut problems: Vec<String> = own_skeleton_mismatch(confirmed_skeleton, module)
         .into_iter()
         .chain(
-            hir::linkage_issues(&candidate)
+            hir::linkage_issues(&with_std(&candidate))
                 .into_iter()
                 .map(|i| i.message),
         )
@@ -1032,7 +983,14 @@ pub fn compile_modules_to_ir_with_extra_skeletons<F: Frontend + ?Sized>(
         )?;
         irs.push((file, ir));
     }
-    check_native_clashes(&irs, &linked[..irs.len()])?;
+    let mut callers = linked[..irs.len()].to_vec();
+    for (file, module) in stdlib::needed(&linked) {
+        let ir = lower::lower_module(module)
+            .map_err(|e| PipelineError::Frontend(format!("{file}: error: {e}")))?;
+        irs.push((file.to_string(), ir));
+        callers.push(module.to_skeleton());
+    }
+    check_native_clashes(&irs, &callers)?;
 
     Ok((irs, diagnostics, usage))
 }
@@ -2282,52 +2240,6 @@ mod tests {
         let err = compile_modules_to_ir(&frontend, &sources(&["main.txt"])).unwrap_err();
 
         assert_eq!(err.to_string(), "main.txt: error: gave up");
-    }
-
-    #[test]
-    fn an_unresolved_stdlib_import_names_the_library_and_skips_repair() {
-        let main = module("main", &[], &["print", "sqrt_f64"]);
-        let frontend = Scripted::new(&[
-            ("main.md", &[main]),
-            ("other.md", &[module("other", &[], &[])]),
-        ]);
-
-        let err =
-            compile_modules_to_hir(&frontend, &sources(&["main.md", "other.md"])).unwrap_err();
-
-        let message = err.to_string();
-        for hint in [
-            "`print` is in the standard library: add lib/std/io.nir to the compile's inputs",
-            "`sqrt_f64` is in the standard library: add lib/std/math.nir to the compile's inputs",
-        ] {
-            assert!(message.contains(hint), "{message}");
-        }
-        assert_eq!(frontend.count("repair_skeleton"), 0);
-        assert_eq!(frontend.count("body"), 0);
-    }
-
-    #[test]
-    fn stdlib_table_matches_the_exports_of_lib_std() {
-        let table: BTreeMap<String, BTreeSet<String>> = STDLIB_EXPORTS
-            .iter()
-            .map(|(file, exports)| {
-                let exports = exports.iter().map(|e| e.to_string()).collect();
-                (file.to_string(), exports)
-            })
-            .collect();
-        let files: BTreeMap<String, BTreeSet<String>> = std::fs::read_dir("lib/std")
-            .unwrap()
-            .map(|entry| entry.unwrap().path())
-            .filter(|path| path.extension().is_some_and(|e| e == "nir"))
-            .map(|path| {
-                let stem = path.file_stem().unwrap().to_string_lossy().into_owned();
-                let json = std::fs::read_to_string(&path).unwrap();
-                let module = hir::parse_module(&json).expect("stdlib should validate");
-                (stem, module.exports.into_iter().collect())
-            })
-            .collect();
-
-        assert_eq!(table, files);
     }
 
     #[test]

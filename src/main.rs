@@ -7,7 +7,7 @@ use naturalc::frontend::{
     self, CacheOutcome, CachingFrontend, Frontend, FrontendError, FrontendOutput, SkeletonOutput,
 };
 use naturalc::hir::ModuleSkeleton;
-use naturalc::{hir, link, pipeline};
+use naturalc::{hir, link, pipeline, stdlib};
 
 /// Where `CachingFrontend` reads/writes cache entries, relative to the
 /// current working directory. Project-local and gitignored, like `target/`.
@@ -539,6 +539,13 @@ fn lib_modules_for_prompt(args: &Args) -> Vec<hir::Module> {
         .filter_map(|p| std::fs::read_to_string(&p).ok())
         .filter_map(|json| hir::parse_module(&json).ok())
         .collect();
+    // The built-in libraries are always callable, so the model hears about
+    // each one the inputs don't already provide.
+    for (_, builtin) in stdlib::modules() {
+        if !modules.iter().any(|m| m.name == builtin.name) {
+            modules.push(builtin.clone());
+        }
+    }
     // Sorted by module name, so the order of `-I`/command-line inputs can't
     // change the system prompt, and with it the cache key.
     modules.sort_by(|a, b| a.name.cmp(&b.name));
@@ -701,7 +708,10 @@ impl Frontend for HirJsonFrontend {
 /// to be the only input); otherwise the input's stem in the current
 /// directory, e.g. `app.txt` -> `app.o`.
 fn per_module_output_path(args: &Args, input: &str, extension: &str) -> PathBuf {
-    if let Some(output) = &args.output {
+    // `-o` names the user's one input, never a built-in library's output.
+    if let Some(output) = &args.output
+        && !stdlib::is_builtin(input)
+    {
         return output.clone();
     }
     let stem = Path::new(input)
@@ -1045,8 +1055,9 @@ mod tests {
         args.inputs = vec![PathBuf::from("lib/std/io.nir"), PathBuf::from("main.txt")];
 
         let modules = lib_modules_for_prompt(&args);
-        assert_eq!(modules.len(), 1);
-        assert_eq!(modules[0].name, "io");
+        // The `.nir` given, plus the three built-ins it doesn't replace.
+        let names: Vec<&str> = modules.iter().map(|m| m.name.as_str()).collect();
+        assert_eq!(names, ["io", "math", "process", "string"]);
         assert!(modules[0].exports.contains(&"read_key".to_string()));
 
         let prompt = frontend::build_system_prompt(&modules);
@@ -1237,7 +1248,7 @@ mod tests {
             .into_iter()
             .map(|m| m.name)
             .collect();
-        assert_eq!(names, vec!["io".to_string(), "math".to_string()]);
+        assert_eq!(names, ["io", "math", "process", "string"]);
         assert_eq!(
             frontend::build_system_prompt(&lib_modules_for_prompt(&forward)),
             frontend::build_system_prompt(&lib_modules_for_prompt(&reverse)),
