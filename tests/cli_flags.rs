@@ -690,5 +690,5 @@ fn a_nir_only_compile_prints_no_model_progress() {
         String::from_utf8_lossy(&run.stderr)
     );
     let stderr = String::from_utf8_lossy(&run.stderr);
-    assert!(!stderr.contains("sent `"), "{stderr}");
+    assert!(!stderr.contains("naturalc: asking"), "{stderr}");
 }

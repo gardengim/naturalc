@@ -60,63 +60,54 @@ fn main() {
         system_prompt.clone(),
     ));
 
+    let built_frontend: Box<dyn Frontend> = Box::new(ProgressFrontend {
+        inner: built_frontend,
+        provider,
+    });
     if should_use_cache(&args) {
-        let cached = CachingFrontend::new(built_frontend, CACHE_DIR, args.verbose, system_prompt);
-        let live = ProgressFrontend {
-            inner: &cached,
-            provider,
-        };
+        let live = CachingFrontend::new(built_frontend, CACHE_DIR, args.verbose, system_prompt);
         if mixed_sources {
             run_backend(&args, &MixedFrontend { live: &live });
         } else {
             run_backend(&args, &live);
         }
+    } else if mixed_sources {
+        run_backend(
+            &args,
+            &MixedFrontend {
+                live: built_frontend.as_ref(),
+            },
+        );
     } else {
-        let live = ProgressFrontend {
-            inner: built_frontend.as_ref(),
-            provider,
-        };
-        if mixed_sources {
-            run_backend(&args, &MixedFrontend { live: &live });
-        } else {
-            run_backend(&args, &live);
-        }
+        run_backend(&args, built_frontend.as_ref());
     }
 }
 
-/// Prints one stderr line per file that reached the model, so a slow
-/// compile shows what it is waiting on. Sits outside `CachingFrontend`, so
-/// it can ask the cache whether the call was a hit and stay silent then.
-/// Only `compile_to_hir` records a cache outcome, so the skeleton pass is
-/// silent and the body pass carries the line for each file.
-struct ProgressFrontend<'a> {
-    inner: &'a dyn Frontend,
+/// Prints one stderr line before each call to the model, so a slow compile
+/// shows what it is waiting on. Sits inside `CachingFrontend`, so a cache
+/// hit never reaches it.
+struct ProgressFrontend {
+    inner: Box<dyn Frontend>,
     provider: frontend::Provider,
 }
 
-impl ProgressFrontend<'_> {
-    fn announce(&self, file: &str, repair: bool) {
-        let suffix = if repair { " (repair)" } else { "" };
+impl ProgressFrontend {
+    fn announce(&self, file: &str, step: &str) {
         eprintln!(
-            "naturalc: sent `{file}` to {}{suffix}",
+            "naturalc: asking {} to {step} `{file}`...",
             self.provider.as_str()
         );
     }
 }
 
-/// Whether a `compile_to_hir` call with this cache outcome went to the
-/// model -- every call except a cache hit.
-fn went_to_model(outcome: Option<CacheOutcome>) -> bool {
-    outcome != Some(CacheOutcome::Hit)
-}
-
-impl Frontend for ProgressFrontend<'_> {
+impl Frontend for ProgressFrontend {
     fn compile_to_skeleton(
         &self,
         source: &str,
         file: &str,
         other_skeletons: &[ModuleSkeleton],
     ) -> Result<SkeletonOutput, FrontendError> {
+        self.announce(file, "outline");
         self.inner
             .compile_to_skeleton(source, file, other_skeletons)
     }
@@ -127,11 +118,8 @@ impl Frontend for ProgressFrontend<'_> {
         file: &str,
         other_skeletons: &[ModuleSkeleton],
     ) -> Result<FrontendOutput, FrontendError> {
-        let output = self.inner.compile_to_hir(source, file, other_skeletons);
-        if went_to_model(self.inner.cache_outcome(file)) {
-            self.announce(file, false);
-        }
-        output
+        self.announce(file, "compile");
+        self.inner.compile_to_hir(source, file, other_skeletons)
     }
 
     fn repair_skeleton(
@@ -142,7 +130,7 @@ impl Frontend for ProgressFrontend<'_> {
         diagnostics: &[String],
         other_skeletons: &[ModuleSkeleton],
     ) -> Result<SkeletonOutput, FrontendError> {
-        self.announce(file, true);
+        self.announce(file, "repair the outline of");
         self.inner
             .repair_skeleton(source, file, prior_reply, diagnostics, other_skeletons)
     }
@@ -155,21 +143,9 @@ impl Frontend for ProgressFrontend<'_> {
         prior_reply: &str,
         diagnostics: &[String],
     ) -> Result<FrontendOutput, FrontendError> {
-        self.announce(file, true);
+        self.announce(file, "repair");
         self.inner
             .repair_hir(source, file, other_skeletons, prior_reply, diagnostics)
-    }
-
-    fn cache_outcome(&self, file: &str) -> Option<CacheOutcome> {
-        self.inner.cache_outcome(file)
-    }
-
-    fn commit(&self, file: &str) {
-        self.inner.commit(file);
-    }
-
-    fn discard_hir(&self, file: &str) {
-        self.inner.discard_hir(file);
     }
 }
 
@@ -758,20 +734,14 @@ fn check_distinct_stems(files: &[&str]) -> Result<(), String> {
 
 fn report_token_usage(usage: pipeline::UsageTotals) {
     match usage.initial {
-        Some(u) => eprintln!(
-            "naturalc: token usage (initial): {} input, {} output",
-            u.input_tokens, u.output_tokens
-        ),
+        Some(u) => eprintln!("naturalc: token usage (initial): {u}"),
         None => eprintln!("naturalc: token usage (initial): n/a (no live LLM call)"),
     }
     // Only printed when at least one semantic-repair call actually
     // happened -- silent otherwise, same "unless it's in play" convention
     // as `report_cache_outcomes`.
     if let Some(u) = usage.repair {
-        eprintln!(
-            "naturalc: token usage (repair): {} input, {} output",
-            u.input_tokens, u.output_tokens
-        );
+        eprintln!("naturalc: token usage (repair): {u}");
     }
 }
 
@@ -1248,13 +1218,6 @@ mod tests {
         assert_eq!(output.hir.name, "from_mock");
         assert_eq!(replay.outcome_for("main.md"), Some(CacheOutcome::Hit));
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn a_cache_hit_is_the_only_call_that_does_not_go_to_the_model() {
-        assert!(went_to_model(Some(CacheOutcome::Miss)));
-        assert!(went_to_model(None));
-        assert!(!went_to_model(Some(CacheOutcome::Hit)));
     }
 
     #[test]
