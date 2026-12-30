@@ -305,6 +305,9 @@ struct UsageMetadata {
     /// Counted apart from the candidates, but billed as output.
     #[serde(rename = "thoughtsTokenCount", default)]
     thoughts_token_count: u64,
+    /// Part of `prompt_token_count`, not in addition to it.
+    #[serde(rename = "cachedContentTokenCount", default)]
+    cached_content_token_count: u64,
 }
 
 #[derive(Deserialize)]
@@ -510,6 +513,7 @@ fn extract_text(
     let usage = body.usage_metadata.map(|u| TokenUsage {
         input_tokens: u.prompt_token_count,
         output_tokens: u.candidates_token_count + u.thoughts_token_count,
+        cached_input_tokens: u.cached_content_token_count,
     });
 
     Ok((text, usage, thinking))
@@ -1075,6 +1079,27 @@ mod tests {
         let err = handle_skeleton_response(200, "not even json", "main.txt", false)
             .expect_err("malformed body should fail");
         assert!(err.to_string().contains("failed to parse"));
+    }
+
+    #[test]
+    fn prompt_cache_reads_are_reported() {
+        let body = serde_json::json!({
+            "candidates": [{"content": {"parts": [{"text": "{}"}]}}],
+            "usageMetadata": {
+                "promptTokenCount": 1200,
+                "candidatesTokenCount": 3,
+                "cachedContentTokenCount": 1000,
+            },
+        })
+        .to_string();
+
+        let (_, usage, _) = extract_text(200, &body, "f").unwrap();
+
+        let usage = usage.unwrap();
+        assert_eq!(
+            (usage.input_tokens, usage.cached_input_tokens),
+            (1200, 1000)
+        );
     }
 
     #[test]

@@ -247,13 +247,11 @@ fn retry_frontend_call<T>(
 /// [`UsageTotals`] field.
 fn accumulate_usage(total: &mut Option<TokenUsage>, usage: Option<TokenUsage>) {
     if let Some(usage) = usage {
-        let running = total.unwrap_or(TokenUsage {
-            input_tokens: 0,
-            output_tokens: 0,
-        });
+        let running = total.unwrap_or_default();
         *total = Some(TokenUsage {
             input_tokens: running.input_tokens + usage.input_tokens,
             output_tokens: running.output_tokens + usage.output_tokens,
+            cached_input_tokens: running.cached_input_tokens + usage.cached_input_tokens,
         });
     }
 }
@@ -1696,6 +1694,7 @@ mod tests {
     const ONE_TOKEN: TokenUsage = TokenUsage {
         input_tokens: 1,
         output_tokens: 1,
+        cached_input_tokens: 0,
     };
 
     /// A scripted frontend: each file has a queue of replies per pass (the
@@ -2306,6 +2305,20 @@ mod tests {
 
         assert_eq!(calls, MAX_FRONTEND_RETRIES + 1);
         assert!(matches!(result, Err(TerminalFailure::Frontend(m)) if m.ends_with("busy")));
+    }
+
+    #[test]
+    fn cache_reads_accumulate_with_the_rest_of_the_usage() {
+        let mut total = None;
+        let call = TokenUsage {
+            input_tokens: 10,
+            output_tokens: 1,
+            cached_input_tokens: 8,
+        };
+        accumulate_usage(&mut total, Some(call));
+        accumulate_usage(&mut total, Some(call));
+
+        assert_eq!(total.unwrap().cached_input_tokens, 16);
     }
 
     #[test]

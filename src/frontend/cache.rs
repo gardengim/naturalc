@@ -1084,6 +1084,7 @@ mod tests {
             TokenUsage {
                 input_tokens: 100,
                 output_tokens: 50,
+                cached_input_tokens: 0,
             },
         );
         let cached = CachingFrontend::new(inner, &dir.0, false, TEST_PROMPT.to_string());
@@ -1095,7 +1096,8 @@ mod tests {
             first.usage,
             Some(TokenUsage {
                 input_tokens: 100,
-                output_tokens: 50
+                output_tokens: 50,
+                cached_input_tokens: 0,
             })
         );
         cached.commit("main.txt");

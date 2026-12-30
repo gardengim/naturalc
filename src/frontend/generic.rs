@@ -286,6 +286,14 @@ struct ChatCompletionsResponse {
 struct Usage {
     prompt_tokens: u64,
     completion_tokens: u64,
+    #[serde(default)]
+    prompt_tokens_details: Option<PromptTokensDetails>,
+}
+
+#[derive(Deserialize)]
+struct PromptTokensDetails {
+    #[serde(default)]
+    cached_tokens: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -485,6 +493,10 @@ fn extract_openai_compatible_text(
     let usage = body.usage.map(|u| TokenUsage {
         input_tokens: u.prompt_tokens,
         output_tokens: u.completion_tokens,
+        cached_input_tokens: u
+            .prompt_tokens_details
+            .and_then(|d| d.cached_tokens)
+            .unwrap_or(0),
     });
 
     Ok((text, usage))
@@ -959,6 +971,7 @@ fn extract_anthropic_compatible_text(
             + u.cache_creation_input_tokens.unwrap_or(0)
             + u.cache_read_input_tokens.unwrap_or(0),
         output_tokens: u.output_tokens,
+        cached_input_tokens: u.cache_read_input_tokens.unwrap_or(0),
     });
 
     Ok((text, usage, thinking))
@@ -1964,8 +1977,38 @@ mod tests {
                 usage,
                 Some(TokenUsage {
                     input_tokens: 7,
-                    output_tokens: 3
+                    output_tokens: 3,
+                    cached_input_tokens: 0
                 })
+            );
+        }
+    }
+
+    #[test]
+    fn prompt_cache_reads_are_reported() {
+        let openai = serde_json::json!({
+            "choices": [{"message": {"content": "{}"}}],
+            "usage": {
+                "prompt_tokens": 1200,
+                "completion_tokens": 3,
+                "prompt_tokens_details": {"cached_tokens": 1000},
+            },
+        })
+        .to_string();
+        let anthropic = serde_json::json!({
+            "content": [{"type": "text", "text": "{}"}],
+            "usage": {"input_tokens": 200, "cache_read_input_tokens": 1000, "output_tokens": 3},
+        })
+        .to_string();
+
+        let (_, openai) = extract_openai_compatible_text(200, &openai, "f").unwrap();
+        let (_, anthropic, _) = extract_anthropic_compatible_text(200, &anthropic, "f").unwrap();
+
+        for usage in [openai, anthropic] {
+            let usage = usage.unwrap();
+            assert_eq!(
+                (usage.input_tokens, usage.cached_input_tokens),
+                (1200, 1000)
             );
         }
     }

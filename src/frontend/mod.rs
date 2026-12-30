@@ -353,10 +353,7 @@ pub(crate) fn print_verbose_reply(
     }
     eprintln!("naturalc: {file}: model reply:\n{text}");
     if let Some(usage) = usage {
-        eprintln!(
-            "naturalc: {file}: token usage: {} input, {} output",
-            usage.input_tokens, usage.output_tokens
-        );
+        eprintln!("naturalc: {file}: token usage: {usage}");
     }
 }
 
@@ -432,10 +429,22 @@ pub struct SkeletonOutput {
 }
 
 /// Token counts for one frontend call, as reported by the provider.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TokenUsage {
     pub input_tokens: u64,
     pub output_tokens: u64,
+    /// The part of `input_tokens` the provider read from its prompt cache.
+    pub cached_input_tokens: u64,
+}
+
+impl std::fmt::Display for TokenUsage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} input", self.input_tokens)?;
+        if self.cached_input_tokens > 0 {
+            write!(f, " ({} cached)", self.cached_input_tokens)?;
+        }
+        write!(f, ", {} output", self.output_tokens)
+    }
 }
 
 /// A frontend failed to produce any HIR at all for this attempt (as
@@ -1063,6 +1072,19 @@ mod tests {
         ));
         assert!(honour_retry_after(None, retryable()).is_ok());
         assert!(honour_retry_after(wait, Err::<(), _>(FrontendError::Failed("no".into()))).is_ok());
+    }
+
+    #[test]
+    fn token_usage_mentions_cache_reads_only_when_there_are_some() {
+        let mut usage = TokenUsage {
+            input_tokens: 1200,
+            output_tokens: 3,
+            cached_input_tokens: 0,
+        };
+        assert_eq!(usage.to_string(), "1200 input, 3 output");
+
+        usage.cached_input_tokens = 1000;
+        assert_eq!(usage.to_string(), "1200 input (1000 cached), 3 output");
     }
 
     #[test]
