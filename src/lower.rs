@@ -1030,45 +1030,11 @@ fn lower_expr(
             }
             Ok(current)
         }
-        Expr::Index { array, index, ty } => {
-            let Ty::Array { len, .. } = array.ty() else {
-                return Err(LowerError::Unsupported(
-                    "index base declared as a non-array type during lowering".to_string(),
-                ));
-            };
-            let array_llvm_ty = map_ty(&array.ty())?;
-            let elem_llvm_ty = map_ty(ty)?;
-            let array_operand = lower_expr(array, ctx, instructions, reg, locals)?;
-            let index_operand = lower_expr(index, ctx, instructions, reg, locals)?;
-
-            // GEP needs an address, but `array_operand` is an SSA value (see
-            // ArrayLit) -- spill it to a fresh stack slot so it has one.
-            let temp_ptr = next_reg(reg);
-            instructions.push(format!("  {temp_ptr} = alloca {array_llvm_ty}"));
-            instructions.push(format!(
-                "  store {array_llvm_ty} {array_operand}, ptr {temp_ptr}"
-            ));
-
-            // Bounds check: trap rather than read out-of-bounds memory for a
-            // runtime-computed index (a compile-time-constant out-of-range
-            // index is already rejected by hir::validate; this still checks
-            // it too, uniformly, rather than special-casing literal indices).
-            let above_zero = next_reg(reg);
-            instructions.push(format!("  {above_zero} = icmp sge i64 {index_operand}, 0"));
-            let below_len = next_reg(reg);
-            instructions.push(format!(
-                "  {below_len} = icmp slt i64 {index_operand}, {len}"
-            ));
-            let in_bounds = next_reg(reg);
-            instructions.push(format!("  {in_bounds} = and i1 {above_zero}, {below_len}"));
-            emit_trap_unless(&in_bounds, "index", ctx, instructions, reg);
-
-            let elem_ptr = next_reg(reg);
-            instructions.push(format!(
-                "  {elem_ptr} = getelementptr {array_llvm_ty}, ptr {temp_ptr}, i64 0, i64 {index_operand}"
-            ));
+        Expr::Index { ty, .. } | Expr::AdtField { ty, .. } => {
+            let (ptr, align) = lower_addr(expr, ctx, instructions, reg, locals)?;
+            let llvm_ty = map_ty(ty)?;
             let dest = next_reg(reg);
-            instructions.push(format!("  {dest} = load {elem_llvm_ty}, ptr {elem_ptr}"));
+            instructions.push(format!("  {dest} = load {llvm_ty}, ptr {ptr}{align}"));
             Ok(dest)
         }
         Expr::AdtLit {
@@ -1130,76 +1096,12 @@ fn lower_expr(
                 ));
             };
             let adt_llvm_ty = format!("%adt.{adt_name}");
-            let value_operand = lower_expr(value, ctx, instructions, reg, locals)?;
-            let temp_ptr = spill_adt_value(&adt_llvm_ty, &value_operand, instructions, reg);
-
-            let tag_ptr = next_reg(reg);
-            instructions.push(format!(
-                "  {tag_ptr} = getelementptr {adt_llvm_ty}, ptr {temp_ptr}, i32 0, i32 0"
-            ));
-            let tag32 = next_reg(reg);
-            instructions.push(format!("  {tag32} = load i32, ptr {tag_ptr}"));
+            let (base, align) = lower_addr(value, ctx, instructions, reg, locals)?;
+            let tag32 = load_adt_tag(&adt_llvm_ty, &base, align, instructions, reg);
             // `AdtTag`'s HIR type is always `Ty::I64` (see `hir::validate`),
             // widened from the `i32` tag actually stored.
             let dest = next_reg(reg);
             instructions.push(format!("  {dest} = sext i32 {tag32} to i64"));
-            Ok(dest)
-        }
-        Expr::AdtField {
-            value,
-            variant,
-            field,
-            ty,
-        } => {
-            let Ty::Adt(adt_name) = value.ty() else {
-                return Err(LowerError::Unsupported(
-                    "adt_field base declared as a non-ADT type during lowering".to_string(),
-                ));
-            };
-            let def = ctx.adt_defs.get(&adt_name).cloned().ok_or_else(|| {
-                LowerError::Unsupported(format!("ADT `{adt_name}` not found during lowering"))
-            })?;
-            let variant_index = def
-                .variants
-                .iter()
-                .position(|v| &v.name == variant)
-                .ok_or_else(|| {
-                    LowerError::Unsupported(format!(
-                        "ADT `{adt_name}` has no variant `{variant}` during lowering"
-                    ))
-                })?;
-            let variant_def = &def.variants[variant_index];
-            let offset = adt_field_byte_offset(variant_def, field, &ctx.adt_defs)?;
-            let adt_llvm_ty = format!("%adt.{adt_name}");
-            let field_llvm_ty = map_ty(ty)?;
-            let value_operand = lower_expr(value, ctx, instructions, reg, locals)?;
-            let temp_ptr = spill_adt_value(&adt_llvm_ty, &value_operand, instructions, reg);
-
-            // `hir::validate` can prove the ADT/variant/field names and types,
-            // but not which variant an arbitrary runtime value holds. Check the
-            // stored tag before reinterpreting its payload; a mismatch must
-            // trap rather than read another variant's bytes as this field.
-            let tag_ptr = next_reg(reg);
-            instructions.push(format!(
-                "  {tag_ptr} = getelementptr {adt_llvm_ty}, ptr {temp_ptr}, i32 0, i32 0"
-            ));
-            let tag = next_reg(reg);
-            instructions.push(format!("  {tag} = load i32, ptr {tag_ptr}"));
-            let tag_matches = next_reg(reg);
-            instructions.push(format!(
-                "  {tag_matches} = icmp eq i32 {tag}, {variant_index}"
-            ));
-            emit_trap_unless(&tag_matches, "adt_field", ctx, instructions, reg);
-
-            let payload_ptr = adt_payload_ptr(&adt_llvm_ty, &temp_ptr, instructions, reg);
-            let field_ptr = next_reg(reg);
-            instructions.push(format!(
-                "  {field_ptr} = getelementptr i8, ptr {payload_ptr}, i32 {offset}"
-            ));
-            let dest = next_reg(reg);
-            instructions.push(format!(
-                "  {dest} = load {field_llvm_ty}, ptr {field_ptr}, align 1"
-            ));
             Ok(dest)
         }
         Expr::Box { value, ty } => {
@@ -1331,6 +1233,110 @@ fn lower_expr(
                 "  {dest} = {opcode} {from_llvm} {operand} to {to_llvm}"
             ));
             Ok(dest)
+        }
+    }
+}
+
+/// Lowers `expr` to where its value sits in memory, plus the alignment
+/// suffix a load from there needs. A local, and any element or field of one,
+/// is addressed in place; anything else is computed and spilled to a slot.
+fn lower_addr(
+    expr: &Expr,
+    ctx: &mut LowerCtx,
+    instructions: &mut Vec<String>,
+    reg: &mut usize,
+    locals: &Locals,
+) -> Result<(String, &'static str), LowerError> {
+    match expr {
+        Expr::Var { name, .. } => {
+            let (ptr, _) = locals.get(name).ok_or_else(|| {
+                LowerError::Unsupported(format!("variable `{name}` not found during lowering"))
+            })?;
+            Ok((ptr.clone(), ""))
+        }
+        Expr::Index { array, index, .. } => {
+            let Ty::Array { len, .. } = array.ty() else {
+                return Err(LowerError::Unsupported(
+                    "index base declared as a non-array type during lowering".to_string(),
+                ));
+            };
+            let array_llvm_ty = map_ty(&array.ty())?;
+            let (base, align) = lower_addr(array, ctx, instructions, reg, locals)?;
+            let index_operand = lower_expr(index, ctx, instructions, reg, locals)?;
+
+            // Bounds check: trap rather than read out-of-bounds memory for a
+            // runtime-computed index (a compile-time-constant out-of-range
+            // index is already rejected by hir::validate; this still checks
+            // it too, uniformly, rather than special-casing literal indices).
+            let above_zero = next_reg(reg);
+            instructions.push(format!("  {above_zero} = icmp sge i64 {index_operand}, 0"));
+            let below_len = next_reg(reg);
+            instructions.push(format!(
+                "  {below_len} = icmp slt i64 {index_operand}, {len}"
+            ));
+            let in_bounds = next_reg(reg);
+            instructions.push(format!("  {in_bounds} = and i1 {above_zero}, {below_len}"));
+            emit_trap_unless(&in_bounds, "index", ctx, instructions, reg);
+
+            let elem_ptr = next_reg(reg);
+            instructions.push(format!(
+                "  {elem_ptr} = getelementptr {array_llvm_ty}, ptr {base}, i64 0, i64 {index_operand}"
+            ));
+            Ok((elem_ptr, align))
+        }
+        Expr::AdtField {
+            value,
+            variant,
+            field,
+            ..
+        } => {
+            let Ty::Adt(adt_name) = value.ty() else {
+                return Err(LowerError::Unsupported(
+                    "adt_field base declared as a non-ADT type during lowering".to_string(),
+                ));
+            };
+            let def = ctx.adt_defs.get(&adt_name).ok_or_else(|| {
+                LowerError::Unsupported(format!("ADT `{adt_name}` not found during lowering"))
+            })?;
+            let variant_index = def
+                .variants
+                .iter()
+                .position(|v| &v.name == variant)
+                .ok_or_else(|| {
+                    LowerError::Unsupported(format!(
+                        "ADT `{adt_name}` has no variant `{variant}` during lowering"
+                    ))
+                })?;
+            let offset = adt_field_byte_offset(&def.variants[variant_index], field, &ctx.adt_defs)?;
+            let adt_llvm_ty = format!("%adt.{adt_name}");
+            let (base, align) = lower_addr(value, ctx, instructions, reg, locals)?;
+
+            // `hir::validate` can prove the ADT/variant/field names and types,
+            // but not which variant an arbitrary runtime value holds. Check the
+            // stored tag before reinterpreting its payload; a mismatch must
+            // trap rather than read another variant's bytes as this field.
+            let tag = load_adt_tag(&adt_llvm_ty, &base, align, instructions, reg);
+            let tag_matches = next_reg(reg);
+            instructions.push(format!(
+                "  {tag_matches} = icmp eq i32 {tag}, {variant_index}"
+            ));
+            emit_trap_unless(&tag_matches, "adt_field", ctx, instructions, reg);
+
+            let payload_ptr = adt_payload_ptr(&adt_llvm_ty, &base, instructions, reg);
+            let field_ptr = next_reg(reg);
+            instructions.push(format!(
+                "  {field_ptr} = getelementptr i8, ptr {payload_ptr}, i32 {offset}"
+            ));
+            // Fields are packed, so nothing under one is known to be aligned.
+            Ok((field_ptr, ", align 1"))
+        }
+        _ => {
+            let value = lower_expr(expr, ctx, instructions, reg, locals)?;
+            let llvm_ty = map_ty(&expr.ty())?;
+            let slot = next_reg(reg);
+            instructions.push(format!("  {slot} = alloca {llvm_ty}"));
+            instructions.push(format!("  store {llvm_ty} {value}, ptr {slot}"));
+            Ok((slot, ""))
         }
     }
 }
@@ -1490,23 +1496,21 @@ fn emit_liveness_check(
     header_ptr
 }
 
-/// Spills an SSA-valued ADT aggregate (`value_operand`, of LLVM type
-/// `adt_llvm_ty`) to a fresh stack slot so its tag/payload can be
-/// addressed via `getelementptr`, returning the slot's pointer register --
-/// the "materialize an SSA aggregate so GEP has an address" move shared by
-/// every ADT-reading lowering path (`AdtTag`, `AdtField`).
-fn spill_adt_value(
+/// Loads the `i32` tag (field 0) of the ADT at `base`.
+fn load_adt_tag(
     adt_llvm_ty: &str,
-    value_operand: &str,
+    base: &str,
+    align: &str,
     instructions: &mut Vec<String>,
     reg: &mut usize,
 ) -> String {
-    let temp_ptr = next_reg(reg);
-    instructions.push(format!("  {temp_ptr} = alloca {adt_llvm_ty}"));
+    let tag_ptr = next_reg(reg);
     instructions.push(format!(
-        "  store {adt_llvm_ty} {value_operand}, ptr {temp_ptr}"
+        "  {tag_ptr} = getelementptr {adt_llvm_ty}, ptr {base}, i32 0, i32 0"
     ));
-    temp_ptr
+    let tag = next_reg(reg);
+    instructions.push(format!("  {tag} = load i32, ptr {tag_ptr}{align}"));
+    tag
 }
 
 /// GEPs from an ADT's own pointer (`base_ptr`, of LLVM type `adt_llvm_ty`)
@@ -2569,9 +2573,10 @@ mod tests {
         // element at a time -- no alloca for the literal itself.
         assert!(ir.contains("insertvalue [3 x i64] undef, i64"));
 
-        // Index spills the SSA array value to a stack slot to get an
-        // address, bounds-checks the index, and GEPs into it.
-        assert!(ir.contains("alloca [3 x i64]"));
+        // Index bounds-checks and GEPs straight into the local's slot: no
+        // copy of the array, and no slot besides the `let`'s own.
+        assert_eq!(ir.matches("alloca [3 x i64]").count(), 1);
+        assert!(!ir.contains("= load [3 x i64]"));
         assert!(ir.contains("icmp sge i64"));
         assert!(ir.contains("icmp slt i64"));
         assert!(ir.contains("index.trap."));

@@ -1105,3 +1105,23 @@ fn an_array_of_padded_adts_fits_inside_another_adt_and_a_box() {
     assert_eq!(stdout, "-1\ntruefalsetrue-1\ntruefalsetrue");
     assert_eq!(code, 0);
 }
+
+#[test]
+fn elements_of_arrays_are_read_in_place_through_nesting_adts_and_boxes() {
+    let Some((stdout, code)) = compile_and_run("index_in_place.nir") else {
+        return;
+    };
+    assert_eq!(stdout, "6\n3\n4\n90\n5\n15\n31\n0\n23\n");
+    assert_eq!(code, 0);
+}
+
+#[test]
+fn a_nested_index_is_bounds_checked_at_each_level() {
+    // `a[0][3]` of a [2 x [3 x i64]] is inside the object but outside the row.
+    let Some(binary) = compile_fixture("index_nested_out_of_bounds.nir") else {
+        return;
+    };
+    let run = Command::new(&binary).output().expect("binary should run");
+    let _ = std::fs::remove_file(&binary);
+    assert_eq!(run.status.code(), None, "should abort");
+}
