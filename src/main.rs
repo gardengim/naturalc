@@ -276,6 +276,20 @@ fn load_dotenv() {
     match dotenvy::from_path(".env") {
         Ok(()) => {}
         Err(dotenvy::Error::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(dotenvy::Error::LineParse(statement, _)) => {
+            let first = statement.lines().next().unwrap_or("").trim();
+            let text = std::fs::read_to_string(".env").unwrap_or_default();
+            match text.find(&statement) {
+                Some(pos) => eprintln!(
+                    "naturalc: `.env` line {}: cannot parse `{first}` (expected `KEY=value`)",
+                    text[..pos].matches('\n').count() + 1
+                ),
+                None => {
+                    eprintln!("naturalc: `.env`: cannot parse `{first}` (expected `KEY=value`)")
+                }
+            }
+            std::process::exit(2);
+        }
         Err(e) => {
             eprintln!("naturalc: failed to load `.env`: {e}");
             std::process::exit(2);

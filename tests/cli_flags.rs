@@ -273,6 +273,26 @@ fn malformed_dotenv_file_produces_a_clear_error_and_exits_2() {
         stderr.contains(".env"),
         "error should mention .env: {stderr}"
     );
+    assert!(
+        stderr.contains("line 1"),
+        "error should name the line: {stderr}"
+    );
+}
+
+#[test]
+fn malformed_dotenv_error_names_the_offending_line_number() {
+    let scratch = ScratchDir::new("dotenv-line-number");
+    std::fs::write(
+        scratch.0.join(".env"),
+        "GOOD=1\n# a comment\nANOTHER=2\nBROKEN LINE\n",
+    )
+    .expect("scratch .env should be writable");
+
+    let run = naturalc(&["--list-models"], &scratch.0);
+    assert_eq!(run.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(stderr.contains("`.env` line 4"), "{stderr}");
+    assert!(stderr.contains("BROKEN LINE"), "{stderr}");
 }
 
 #[test]
