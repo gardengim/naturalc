@@ -448,6 +448,9 @@ pub enum FrontendError {
     Failed(String),
     #[error("{0}")]
     Retryable(String),
+    /// [`Self::Retryable`], with the wait the provider asked for.
+    #[error("{0}")]
+    RetryAfter(String, std::time::Duration),
     /// The reply failed to deserialize or failed [`crate::hir::validate`] --
     /// unlike [`Self::Failed`], the offending `raw_reply` is kept so the
     /// pipeline can build a repair request from it instead of just giving
@@ -947,6 +950,42 @@ impl Frontend for MockFrontend {
     }
 }
 
+/// A failed request. One that timed out after connecting is not resent: the
+/// provider may still be generating (and billing) its reply, and a second
+/// try would wait just as long.
+pub(crate) fn send_failure(timed_out: bool, connecting: bool, message: String) -> FrontendError {
+    if timed_out && !connecting {
+        FrontendError::Failed(format!("{message} (timed out; not resent)"))
+    } else {
+        FrontendError::Retryable(message)
+    }
+}
+
+/// The `retry-after` header, in its seconds form. The HTTP-date form is left
+/// to the pipeline's own backoff.
+pub(crate) fn retry_after(headers: &reqwest::header::HeaderMap) -> Option<std::time::Duration> {
+    let value = headers.get(reqwest::header::RETRY_AFTER)?.to_str().ok()?;
+    value
+        .trim()
+        .parse()
+        .ok()
+        .map(std::time::Duration::from_secs)
+}
+
+/// Fails with [`FrontendError::RetryAfter`] if `parsed` is a retryable reply
+/// and the provider named a `wait`; otherwise leaves it to the caller.
+pub(crate) fn honour_retry_after<T>(
+    wait: Option<std::time::Duration>,
+    parsed: Result<T, FrontendError>,
+) -> Result<(), FrontendError> {
+    match (wait, parsed) {
+        (Some(wait), Err(FrontendError::Retryable(message))) => {
+            Err(FrontendError::RetryAfter(message, wait))
+        }
+        _ => Ok(()),
+    }
+}
+
 pub(crate) fn read_response_body(
     mut response: reqwest::blocking::Response,
     file: &str,
@@ -956,9 +995,12 @@ pub(crate) fn read_response_body(
     let mut chunk = [0; 8192];
     loop {
         let n = response.read(&mut chunk).map_err(|e| {
-            FrontendError::Retryable(format!(
-                "{file}: error: failed to read API response body: {e}"
-            ))
+            let timed_out = e
+                .get_ref()
+                .and_then(|e| e.downcast_ref::<reqwest::Error>())
+                .is_some_and(reqwest::Error::is_timeout);
+            let message = format!("{file}: error: failed to read API response body: {e}");
+            send_failure(timed_out, false, message)
         })?;
         if n == 0 {
             break;
@@ -980,6 +1022,48 @@ pub(crate) fn read_response_body(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_request_that_timed_out_after_connecting_is_not_resent() {
+        let failure = |timed_out, connecting| send_failure(timed_out, connecting, "m".into());
+
+        assert!(matches!(
+            failure(true, false),
+            FrontendError::Failed(m) if m.contains("not resent")
+        ));
+        for (timed_out, connecting) in [(true, true), (false, true), (false, false)] {
+            assert!(matches!(
+                failure(timed_out, connecting),
+                FrontendError::Retryable(_)
+            ));
+        }
+    }
+
+    #[test]
+    fn retry_after_is_read_in_seconds() {
+        let read = |value: &str| {
+            let mut headers = reqwest::header::HeaderMap::new();
+            headers.insert(reqwest::header::RETRY_AFTER, value.parse().unwrap());
+            retry_after(&headers)
+        };
+
+        assert_eq!(read("7"), Some(std::time::Duration::from_secs(7)));
+        assert_eq!(read("Wed, 21 Oct 2026 07:28:00 GMT"), None);
+        assert_eq!(retry_after(&Default::default()), None);
+    }
+
+    #[test]
+    fn only_a_retryable_reply_takes_the_servers_wait() {
+        let wait = Some(std::time::Duration::from_secs(7));
+        let retryable = || Err::<(), _>(FrontendError::Retryable("busy".into()));
+
+        assert!(matches!(
+            honour_retry_after(wait, retryable()),
+            Err(FrontendError::RetryAfter(m, w)) if m == "busy" && Some(w) == wait
+        ));
+        assert!(honour_retry_after(None, retryable()).is_ok());
+        assert!(honour_retry_after(wait, Err::<(), _>(FrontendError::Failed("no".into()))).is_ok());
+    }
 
     #[test]
     fn mock_frontend_derives_a_skeleton_from_its_configured_hir() {

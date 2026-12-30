@@ -37,6 +37,9 @@ use crate::{hir, link, lower};
 /// before giving up with a compile error. `2` means up to 3 total attempts.
 pub const MAX_FRONTEND_RETRIES: usize = 2;
 
+/// The longest a provider's `retry-after` is obeyed for.
+const MAX_RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// How many times a per-file semantic repair loop may re-prompt the model
 /// after a deterministic failure (schema/type/ownership/control-flow, or a
 /// lowering failure on otherwise-valid HIR) before giving up on that file.
@@ -184,6 +187,15 @@ enum TerminalFailure {
     InvalidHir { message: String, raw_reply: String },
 }
 
+/// The pause before a transport retry: what the provider `asked` for (up to
+/// [`MAX_RETRY_AFTER`]), and never less than the `backoff`.
+fn retry_wait(
+    backoff: std::time::Duration,
+    asked: Option<std::time::Duration>,
+) -> std::time::Duration {
+    asked.map_or(backoff, |wait| wait.min(MAX_RETRY_AFTER).max(backoff))
+}
+
 /// Retries `call` up to [`MAX_FRONTEND_RETRIES`] times with exponential
 /// backoff on a transport failure -- shared by every call site that needs
 /// it (an initial Pass 1/Pass 2 call, or any individual semantic-repair
@@ -201,16 +213,10 @@ fn retry_frontend_call<T>(
     let mut last_failure = String::new();
     let mut retry_delay = INITIAL_RETRY_DELAY;
     for attempt in 0..=MAX_FRONTEND_RETRIES {
-        match call() {
+        let (message, asked) = match call() {
             Ok(out) => return Ok(out),
-            Err(FrontendError::Retryable(message)) => {
-                last_failure = message;
-                if attempt < MAX_FRONTEND_RETRIES {
-                    std::thread::sleep(retry_delay);
-                    retry_delay =
-                        std::cmp::min(retry_delay * 2, std::time::Duration::from_secs(16));
-                }
-            }
+            Err(FrontendError::Retryable(message)) => (message, None),
+            Err(FrontendError::RetryAfter(message, wait)) => (message, Some(wait)),
             // Not worth retrying, so there are no attempts to report.
             Err(FrontendError::Failed(message)) => {
                 return Err(TerminalFailure::Frontend(message));
@@ -223,6 +229,11 @@ fn retry_frontend_call<T>(
                 accumulate_usage(usage, spent);
                 return Err(TerminalFailure::InvalidHir { message, raw_reply });
             }
+        };
+        last_failure = message;
+        if attempt < MAX_FRONTEND_RETRIES {
+            std::thread::sleep(retry_wait(retry_delay, asked));
+            retry_delay = std::cmp::min(retry_delay * 2, std::time::Duration::from_secs(16));
         }
     }
     Err(TerminalFailure::Frontend(format!(
@@ -2270,6 +2281,31 @@ mod tests {
         // The rejected body, then the one repair.
         assert_eq!(usage.initial.unwrap().input_tokens, 1);
         assert_eq!(usage.repair.unwrap().input_tokens, 1);
+    }
+
+    #[test]
+    fn a_retry_waits_as_long_as_the_server_asks_up_to_a_cap() {
+        let secs = std::time::Duration::from_secs;
+
+        assert_eq!(retry_wait(secs(1), None), secs(1));
+        assert_eq!(retry_wait(secs(1), Some(secs(7))), secs(7));
+        assert_eq!(retry_wait(secs(2), Some(secs(0))), secs(2));
+        assert_eq!(retry_wait(secs(1), Some(secs(3600))), MAX_RETRY_AFTER);
+    }
+
+    #[test]
+    fn a_reply_that_names_its_wait_is_retried() {
+        let mut calls = 0;
+        let result = retry_frontend_call("f", &mut None, || {
+            calls += 1;
+            Err::<(), _>(FrontendError::RetryAfter(
+                "busy".to_string(),
+                std::time::Duration::from_millis(1),
+            ))
+        });
+
+        assert_eq!(calls, MAX_FRONTEND_RETRIES + 1);
+        assert!(matches!(result, Err(TerminalFailure::Frontend(m)) if m.ends_with("busy")));
     }
 
     #[test]

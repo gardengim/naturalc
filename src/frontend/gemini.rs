@@ -358,14 +358,18 @@ impl GeminiFrontend {
         let url = generate_content_url(&self.base_url, &self.model, &self.api_key);
 
         let response = self.client.post(url).json(&request).send().map_err(|e| {
-            FrontendError::Retryable(format!(
+            let (timed_out, connecting) = (e.is_timeout(), e.is_connect());
+            let message = format!(
                 "{file}: error: request to Gemini API failed: {}",
                 e.without_url()
-            ))
+            );
+            super::send_failure(timed_out, connecting, message)
         })?;
 
         let status = response.status().as_u16();
+        let wait = super::retry_after(response.headers());
         let body_text = super::read_response_body(response, file)?;
+        super::honour_retry_after(wait, extract_text(status, &body_text, file))?;
         Ok((status, body_text))
     }
 }

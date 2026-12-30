@@ -358,13 +358,17 @@ impl GenericFrontend {
             .json(&request)
             .send()
             .map_err(|e| {
-                FrontendError::Retryable(format!(
-                    "{file}: error: request to OpenAI API failed: {e}"
-                ))
+                let message = format!("{file}: error: request to OpenAI API failed: {e}");
+                super::send_failure(e.is_timeout(), e.is_connect(), message)
             })?;
 
         let status = response.status().as_u16();
+        let wait = super::retry_after(response.headers());
         let body_text = super::read_response_body(response, file)?;
+        super::honour_retry_after(
+            wait,
+            extract_openai_compatible_text(status, &body_text, file),
+        )?;
         Ok((status, body_text))
     }
 
@@ -822,13 +826,17 @@ impl GenericFrontend {
             .json(&request)
             .send()
             .map_err(|e| {
-                FrontendError::Retryable(format!(
-                    "{file}: error: request to Claude API failed: {e}"
-                ))
+                let message = format!("{file}: error: request to Claude API failed: {e}");
+                super::send_failure(e.is_timeout(), e.is_connect(), message)
             })?;
 
         let status = response.status().as_u16();
+        let wait = super::retry_after(response.headers());
         let body_text = super::read_response_body(response, file)?;
+        super::honour_retry_after(
+            wait,
+            extract_anthropic_compatible_text(status, &body_text, file),
+        )?;
         Ok((status, body_text))
     }
 
