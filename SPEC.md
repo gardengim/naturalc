@@ -89,7 +89,7 @@ naturalc <INPUT>... [-o <OUTPUT>]        # compile and link to executable
   -o <path>              output path (default: a.out)
   -c                     compile to object file, do not link
   --emit=hir|llvm        dump intermediate representation instead of linking
-  -O0|-O1|-O2|-O3        optimization level (default -O0)
+  -O0|-O1|-O2|-O3        optimization level (default -O2; -O0 until 2026-12-30)
   --provider <name>      claude|openai|gemini (default: auto-detect from API key env vars)
   --api-key <key>        override the provider's usual env var (prefer the env var when possible)
   --model <name>         override the provider's default model (see "Model Selection", post-MVP)

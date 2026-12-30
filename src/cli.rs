@@ -34,7 +34,7 @@ pub struct Args {
     pub emit: Option<EmitKind>,
 
     /// Optimization level (0-3)
-    #[arg(short = 'O', default_value = "0", value_parser = clap::value_parser!(u8).range(0..=3))]
+    #[arg(short = 'O', default_value = "2", value_parser = clap::value_parser!(u8).range(0..=3))]
     pub opt_level: u8,
 
     /// Which LLM provider to use. If omitted, auto-detected from whichever
@@ -141,7 +141,7 @@ mod tests {
         assert_eq!(args.output, None);
         assert!(!args.compile_only);
         assert_eq!(args.emit, None);
-        assert_eq!(args.opt_level, 0);
+        assert_eq!(args.opt_level, 2);
         assert_eq!(args.provider, None);
         assert_eq!(args.api_key, None);
         assert_eq!(args.model, None);
