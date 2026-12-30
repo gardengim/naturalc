@@ -14,8 +14,9 @@ use crate::frontend::{Effort, Provider};
     about = "Compile natural language to native machine code"
 )]
 pub struct Args {
-    /// Input files to compile (each file is one module). Not required when
-    /// `--list-models` is passed.
+    /// Input files to compile, one module each. Standard-library modules
+    /// are inputs too: pass the `lib/std/*.nir` files you use. Not required
+    /// with `--list-models`.
     #[arg(required_unless_present = "list_models")]
     pub inputs: Vec<PathBuf>,
 
@@ -77,24 +78,17 @@ pub struct Args {
     #[arg(short = 'v', long = "verbose")]
     pub verbose: bool,
 
-    /// Native library to link (clang `-l` semantics, e.g. `-l curl`
-    /// links `libcurl`). Pure passthrough to the underlying `clang`
-    /// invocation -- naturalc performs no verification that the named
-    /// library actually provides whatever `extern` symbols a module
-    /// declares (SPEC.md "Native Primitives, Part 5"). Repeatable.
+    /// Native library to link, as with clang's `-l` (`-l curl` links
+    /// `libcurl`). Repeatable.
     #[arg(short = 'l', long = "link-lib")]
     pub link_libs: Vec<String>,
 
-    /// Native library search path (clang `-L` semantics). Pure
-    /// passthrough, same as `-l`. Repeatable.
+    /// Directory to search for libraries named by `-l`, as with clang's
+    /// `-L`. Repeatable.
     #[arg(short = 'L', long = "link-search")]
     pub link_search_dirs: Vec<PathBuf>,
 
-    /// Search path for resolving a compile-input filename that isn't
-    /// found as given (generic path search, same semantics as a C
-    /// compiler's header search path -- not discovery-by-import-name,
-    /// no assumed file pairing, no bundling format; SPEC.md "Native
-    /// Primitives, Part 5" -- naturalc is not a build system).
+    /// Directory to search for an input file that isn't found as given.
     /// Repeatable.
     #[arg(short = 'I', long = "include")]
     pub include_dirs: Vec<PathBuf>,

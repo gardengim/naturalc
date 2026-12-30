@@ -111,9 +111,9 @@ naturalc <INPUT>... [-o <OUTPUT>]     compile and link to an executable
   --list-models           print known model(s) per provider and exit -- no key or <INPUT> needed
   --effort <LEVEL>        low | medium | high reasoning effort, if the provider supports it
   --no-cache              bypass HIR caching for this invocation
-  -l, --link-lib <NAME>   link a native library (passed through to clang)
-  -L, --link-search <DIR> add a native library search directory
-  -I, --include <DIR>     also look for input files in this directory
+  -l, --link-lib <NAME>   link a native library, as with clang's -l (repeatable)
+  -L, --link-search <DIR> directory to search for libraries named by -l (repeatable)
+  -I, --include <DIR>     directory to search for an input file not found as given (repeatable)
   -v, --verbose           print pipeline stage timings, each raw model
                           reply (and thinking trace, where the provider
                           returns one), per-call and total token usage
@@ -125,6 +125,21 @@ in `.nir` is read as HIR JSON and one ending in `.ll` as LLVM IR; neither
 calls a model.
 
 Run `cargo run -- --help` for the authoritative, always-up-to-date list.
+
+### HIR cache
+
+Model replies are cached in `.naturalc/cache/`, relative to the directory you
+run naturalc from. A repeat compile of an unchanged input (same source,
+system prompt and library modules) skips the model call (with
+`-v`, it prints `cache hit`). Replies are only cached once clang has accepted the IR, or after
+`--emit`, so a reply clang rejects is never replayed. Use `--no-cache` to skip
+the cache for one run, and delete the directory to clear it:
+
+```
+rm -rf .naturalc/cache
+```
+
+`.nir` and `.ll` inputs never touch the cache or the model.
 
 ## Writing input files
 
