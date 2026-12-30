@@ -14,14 +14,16 @@ use crate::frontend::{Effort, Provider};
     about = "Compile natural language to native machine code"
 )]
 pub struct Args {
-    /// Input files to compile (each file is one module). Not required when
-    /// `--list-models` is passed.
+    /// Input files to compile, one module each. Standard-library modules
+    /// are inputs too: pass the `lib/std/*.nir` files you use. Not required
+    /// with `--list-models`.
     #[arg(required_unless_present = "list_models")]
     pub inputs: Vec<PathBuf>,
 
-    /// Output path for the linked executable (or object file with -c)
-    #[arg(short = 'o', long = "output", default_value = "a.out")]
-    pub output: PathBuf,
+    /// Output path: the executable (default `a.out`). With `-c` or
+    /// `--emit=llvm` it names the single output file instead.
+    #[arg(short = 'o', long = "output")]
+    pub output: Option<PathBuf>,
 
     /// Compile to object file(s); do not link
     #[arg(short = 'c')]
@@ -76,24 +78,17 @@ pub struct Args {
     #[arg(short = 'v', long = "verbose")]
     pub verbose: bool,
 
-    /// Native library to link (clang `-l` semantics, e.g. `-l curl`
-    /// links `libcurl`). Pure passthrough to the underlying `clang`
-    /// invocation -- naturalc performs no verification that the named
-    /// library actually provides whatever `extern` symbols a module
-    /// declares (SPEC.md "Native Primitives, Part 5"). Repeatable.
+    /// Native library to link, as with clang's `-l` (`-l curl` links
+    /// `libcurl`). Repeatable.
     #[arg(short = 'l', long = "link-lib")]
     pub link_libs: Vec<String>,
 
-    /// Native library search path (clang `-L` semantics). Pure
-    /// passthrough, same as `-l`. Repeatable.
+    /// Directory to search for libraries named by `-l`, as with clang's
+    /// `-L`. Repeatable.
     #[arg(short = 'L', long = "link-search")]
     pub link_search_dirs: Vec<PathBuf>,
 
-    /// Search path for resolving a compile-input filename that isn't
-    /// found as given (generic path search, same semantics as a C
-    /// compiler's header search path -- not discovery-by-import-name,
-    /// no assumed file pairing, no bundling format; SPEC.md "Native
-    /// Primitives, Part 5" -- naturalc is not a build system).
+    /// Directory to search for an input file that isn't found as given.
     /// Repeatable.
     #[arg(short = 'I', long = "include")]
     pub include_dirs: Vec<PathBuf>,
@@ -143,7 +138,7 @@ mod tests {
     fn defaults_are_applied() {
         let args = parse(&["input.txt"]);
         assert_eq!(args.inputs, vec![PathBuf::from("input.txt")]);
-        assert_eq!(args.output, PathBuf::from("a.out"));
+        assert_eq!(args.output, None);
         assert!(!args.compile_only);
         assert_eq!(args.emit, None);
         assert_eq!(args.opt_level, 0);
@@ -258,7 +253,7 @@ mod tests {
     #[test]
     fn short_output_flag_sets_output_path() {
         let args = parse(&["input.txt", "-o", "main"]);
-        assert_eq!(args.output, PathBuf::from("main"));
+        assert_eq!(args.output, Some(PathBuf::from("main")));
     }
 
     #[test]

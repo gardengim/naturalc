@@ -87,33 +87,33 @@ fn run_clang(
         ir_files.push(write_temp_ir(ir)?);
     }
 
-    let mut cmd = Command::new(clang_bin);
-    cmd.arg(format!("-O{opt_level}"));
-    if object_only {
-        cmd.arg("-c");
+    // LTO pays off when linking an optimised program. A `-c` object is a
+    // single module that the later link step optimises, so it skips LTO.
+    let lto = !object_only && opt_level > 0;
+    let mut result = invoke_clang(
+        clang_bin,
+        &ir_files,
+        output,
+        opt_level,
+        object_only,
+        lto,
+        link_libs,
+        link_search_dirs,
+    )?;
+    // Some hosts (Linux CI, for one) have no LLVM gold plugin for `-flto`.
+    // Retry without LTO when that is what failed, so the program still links.
+    if !result.status.success() && lto && lto_unavailable(&result.stderr) {
+        result = invoke_clang(
+            clang_bin,
+            &ir_files,
+            output,
+            opt_level,
+            object_only,
+            false,
+            link_libs,
+            link_search_dirs,
+        )?;
     }
-    for file in &ir_files {
-        cmd.arg(file.path());
-    }
-    for dir in link_search_dirs {
-        cmd.arg(format!("-L{}", dir.display()));
-    }
-    for lib in link_libs {
-        cmd.arg(format!("-l{lib}"));
-    }
-    // Linux keeps libm (`sqrt`, `pow`, ... -- lib/std/math) out of libc and
-    // clang doesn't link it for C; on macOS this is a no-op.
-    if !object_only {
-        cmd.arg("-lm");
-    }
-    cmd.arg("-o").arg(output);
-    let run = cmd.output();
-
-    let result = match run {
-        Ok(o) => o,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(LinkError::ClangNotFound),
-        Err(e) => return Err(LinkError::Io(e)),
-    };
 
     if !result.status.success() {
         let stderr = String::from_utf8_lossy(&result.stderr).into_owned();
@@ -132,6 +132,59 @@ fn run_clang(
         });
     }
     Ok(())
+}
+
+/// Runs one clang invocation over `ir_files`, returning its raw output so
+/// the caller can decide whether to retry.
+#[allow(clippy::too_many_arguments)]
+fn invoke_clang(
+    clang_bin: &str,
+    ir_files: &[NamedTempFile],
+    output: &Path,
+    opt_level: u8,
+    object_only: bool,
+    lto: bool,
+    link_libs: &[String],
+    link_search_dirs: &[std::path::PathBuf],
+) -> Result<std::process::Output, LinkError> {
+    let mut cmd = Command::new(clang_bin);
+    cmd.arg(format!("-O{opt_level}"));
+    // Each `.ll` is its own module, so clang's warning about a module
+    // overriding the target triple is noise here.
+    cmd.arg("-Wno-override-module");
+    if lto {
+        cmd.arg("-flto");
+    }
+    if object_only {
+        cmd.arg("-c");
+    }
+    for file in ir_files {
+        cmd.arg(file.path());
+    }
+    for dir in link_search_dirs {
+        cmd.arg(format!("-L{}", dir.display()));
+    }
+    for lib in link_libs {
+        cmd.arg(format!("-l{lib}"));
+    }
+    // Linux keeps libm (`sqrt`, `pow`, ... -- lib/std/math) out of libc and
+    // clang doesn't link it for C; on macOS this is a no-op.
+    if !object_only {
+        cmd.arg("-lm");
+    }
+    cmd.arg("-o").arg(output);
+    match cmd.output() {
+        Ok(o) => Ok(o),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(LinkError::ClangNotFound),
+        Err(e) => Err(LinkError::Io(e)),
+    }
+}
+
+/// Whether clang's failure output points at LTO itself or at the linker
+/// plugin it needs (`LLVMgold` / "linker plugin"), not at the program.
+fn lto_unavailable(stderr: &[u8]) -> bool {
+    let lower = String::from_utf8_lossy(stderr).to_ascii_lowercase();
+    lower.contains("lto") || lower.contains("linker plugin") || lower.contains("llvmgold")
 }
 
 fn write_temp_ir(ir: &str) -> Result<NamedTempFile, LinkError> {
@@ -291,5 +344,81 @@ mod tests {
         ] {
             assert!(matches!(error, LinkError::ClangFailed(_)), "{error}");
         }
+    }
+
+    /// A fake `clang` that records its argv and fails with an LTO/plugin
+    /// message whenever `-flto` is among them, as on a host without the
+    /// gold plugin.
+    #[cfg(unix)]
+    fn fake_clang_failing_on_lto() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let captured_args_path = dir.path().join("args.txt");
+        let script_path = dir.path().join("fake-clang.sh");
+        std::fs::write(
+            &script_path,
+            format!(
+                "#!/bin/sh\n\
+                 echo \"$@\" >> {captured}\n\
+                 case \"$*\" in *-flto*)\n\
+                   echo \"/usr/bin/ld: cannot load plugin LLVMgold.so: linker plugin error\" >&2\n\
+                   exit 1;;\n\
+                 esac\n",
+                captured = captured_args_path.display()
+            ),
+        )
+        .unwrap();
+        let mut perms = std::fs::metadata(&script_path).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&script_path, perms).unwrap();
+        (dir, script_path, captured_args_path)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn lto_is_used_only_when_optimising_a_link() {
+        let (_dir, clang_path, captured_args_path) = fake_clang_capturing_args();
+        let output = tempfile::Builder::new().suffix(".out").tempfile().unwrap();
+        let clang = clang_path.to_str().unwrap();
+
+        run_clang(&["; m\n"], output.path(), clang, 2, false, &[], &[]).unwrap();
+        let linked = std::fs::read_to_string(&captured_args_path).unwrap();
+        assert!(linked.contains("-flto"), "{linked}");
+        assert!(linked.contains("-Wno-override-module"), "{linked}");
+
+        run_clang(&["; m\n"], output.path(), clang, 0, false, &[], &[]).unwrap();
+        let unoptimised = std::fs::read_to_string(&captured_args_path).unwrap();
+        assert!(!unoptimised.lines().last().unwrap().contains("-flto"));
+
+        run_clang(&["; m\n"], output.path(), clang, 2, true, &[], &[]).unwrap();
+        let object = std::fs::read_to_string(&captured_args_path).unwrap();
+        let last = object.lines().last().unwrap();
+        assert!(!last.contains("-flto"), "{last}");
+        assert!(last.contains("-Wno-override-module"), "{last}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_lto_linker_failure_is_retried_without_lto() {
+        let (_dir, clang_path, captured_args_path) = fake_clang_failing_on_lto();
+        let output = tempfile::Builder::new().suffix(".out").tempfile().unwrap();
+
+        run_clang(
+            &["; m\n"],
+            output.path(),
+            clang_path.to_str().unwrap(),
+            2,
+            false,
+            &[],
+            &[],
+        )
+        .expect("the retry without -flto should link");
+
+        let invocations = std::fs::read_to_string(&captured_args_path).unwrap();
+        let lines: Vec<&str> = invocations.lines().collect();
+        assert_eq!(lines.len(), 2, "{invocations}");
+        assert!(lines[0].contains("-flto"));
+        assert!(!lines[1].contains("-flto"));
     }
 }

@@ -25,11 +25,15 @@ fn main() {
         args.provider,
         args.model.clone(),
     ));
+    exit_on_usage_error(check_api_key_has_provider(&args, provider_hint));
 
     if args.list_models {
         print_model_list(provider_hint, args.api_key.clone());
         return;
     }
+
+    exit_on_usage_error(check_output_args(&args));
+    exit_on_error(check_inputs_readable(&args));
 
     if args.inputs.iter().all(|p| !needs_live_frontend(p)) {
         // The dev-path never calls an LLM, so there's nothing to cache --
@@ -58,21 +62,211 @@ fn main() {
 
     if should_use_cache(&args) {
         let cached = CachingFrontend::new(built_frontend, CACHE_DIR, args.verbose, system_prompt);
+        let live = ProgressFrontend {
+            inner: &cached,
+            provider,
+        };
         if mixed_sources {
-            run_backend(&args, &MixedFrontend { live: &cached });
+            run_backend(&args, &MixedFrontend { live: &live });
         } else {
-            run_backend(&args, &cached);
+            run_backend(&args, &live);
         }
-    } else if mixed_sources {
-        run_backend(
-            &args,
-            &MixedFrontend {
-                live: built_frontend.as_ref(),
-            },
-        );
     } else {
-        run_backend(&args, built_frontend.as_ref());
+        let live = ProgressFrontend {
+            inner: built_frontend.as_ref(),
+            provider,
+        };
+        if mixed_sources {
+            run_backend(&args, &MixedFrontend { live: &live });
+        } else {
+            run_backend(&args, &live);
+        }
     }
+}
+
+/// Prints one stderr line per file that reached the model, so a slow
+/// compile shows what it is waiting on. Sits outside `CachingFrontend`, so
+/// it can ask the cache whether the call was a hit and stay silent then.
+/// Only `compile_to_hir` records a cache outcome, so the skeleton pass is
+/// silent and the body pass carries the line for each file.
+struct ProgressFrontend<'a> {
+    inner: &'a dyn Frontend,
+    provider: frontend::Provider,
+}
+
+impl ProgressFrontend<'_> {
+    fn announce(&self, file: &str, repair: bool) {
+        let suffix = if repair { " (repair)" } else { "" };
+        eprintln!(
+            "naturalc: sent `{file}` to {}{suffix}",
+            self.provider.as_str()
+        );
+    }
+}
+
+/// Whether a `compile_to_hir` call with this cache outcome went to the
+/// model -- every call except a cache hit.
+fn went_to_model(outcome: Option<CacheOutcome>) -> bool {
+    outcome != Some(CacheOutcome::Hit)
+}
+
+impl Frontend for ProgressFrontend<'_> {
+    fn compile_to_skeleton(
+        &self,
+        source: &str,
+        file: &str,
+        other_skeletons: &[ModuleSkeleton],
+    ) -> Result<SkeletonOutput, FrontendError> {
+        self.inner
+            .compile_to_skeleton(source, file, other_skeletons)
+    }
+
+    fn compile_to_hir(
+        &self,
+        source: &str,
+        file: &str,
+        other_skeletons: &[ModuleSkeleton],
+    ) -> Result<FrontendOutput, FrontendError> {
+        let output = self.inner.compile_to_hir(source, file, other_skeletons);
+        if went_to_model(self.inner.cache_outcome(file)) {
+            self.announce(file, false);
+        }
+        output
+    }
+
+    fn repair_skeleton(
+        &self,
+        source: &str,
+        file: &str,
+        prior_reply: &str,
+        diagnostics: &[String],
+        other_skeletons: &[ModuleSkeleton],
+    ) -> Result<SkeletonOutput, FrontendError> {
+        self.announce(file, true);
+        self.inner
+            .repair_skeleton(source, file, prior_reply, diagnostics, other_skeletons)
+    }
+
+    fn repair_hir(
+        &self,
+        source: &str,
+        file: &str,
+        other_skeletons: &[ModuleSkeleton],
+        prior_reply: &str,
+        diagnostics: &[String],
+    ) -> Result<FrontendOutput, FrontendError> {
+        self.announce(file, true);
+        self.inner
+            .repair_hir(source, file, other_skeletons, prior_reply, diagnostics)
+    }
+
+    fn cache_outcome(&self, file: &str) -> Option<CacheOutcome> {
+        self.inner.cache_outcome(file)
+    }
+
+    fn commit(&self, file: &str) {
+        self.inner.commit(file);
+    }
+
+    fn discard_hir(&self, file: &str) {
+        self.inner.discard_hir(file);
+    }
+}
+
+/// A key given with `--api-key` has no environment variable to say which
+/// provider it belongs to, so the provider must be named alongside it.
+fn check_api_key_has_provider(
+    args: &Args,
+    provider_hint: Option<frontend::Provider>,
+) -> Result<(), String> {
+    if args.api_key.is_some() && provider_hint.is_none() {
+        return Err(
+            "`--api-key` needs `--provider` to say which provider the key is for \
+             (e.g. `--provider=claude --api-key ...`), or a `<provider>/` model prefix"
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
+/// Usage checks on the output path, run before any compile work. Returns
+/// the message for a usage error (exit 2).
+fn check_output_args(args: &Args) -> Result<(), String> {
+    let Some(output_arg) = &args.output else {
+        return Ok(());
+    };
+    if output_arg.is_dir() {
+        return Err(format!(
+            "`-o {}` is a directory; name the output file inside it",
+            output_arg.display()
+        ));
+    }
+    if let Some(parent) = output_arg.parent().filter(|p| !p.as_os_str().is_empty())
+        && !parent.is_dir()
+    {
+        return Err(format!(
+            "`-o {}`: the directory `{}` does not exist",
+            output_arg.display(),
+            parent.display()
+        ));
+    }
+    let Some(output) = canonical_path(output_arg) else {
+        return Ok(());
+    };
+    for input in resolve_inputs(args) {
+        if canonical_path(&input).as_ref() == Some(&output) {
+            return Err(format!(
+                "`-o {}` names the input `{}`; the output would overwrite the source. \
+                 Pass a different output path",
+                output_arg.display(),
+                input.display()
+            ));
+        }
+    }
+    if args.inputs.len() > 1 && (args.compile_only || args.emit == Some(EmitKind::Llvm)) {
+        return Err(format!(
+            "`-o` with `-c` or `--emit=llvm` needs a single input; each input is written \
+             to its own file named after its stem (got {} inputs)",
+            args.inputs.len()
+        ));
+    }
+    Ok(())
+}
+
+/// Every input must be readable before any provider is chosen, so a typo
+/// in a file name is reported as that, not as a missing API key.
+fn check_inputs_readable(args: &Args) -> Result<(), String> {
+    for input in resolve_inputs(args) {
+        if let Err(e) = std::fs::File::open(&input) {
+            let mut message = format!("failed to read `{}`: {e}", input.display());
+            if input.is_relative() {
+                let cwd = std::env::current_dir()
+                    .map(|d| d.display().to_string())
+                    .unwrap_or_else(|_| "?".to_string());
+                message.push_str(&format!(
+                    " (a relative path is relative to the current directory `{cwd}`; \
+                     `-I <DIR>` adds directories to search)"
+                ));
+            }
+            return Err(message);
+        }
+    }
+    Ok(())
+}
+
+/// The absolute, symlink-resolved form of `path`. A path that does not
+/// exist yet resolves through its parent directory, so an output can be
+/// compared with an input before anything is written.
+fn canonical_path(path: &Path) -> Option<PathBuf> {
+    if let Ok(resolved) = std::fs::canonicalize(path) {
+        return Some(resolved);
+    }
+    let name = path.file_name()?;
+    let parent = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    Some(std::fs::canonicalize(parent).ok()?.join(name))
 }
 
 /// Dispatches each call by `file`'s extension: `.nir` -> [`HirJsonFrontend`]
@@ -176,6 +370,20 @@ fn load_dotenv() {
     match dotenvy::from_path(".env") {
         Ok(()) => {}
         Err(dotenvy::Error::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(dotenvy::Error::LineParse(statement, _)) => {
+            let first = statement.lines().next().unwrap_or("").trim();
+            let text = std::fs::read_to_string(".env").unwrap_or_default();
+            match text.find(&statement) {
+                Some(pos) => eprintln!(
+                    "naturalc: `.env` line {}: cannot parse `{first}` (expected `KEY=value`)",
+                    text[..pos].matches('\n').count() + 1
+                ),
+                None => {
+                    eprintln!("naturalc: `.env`: cannot parse `{first}` (expected `KEY=value`)")
+                }
+            }
+            std::process::exit(2);
+        }
         Err(e) => {
             eprintln!("naturalc: failed to load `.env`: {e}");
             std::process::exit(2);
@@ -345,12 +553,16 @@ fn resolve_inputs(args: &Args) -> Vec<PathBuf> {
 /// via `classify_inputs`; this pass only ever improves prompt quality, it
 /// never gates compilation.
 fn lib_modules_for_prompt(args: &Args) -> Vec<hir::Module> {
-    resolve_inputs(args)
+    let mut modules: Vec<hir::Module> = resolve_inputs(args)
         .into_iter()
         .filter(|p| is_hir_json(p))
         .filter_map(|p| std::fs::read_to_string(&p).ok())
         .filter_map(|json| hir::parse_module(&json).ok())
-        .collect()
+        .collect();
+    // Sorted by module name, so the order of `-I`/command-line inputs can't
+    // change the system prompt, and with it the cache key.
+    modules.sort_by(|a, b| a.name.cmp(&b.name));
+    modules
 }
 
 fn resolve_input(input: &Path, include_dirs: &[PathBuf]) -> PathBuf {
@@ -504,14 +716,40 @@ impl Frontend for HirJsonFrontend {
     }
 }
 
-/// Per-module dump path for `-c` (`.o`) and `--emit=llvm` (`.ll`): the
-/// input file's stem in the current directory, e.g. `app.txt` -> `app.o`.
-/// Always derived from the input, never from `-o` -- clang itself rejects
-/// `-c`/`-o` together with more than one source, and this keeps `-c` and
-/// `--emit=llvm` consistent with each other regardless of input count.
-fn stem_output_path(input: &Path, extension: &str) -> PathBuf {
-    let stem = input.file_stem().and_then(|s| s.to_str()).unwrap_or("out");
+/// Output path for one module's `-c` (`.o`) or `--emit=llvm` (`.ll`) file.
+/// A single input honours an explicit `-o` (checked in `check_output_args`
+/// to be the only input); otherwise the input's stem in the current
+/// directory, e.g. `app.txt` -> `app.o`.
+fn per_module_output_path(args: &Args, input: &str, extension: &str) -> PathBuf {
+    if let Some(output) = &args.output {
+        return output.clone();
+    }
+    let stem = Path::new(input)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("out");
     PathBuf::from(format!("{stem}.{extension}"))
+}
+
+/// Fails when two of `files` would write the same stem-named output, which
+/// would silently overwrite one with the other.
+fn check_distinct_stems(files: &[&str]) -> Result<(), String> {
+    let mut seen: Vec<(String, &str)> = Vec::new();
+    for file in files {
+        let stem = Path::new(file)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("out")
+            .to_string();
+        if let Some((_, other)) = seen.iter().find(|(s, _)| *s == stem) {
+            return Err(format!(
+                "`{other}` and `{file}` would both write `{stem}.*`; rename one input, or \
+                 compile them separately"
+            ));
+        }
+        seen.push((stem, file));
+    }
+    Ok(())
 }
 
 fn report_token_usage(usage: pipeline::UsageTotals) {
@@ -570,6 +808,19 @@ fn run_backend(args: &Args, frontend: &dyn Frontend) {
         return;
     }
 
+    if (args.compile_only || args.emit == Some(EmitKind::Llvm)) && args.output.is_none() {
+        let files: Vec<&str> = classified
+            .sources
+            .iter()
+            .map(|(file, _)| file.as_str())
+            .chain(classified.raw_ir.iter().map(|(file, _)| file.as_str()))
+            .collect();
+        if let Err(message) = check_distinct_stems(&files) {
+            eprintln!("naturalc: {message}");
+            std::process::exit(2);
+        }
+    }
+
     let frontend_start = Instant::now();
     let (mut irs, diagnostics, usage) =
         exit_on_error(pipeline::compile_modules_to_ir_with_extra_skeletons(
@@ -594,7 +845,7 @@ fn run_backend(args: &Args, frontend: &dyn Frontend) {
 
     if args.emit == Some(EmitKind::Llvm) {
         for (file, ir) in &irs {
-            let path = stem_output_path(Path::new(file), "ll");
+            let path = per_module_output_path(args, file, "ll");
             if let Err(e) = std::fs::write(&path, ir) {
                 eprintln!("naturalc: failed to write `{}`: {e}", path.display());
                 std::process::exit(1);
@@ -603,12 +854,16 @@ fn run_backend(args: &Args, frontend: &dyn Frontend) {
                 eprintln!("naturalc: wrote {}", path.display());
             }
         }
+        // Written out, so the reply is worth keeping; see `commit` below.
+        for (file, _) in &irs {
+            frontend.commit(file);
+        }
         return;
     }
 
     if args.compile_only {
         for (file, ir) in &irs {
-            let path = stem_output_path(Path::new(file), "o");
+            let path = per_module_output_path(args, file, "o");
             exit_on_error(link::compile_object(ir, &path, args.opt_level));
             // Only now -- clang actually assembled this file's IR without
             // error -- is its frontend response worth caching; see
@@ -624,28 +879,40 @@ fn run_backend(args: &Args, frontend: &dyn Frontend) {
 
     let link_start = Instant::now();
     let ir_refs: Vec<&str> = irs.iter().map(|(_file, ir)| ir.as_str()).collect();
-    exit_on_error(link::link_modules_with_opt(
+    let output = args.output.as_deref().unwrap_or(Path::new("a.out"));
+    let linked = link::link_modules_with_opt(
         &ir_refs,
-        &args.output,
+        output,
         args.opt_level,
         &args.link_libs,
         &args.link_search_dirs,
-    ));
-    // Only now -- lowered *and* successfully linked by clang -- are these
-    // files' frontend responses worth caching; see `Frontend::commit`'s
-    // doc comment. A clang failure above exits the process first, so this
-    // is only ever reached on full success.
-    for (file, _) in &irs {
-        frontend.commit(file);
+    );
+    // Clang accepted the IR, so these replies are worth caching even when
+    // the link itself failed (a missing symbol or `-l` library is the
+    // program's problem, not the model's); see `Frontend::commit`'s doc
+    // comment. IR clang rejects is never committed.
+    if commit_after_link(&linked) {
+        for (file, _) in &irs {
+            frontend.commit(file);
+        }
     }
+    exit_on_error(linked);
     if args.verbose {
         eprintln!("naturalc: linking: {:?}", link_start.elapsed());
     }
 }
 
+/// Whether a link result proves the IR was accepted by clang: success, or a
+/// link failure that isn't [`link::LinkError::InvalidIr`]. A rejected IR
+/// means the reply that produced it must not be cached.
+fn commit_after_link(result: &Result<(), link::LinkError>) -> bool {
+    matches!(result, Ok(()) | Err(link::LinkError::ClangFailed(_)))
+}
+
 /// `--emit=hir`: run the frontend and cross-module linkage checks (same
-/// gating as a normal compile) but stop before lowering, and print each
-/// module's validated HIR as pretty-printed JSON to stdout.
+/// gating as a normal compile) but stop before lowering, and print the
+/// validated HIR as pretty-printed JSON to stdout -- one module object for
+/// a single input, a JSON array of modules for several.
 fn run_emit_hir(
     args: &Args,
     frontend: &dyn Frontend,
@@ -667,9 +934,19 @@ fn run_emit_hir(
         report_token_usage(usage);
     }
 
-    for (_file, module) in &modules {
-        let json = serde_json::to_string_pretty(module).expect("HIR always serializes to JSON");
-        println!("{json}");
+    // One input prints its module object as before; several print a single
+    // JSON array, so stdout is one valid document either way.
+    let json = if let [(_, module)] = modules.as_slice() {
+        serde_json::to_string_pretty(module)
+    } else {
+        let all: Vec<&hir::Module> = modules.iter().map(|(_, module)| module).collect();
+        serde_json::to_string_pretty(&all)
+    }
+    .expect("HIR always serializes to JSON");
+    println!("{json}");
+    // Parsed and checked, and printed: the replies are good (see `commit`).
+    for (file, _) in sources {
+        frontend.commit(file);
     }
 }
 
@@ -771,7 +1048,7 @@ mod tests {
     fn args_with_no_cache(no_cache: bool) -> Args {
         Args {
             inputs: vec![PathBuf::from("main.txt")],
-            output: PathBuf::from("a.out"),
+            output: None,
             compile_only: false,
             emit: None,
             opt_level: 0,
@@ -801,6 +1078,27 @@ mod tests {
         let prompt = frontend::build_system_prompt(&modules);
         assert!(prompt.contains("\"read_key\""));
         assert!(prompt.contains("Non-blocking"));
+    }
+
+    #[test]
+    fn output_naming_an_input_is_a_usage_error_in_either_spelling() {
+        let dir = std::env::temp_dir().join(format!("naturalc-o-input-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let input = dir.join("src.nir");
+        std::fs::write(&input, "{}").unwrap();
+
+        let mut args = args_with_no_cache(false);
+        args.inputs = vec![input.clone()];
+        args.output = Some(input.clone());
+        assert!(check_output_args(&args).is_err());
+
+        // Same file via a different spelling (`./` segment).
+        args.output = Some(dir.join(".").join("src.nir"));
+        assert!(check_output_args(&args).is_err());
+
+        args.output = Some(dir.join("other.out"));
+        assert!(check_output_args(&args).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -904,5 +1202,78 @@ mod tests {
 
         mixed.commit("main.md");
         assert_eq!(cached.outcome_for("main.md"), Some(CacheOutcome::Miss));
+    }
+
+    #[test]
+    fn only_rejected_ir_blocks_the_cache_commit_after_linking() {
+        assert!(commit_after_link(&Ok(())));
+        assert!(commit_after_link(&Err(link::LinkError::ClangFailed(
+            "undefined symbol".into()
+        ))));
+        assert!(!commit_after_link(&Err(link::LinkError::InvalidIr(
+            "broken module".into()
+        ))));
+        assert!(!commit_after_link(&Err(link::LinkError::ClangNotFound)));
+    }
+
+    #[test]
+    fn emit_hir_commits_the_reply_so_the_next_run_is_a_cache_hit() {
+        let dir = std::env::temp_dir().join(format!("naturalc-emit-commit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let prompt = frontend::build_system_prompt(&[]);
+        let cached = CachingFrontend::new(
+            naturalc::frontend::MockFrontend::succeeding(mock_hir_module()),
+            &dir,
+            false,
+            prompt.clone(),
+        );
+        let args = args_with_no_cache(false);
+        let sources = vec![("main.md".to_string(), "plain English".to_string())];
+
+        run_emit_hir(&args, &cached, &sources, &[]);
+
+        let replay = CachingFrontend::new(
+            naturalc::frontend::MockFrontend::always_failing(),
+            &dir,
+            false,
+            prompt,
+        );
+        let output = replay
+            .compile_to_hir("plain English", "main.md", &[])
+            .expect("the committed reply should be served from the cache");
+        assert_eq!(output.hir.name, "from_mock");
+        assert_eq!(replay.outcome_for("main.md"), Some(CacheOutcome::Hit));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_cache_hit_is_the_only_call_that_does_not_go_to_the_model() {
+        assert!(went_to_model(Some(CacheOutcome::Miss)));
+        assert!(went_to_model(None));
+        assert!(!went_to_model(Some(CacheOutcome::Hit)));
+    }
+
+    #[test]
+    fn library_order_on_the_command_line_does_not_change_the_prompt() {
+        let mut forward = args_with_no_cache(false);
+        forward.inputs = vec![
+            PathBuf::from("lib/std/io.nir"),
+            PathBuf::from("lib/std/math.nir"),
+        ];
+        let mut reverse = args_with_no_cache(false);
+        reverse.inputs = vec![
+            PathBuf::from("lib/std/math.nir"),
+            PathBuf::from("lib/std/io.nir"),
+        ];
+
+        let names: Vec<String> = lib_modules_for_prompt(&forward)
+            .into_iter()
+            .map(|m| m.name)
+            .collect();
+        assert_eq!(names, vec!["io".to_string(), "math".to_string()]);
+        assert_eq!(
+            frontend::build_system_prompt(&lib_modules_for_prompt(&forward)),
+            frontend::build_system_prompt(&lib_modules_for_prompt(&reverse)),
+        );
     }
 }

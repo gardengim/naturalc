@@ -31,9 +31,22 @@ impl Drop for ScratchDir {
     }
 }
 
+/// Provider key variables are removed from the child's environment, so a
+/// test never reaches a live model by accident.
+const PROVIDER_KEY_VARS: [&str; 5] = [
+    "ANTHROPIC_API_KEY",
+    "OPENAI_API_KEY",
+    "GEMINI_API_KEY",
+    "XAI_API_KEY",
+    "MISTRAL_API_KEY",
+];
+
 fn naturalc(args: &[&str], cwd: &std::path::Path) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_naturalc"))
-        .args(args)
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_naturalc"));
+    for var in PROVIDER_KEY_VARS {
+        cmd.env_remove(var);
+    }
+    cmd.args(args)
         .current_dir(cwd)
         .output()
         .expect("naturalc binary should run")
@@ -193,10 +206,8 @@ fn the_dev_path_never_creates_a_naturalc_cache_directory() {
 #[test]
 fn emit_hir_prints_valid_pretty_printed_hir_json_to_stdout() {
     let scratch = ScratchDir::new("emit-hir");
-    // `--emit=hir` prints one JSON document per input file -- a single
-    // trivial, `print`-free fixture keeps stdout parseable as one document
-    // (`hello_world.nir` would need `lib/std/io.nir` alongside it now,
-    // producing a second, unrelated document).
+    // A single input prints one module object -- `trivial_return.nir` is a
+    // `print`-free fixture, so no second input is needed to parse it.
     let input = fixture_path("trivial_return.nir");
 
     let run = naturalc(&[input.to_str().unwrap(), "--emit=hir"], &scratch.0);
@@ -260,6 +271,26 @@ fn malformed_dotenv_file_produces_a_clear_error_and_exits_2() {
         stderr.contains(".env"),
         "error should mention .env: {stderr}"
     );
+    assert!(
+        stderr.contains("line 1"),
+        "error should name the line: {stderr}"
+    );
+}
+
+#[test]
+fn malformed_dotenv_error_names_the_offending_line_number() {
+    let scratch = ScratchDir::new("dotenv-line-number");
+    std::fs::write(
+        scratch.0.join(".env"),
+        "GOOD=1\n# a comment\nANOTHER=2\nBROKEN LINE\n",
+    )
+    .expect("scratch .env should be writable");
+
+    let run = naturalc(&["--list-models"], &scratch.0);
+    assert_eq!(run.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(stderr.contains("`.env` line 4"), "{stderr}");
+    assert!(stderr.contains("BROKEN LINE"), "{stderr}");
 }
 
 #[test]
@@ -463,4 +494,201 @@ fn an_exported_function_named_like_a_libc_builtin_is_not_replaced_when_optimizin
         .status()
         .expect("binary should run");
     assert_eq!(run.code(), Some(42));
+}
+
+#[test]
+fn output_path_naming_an_input_is_a_usage_error_and_the_input_is_untouched() {
+    let scratch = ScratchDir::new("output-is-input");
+    let source = scratch.0.join("hello.nir");
+    std::fs::copy(fixture_path("hello_world.nir"), &source).expect("copy fixture");
+    let before = std::fs::read(&source).unwrap();
+
+    for output in ["hello.nir", "./hello.nir"] {
+        let run = naturalc(&["hello.nir", "-o", output], &scratch.0);
+        assert_eq!(run.status.code(), Some(2), "output `{output}`");
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(stderr.contains("would overwrite the source"), "{stderr}");
+        assert_eq!(std::fs::read(&source).unwrap(), before);
+    }
+}
+
+/// A one-function module that needs no imports, written into `dir`.
+fn write_standalone_module(dir: &std::path::Path, relative: &str) -> PathBuf {
+    let path = dir.join(relative);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &path,
+        r#"{ "name": "m", "functions": [ { "name": "main", "ret_ty": "i64",
+             "body": [ { "kind": "return", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } } ] } ] }"#,
+    )
+    .expect("write module");
+    path
+}
+
+#[test]
+fn compile_only_honours_an_explicit_output_path_for_a_single_input() {
+    if !clang_available() {
+        return;
+    }
+    let scratch = ScratchDir::new("c-explicit-o");
+    write_standalone_module(&scratch.0, "m.nir");
+
+    let run = naturalc(&["m.nir", "-c", "-o", "named.o"], &scratch.0);
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert!(scratch.0.join("named.o").exists());
+    assert!(!scratch.0.join("m.o").exists());
+}
+
+#[test]
+fn emit_llvm_honours_an_explicit_output_path_for_a_single_input() {
+    let scratch = ScratchDir::new("emit-llvm-explicit-o");
+    write_standalone_module(&scratch.0, "m.nir");
+
+    let run = naturalc(&["m.nir", "--emit=llvm", "-o", "named.ll"], &scratch.0);
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert!(scratch.0.join("named.ll").exists());
+    assert!(!scratch.0.join("m.ll").exists());
+}
+
+#[test]
+fn explicit_output_with_several_inputs_under_compile_only_is_a_usage_error() {
+    let scratch = ScratchDir::new("c-o-several");
+    write_standalone_module(&scratch.0, "a.nir");
+    write_standalone_module(&scratch.0, "b.nir");
+
+    let run = naturalc(&["a.nir", "b.nir", "-c", "-o", "x.o"], &scratch.0);
+    assert_eq!(run.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(stderr.contains("needs a single input"), "{stderr}");
+    assert!(!scratch.0.join("x.o").exists());
+}
+
+#[test]
+fn inputs_with_the_same_stem_are_refused_instead_of_overwriting_each_other() {
+    let scratch = ScratchDir::new("same-stem");
+    write_standalone_module(&scratch.0, "a/x.nir");
+    write_standalone_module(&scratch.0, "b/x.nir");
+
+    for flag in ["-c", "--emit=llvm"] {
+        let run = naturalc(&["a/x.nir", "b/x.nir", flag], &scratch.0);
+        assert_eq!(run.status.code(), Some(2), "flag {flag}");
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(stderr.contains("would both write `x.*`"), "{stderr}");
+        assert!(!scratch.0.join("x.o").exists());
+        assert!(!scratch.0.join("x.ll").exists());
+    }
+}
+
+#[test]
+fn a_missing_input_is_reported_as_unreadable_even_with_no_api_key() {
+    let scratch = ScratchDir::new("missing-input");
+
+    let run = naturalc(&["notes.md"], &scratch.0);
+    assert_eq!(run.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(stderr.contains("failed to read `notes.md`"), "{stderr}");
+    assert!(
+        stderr.contains("relative to the current directory"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("-I"), "{stderr}");
+    assert!(!stderr.contains("no provider"), "{stderr}");
+}
+
+#[test]
+fn an_output_that_is_a_directory_or_has_no_parent_fails_before_compiling() {
+    let scratch = ScratchDir::new("bad-output-path");
+    write_standalone_module(&scratch.0, "m.nir");
+    std::fs::create_dir_all(scratch.0.join("outdir")).unwrap();
+
+    let run = naturalc(&["m.nir", "-o", "outdir"], &scratch.0);
+    assert_eq!(run.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(stderr.contains("is a directory"), "{stderr}");
+
+    let run = naturalc(&["m.nir", "-o", "nodir/out"], &scratch.0);
+    assert_eq!(run.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(stderr.contains("does not exist"), "{stderr}");
+    assert!(!scratch.0.join("nodir").exists());
+}
+
+#[test]
+fn api_key_without_a_provider_tells_the_user_to_pass_provider() {
+    let scratch = ScratchDir::new("api-key-no-provider");
+    write_standalone_module(&scratch.0, "m.nir");
+
+    let run = naturalc(&["m.nir", "--api-key", "sk-test", "--emit=hir"], &scratch.0);
+    assert_eq!(run.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(stderr.contains("needs `--provider`"), "{stderr}");
+
+    let run = naturalc(
+        &[
+            "m.nir",
+            "--api-key",
+            "sk-test",
+            "--provider=claude",
+            "--emit=hir",
+        ],
+        &scratch.0,
+    );
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
+
+#[test]
+fn emit_hir_with_several_inputs_prints_one_json_array() {
+    let scratch = ScratchDir::new("emit-hir-several");
+    std::fs::write(
+        scratch.0.join("a.nir"),
+        r#"{ "name": "alpha", "functions": [ { "name": "main", "ret_ty": "i64",
+             "body": [ { "kind": "return", "value": { "kind": "int_lit", "value": 0, "ty": "i64" } } ] } ] }"#,
+    )
+    .unwrap();
+    std::fs::write(
+        scratch.0.join("b.nir"),
+        r#"{ "name": "beta", "functions": [ { "name": "helper", "ret_ty": "i64",
+             "body": [ { "kind": "return", "value": { "kind": "int_lit", "value": 1, "ty": "i64" } } ] } ] }"#,
+    )
+    .unwrap();
+
+    let run = naturalc(&["a.nir", "b.nir", "--emit=hir"], &scratch.0);
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let value: serde_json::Value = serde_json::from_slice(&run.stdout)
+        .expect("several inputs should print one valid JSON document");
+    let modules = value.as_array().expect("expected a JSON array of modules");
+    assert_eq!(modules.len(), 2);
+    assert_eq!(modules[0]["name"], "alpha");
+    assert_eq!(modules[1]["name"], "beta");
+}
+
+#[test]
+fn a_nir_only_compile_prints_no_model_progress() {
+    let scratch = ScratchDir::new("no-progress-nir");
+    write_standalone_module(&scratch.0, "m.nir");
+
+    let run = naturalc(&["m.nir", "--emit=hir"], &scratch.0);
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(!stderr.contains("sent `"), "{stderr}");
 }
