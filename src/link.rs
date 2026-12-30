@@ -101,6 +101,11 @@ fn run_clang(
     for lib in link_libs {
         cmd.arg(format!("-l{lib}"));
     }
+    // Linux keeps libm (`sqrt`, `pow`, ... -- lib/std/math) out of libc and
+    // clang doesn't link it for C; on macOS this is a no-op.
+    if !object_only {
+        cmd.arg("-lm");
+    }
     cmd.arg("-o").arg(output);
     let run = cmd.output();
 
@@ -225,7 +230,13 @@ mod tests {
         .expect("fake clang should succeed");
 
         let captured = std::fs::read_to_string(&captured_args_path).unwrap();
-        assert!(!captured.contains("-l"), "captured args: {captured}");
+        // `-lm` is always there, and nothing else is.
+        assert!(captured.contains("-lm"), "captured args: {captured}");
+        assert_eq!(
+            captured.matches("-l").count(),
+            1,
+            "captured args: {captured}"
+        );
         assert!(!captured.contains("-L"), "captured args: {captured}");
     }
 
