@@ -140,7 +140,7 @@ impl Provider {
 /// Reasoning/thinking effort level, threaded from `--effort` into every
 /// provider's request. Per-provider wire mapping resolved in SPEC.md's Open
 /// Questions §4 (Task 22.5): Claude gets a top-level `output_config.effort`
-/// field, OpenAI a `reasoning.effort` field, Gemini a numeric
+/// field, OpenAI a `reasoning_effort` field, Gemini a numeric
 /// `generationConfig.thinkingConfig.thinkingBudget` (its default model,
 /// `gemini-2.5-pro`, is 2.5-generation and has no named-level field).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
@@ -153,7 +153,7 @@ pub enum Effort {
 
 impl Effort {
     /// The wire-level string Claude's `output_config.effort` and OpenAI's
-    /// `reasoning.effort` both expect verbatim.
+    /// `reasoning_effort` both expect verbatim.
     pub fn as_str(self) -> &'static str {
         match self {
             Effort::Low => "low",

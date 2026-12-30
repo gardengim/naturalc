@@ -21,10 +21,12 @@ const CLAUDE_SPEC: ProviderSpec = ProviderSpec {
     api_key_env: "ANTHROPIC_API_KEY",
     model_env: "CLAUDE_MODEL",
     default_model: DEFAULT_MODEL,
-    // Claude Opus 4.5 predates `output_config.effort` -- it needs manual
-    // thinking with `budget_tokens` instead. See SPEC.md's "Provider
-    // Registry" section.
-    effort_rules: &[("claude-opus-4-5", EffortWireShape::ThinkingBudgetTokens)],
+    // The 4.5 models reject adaptive thinking -- they take a `budget_tokens`
+    // one instead. https://platform.claude.com/docs/en/build-with-claude/thinking/reference/configuration
+    effort_rules: &[
+        ("claude-opus-4-5", EffortWireShape::ThinkingBudgetTokens),
+        ("claude-haiku-4-5", EffortWireShape::ThinkingBudgetTokens),
+    ],
     default_effort_shape: EffortWireShape::OutputConfigEffort,
     missing_api_key_hint: "ANTHROPIC_API_KEY is not set. Get an API key from \
          https://console.anthropic.com/ and set it, e.g. \
@@ -214,6 +216,41 @@ impl Frontend for ClaudeFrontend {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The request body a frontend for `model` would send.
+    fn body(model: &str, effort: Option<Effort>) -> serde_json::Value {
+        let frontend = ClaudeFrontend::from_config(
+            Some("sk-ant-test".to_string()),
+            Some(model.to_string()),
+            effort,
+        )
+        .unwrap();
+        serde_json::to_value(frontend.0.messages_request("hello")).unwrap()
+    }
+
+    #[test]
+    fn a_model_without_adaptive_thinking_is_never_sent_it() {
+        for model in ["claude-haiku-4-5", "claude-opus-4-5-20251101"] {
+            let json = body(model, None);
+            assert!(json.get("thinking").is_none(), "{model}: {json}");
+            assert!(json.get("output_config").is_none(), "{model}: {json}");
+
+            let json = body(model, Some(Effort::Low));
+            assert_eq!(json["thinking"]["type"], "enabled", "{model}");
+            assert!(json.get("output_config").is_none(), "{model}: {json}");
+        }
+    }
+
+    #[test]
+    fn a_thinking_budget_stays_below_max_tokens() {
+        for effort in [Effort::Low, Effort::Medium, Effort::High] {
+            let json = body("claude-haiku-4-5", Some(effort));
+            let budget = json["thinking"]["budget_tokens"].as_u64().unwrap();
+            let max_tokens = json["max_tokens"].as_u64().unwrap();
+            // The API's floor and ceiling, and the model's output limit.
+            assert!(budget >= 1024 && budget < max_tokens && max_tokens <= 64_000);
+        }
+    }
 
     #[test]
     fn missing_api_key_fails_fast_with_a_helpful_message() {

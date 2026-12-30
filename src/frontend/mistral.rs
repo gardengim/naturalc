@@ -22,13 +22,8 @@ const MISTRAL_SPEC: ProviderSpec = ProviderSpec {
     api_key_env: "MISTRAL_API_KEY",
     model_env: "MISTRAL_MODEL",
     default_model: DEFAULT_MODEL,
-    // Whether Mistral's `/v1/chat/completions` actually honors a
-    // `{"reasoning": {"effort": "..."}}` object is unverified (same
-    // "re-verify against live docs" caveat OpenAI's own shape already
-    // carries) -- `--effort` is opt-in (never sent unless passed), so an
-    // unrecognized field is the worst case, not a hard failure.
     effort_rules: &[],
-    default_effort_shape: EffortWireShape::ReasoningEffortObject,
+    default_effort_shape: EffortWireShape::ReasoningEffort,
     missing_api_key_hint: "MISTRAL_API_KEY is not set. Get an API key from \
          https://console.mistral.ai/api-keys and set it, e.g. \
          `export MISTRAL_API_KEY=...`",
@@ -51,7 +46,7 @@ impl MistralFrontend {
     /// otherwise `MISTRAL_API_KEY` from the environment; `MISTRAL_BASE_URL`
     /// comes from the environment; `explicit_model` (from `--model`) takes
     /// precedence over `MISTRAL_MODEL` from the environment. `effort` (from
-    /// `--effort`) is threaded into every request's `reasoning.effort`
+    /// `--effort`) is threaded into every request's `reasoning_effort`
     /// field if given.
     pub fn from_env(
         explicit_key: Option<String>,
