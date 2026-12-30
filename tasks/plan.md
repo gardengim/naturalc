@@ -4717,47 +4717,51 @@ parallel with separate file owners.
 
 ## Task 95: faster generated code (`src/lower.rs`, `tests/e2e_backend.rs`)
 
-- [ ] Indexing an array local GEPs into its slot instead of copying the
+- [x] Indexing an array local GEPs into its slot instead of copying the
       whole array (up to ~150x; 300 sites on 4000 elements segfaulted)
-- [ ] Large literal arrays and zero-init don't make compile time explode
+- [x] Large literal arrays and zero-init don't make compile time explode
       (16000 elements took 103 s at -O2)
-- [ ] ADT payloads move as words, not bytes, with box sizes and array
+- [x] ADT payloads move as words, not bytes, with box sizes and array
       strides kept in step
-- [ ] `concat` copies by known length and frees nested `concat` temporaries
+- [x] `concat` copies by known length and frees nested `concat` temporaries
 
 ## Task 96: fewer and safer model calls (`src/pipeline.rs`, `src/frontend/`)
 
-- [ ] Pass 1 is skipped when only one input needs the model (it fed Pass 2
+- [x] Pass 1 is skipped when only one input needs the model (it fed Pass 2
       nothing), and its warnings are no longer printed twice
-- [ ] Pass 2 calls for different files run concurrently (capped)
-- [ ] Retries honour `retry-after`; a request timeout is not resent
-- [ ] Request shapes the APIs reject are fixed (`thinking` on 4.5 models,
+- [x] Pass 2 calls for different files run concurrently (capped)
+- [x] Retries honour `retry-after`; a request timeout is not resent
+- [x] Request shapes the APIs reject are fixed (`thinking` on 4.5 models,
       thinking budget >= `max_tokens`, OpenAI-style `reasoning_effort`)
-- [ ] `-v` reports provider prompt-cache reads
+- [x] `-v` reports provider prompt-cache reads
 
 ## Task 97: CLI behaviour (`src/main.rs`, `src/cli.rs`, `src/link.rs`, docs)
 
-- [ ] `-o` naming an input is rejected (it overwrote the source file)
-- [ ] `-o` is honoured or rejected with `-c` / `--emit`; same-stem inputs
+- [x] `-o` naming an input is rejected (it overwrote the source file)
+- [x] `-o` is honoured or rejected with `-c` / `--emit`; same-stem inputs
       don't overwrite each other silently
-- [ ] Missing input, unwritable output, `--api-key` without a provider,
+- [x] Missing input, unwritable output, `--api-key` without a provider,
       and bad `.env` each get a direct error
-- [ ] `--emit=hir` with several inputs prints valid JSON
-- [ ] Paid replies are cached after `--emit` and after a link failure that
+- [x] `--emit=hir` with several inputs prints valid JSON
+- [x] Paid replies are cached after `--emit` and after a link failure that
       isn't a rejected-IR failure
-- [ ] Progress line per model call; shorter `--help`; cache location documented
-- [ ] Library modules are sorted so input order can't miss the cache
-- [ ] `-O1` and up link with LTO
+- [x] Progress line per model call; shorter `--help`; cache location documented
+- [x] Library modules are sorted so input order can't miss the cache
+- [x] `-O1` and up link with LTO
 
 ## Task 98: pending user decisions (after 95-97 merge)
 
-Each reverses or changes documented behaviour: default `-O2`; auto-include
-`lib/std` when imported; model and effort in the cache key; buffered `print`.
+Each reverses or changes documented behaviour. Asked 2026-12-30, no answer:
+
+- Default `-O2` and a built-in `lib/std`: done as separate commits on
+  `improve/phase-25`; merging them needs approval ("changing the CLI surface").
+- Skipping Pass 1 for a lone model file (Task 96): also needs approval.
+- Model and effort in the cache key, and buffered `print`: not done.
 
 ## Checkpoint AJ: Phase 25 complete
 
 - [ ] `cargo test` offline-green, clippy and fmt clean, CI green on Linux
-- [ ] Runtime fixtures give the same output at -O0 and -O2
+- [x] Runtime fixtures give the same output at -O0, -O2 and -O3 (77 of them)
 
 ## Not in this phase
 

@@ -1923,6 +1923,11 @@ guessing:
   predictable cost instead of a heuristic ("is this input complex enough
   to warrant it?") that would itself be a new source of unreliability to
   tune.
+- **Revision proposed 2026-12-30 (needs the owner's approval, see "Ask
+  first" below):** Pass 1 is skipped when only one input needs the model,
+  because Pass 2 never receives that file's own skeleton, so the call feeds
+  nothing. Pass 2 calls for different files also run concurrently; Pass 1
+  stays sequential.
 - **`Frontend` trait gains `compile_to_skeleton`, and `compile_to_hir`
   gains a context parameter:**
   `fn compile_to_hir(&self, source: &str, file: &str, other_skeletons: &[ModuleSkeleton]) -> Result<FrontendOutput, FrontendError>`.

@@ -411,8 +411,8 @@ acceptance criteria per task: `tasks/plan.md`.
 
 Details: `tasks/plan.md`.
 
-- [ ] Task 95: faster generated code (L)
-- [ ] Task 96: fewer and safer model calls (L)
-- [ ] Task 97: CLI behaviour (M)
+- [x] Task 95: faster generated code (L)
+- [x] Task 96: fewer and safer model calls (L)
+- [x] Task 97: CLI behaviour (M)
 - [ ] Task 98: pending user decisions (S-M)
 - [ ] **Checkpoint AJ:** offline-green, CI green, -O0/-O2 agree
