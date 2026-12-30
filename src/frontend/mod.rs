@@ -475,6 +475,12 @@ impl FrontendError {
 
 /// Translates program-shaped source text into HIR.
 pub trait Frontend {
+    /// Whether compiling `file` costs a model call. `false` for a file the
+    /// frontend reads directly.
+    fn needs_llm(&self, _file: &str) -> bool {
+        true
+    }
+
     /// Pass 1 of the "Agentic Frontend" two-stage generation: produces a
     /// signature-only [`ModuleSkeleton`] for `source`, with no function
     /// bodies. See SPEC.md's "Agentic Frontend" section. `other_skeletons`
@@ -569,6 +575,10 @@ pub trait Frontend {
 /// (always a no-op/`None`) instead of dispatching to whatever the boxed
 /// frontend actually implements.
 impl Frontend for Box<dyn Frontend> {
+    fn needs_llm(&self, file: &str) -> bool {
+        self.as_ref().needs_llm(file)
+    }
+
     fn compile_to_skeleton(
         &self,
         source: &str,
@@ -817,34 +827,6 @@ impl MockFrontend {
             success_hir: Some(unlowerable_hir),
             diagnostics: Vec::new(),
             skeleton_hir: Some(repaired_hir.clone()),
-            invalid_reply: None,
-            repair_call_count: Cell::new(0),
-            repair_fail_until_call: 0,
-            repair_always_invalid: false,
-            lowering_repair_hir: Some(repaired_hir),
-            repair_diagnostics: None,
-        }
-    }
-
-    /// Pass 1's skeleton (derived from `promised_skeleton_hir`) promises an
-    /// export Pass 2's first `compile_to_hir` reply (`broken_hir`) doesn't
-    /// honor; `repair_hir` then succeeds with `repaired_hir`, which does.
-    /// Models the "own Pass 2 output contradicts its own confirmed Pass 1
-    /// skeleton" bug `own_skeleton_mismatch` (`pipeline.rs`) guards against
-    /// -- both `broken_hir` and `repaired_hir` are otherwise valid,
-    /// lowerable HIR on their own; only their signature relationship to
-    /// `promised_skeleton_hir` differs.
-    pub fn own_skeleton_broken_then_repaired(
-        promised_skeleton_hir: Module,
-        broken_hir: Module,
-        repaired_hir: Module,
-    ) -> Self {
-        Self {
-            call_count: Cell::new(0),
-            fail_until_call: 0,
-            success_hir: Some(broken_hir),
-            diagnostics: Vec::new(),
-            skeleton_hir: Some(promised_skeleton_hir),
             invalid_reply: None,
             repair_call_count: Cell::new(0),
             repair_fail_until_call: 0,

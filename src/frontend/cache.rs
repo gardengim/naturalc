@@ -147,6 +147,10 @@ impl<F: Frontend> CachingFrontend<F> {
 }
 
 impl<F: Frontend> Frontend for CachingFrontend<F> {
+    fn needs_llm(&self, file: &str) -> bool {
+        self.inner.needs_llm(file)
+    }
+
     fn compile_to_skeleton(
         &self,
         source: &str,

@@ -755,9 +755,28 @@ pub fn compile_modules_to_hir_with_extra_skeletons<F: Frontend + ?Sized>(
     // every skeleton is in (below). See SPEC.md's "Agentic Frontend"
     // section -- this lets cross-module import/export mismatches be caught
     // (below) before any body-generation call is ever made.
+    //
+    // When only one file needs a model, its Pass 1 would feed nothing: its
+    // own Pass 2 never sees it, and the other files are read for free. It
+    // is skipped, and until Pass 2 is done that file's slot holds an empty
+    // skeleton, which promises nothing.
+    let mut live = (0..sources.len()).filter(|&i| frontend.needs_llm(&sources[i].0));
+    let lone = live.next().filter(|_| live.next().is_none());
     let mut skeletons: Vec<ModuleSkeleton> = Vec::with_capacity(sources.len());
     let mut skeleton_diagnostics = Vec::with_capacity(sources.len());
-    for (file, source) in sources {
+    for (i, (file, source)) in sources.iter().enumerate() {
+        if lone == Some(i) {
+            skeletons.push(ModuleSkeleton {
+                name: String::new(),
+                exports: Vec::new(),
+                imports: Vec::new(),
+                adts: Vec::new(),
+                functions: Vec::new(),
+                doc: String::new(),
+            });
+            skeleton_diagnostics.push(Vec::new());
+            continue;
+        }
         let other_skeletons: Vec<ModuleSkeleton> = skeletons
             .iter()
             .cloned()
@@ -771,32 +790,35 @@ pub fn compile_modules_to_hir_with_extra_skeletons<F: Frontend + ?Sized>(
     // An error here already fails the compile: spend nothing more on it.
     check_errors(skeleton_diagnostics.iter().flatten())?;
 
-    repair_linkage(
-        &mut skeletons,
-        &mut skeleton_diagnostics,
-        extra_skeletons,
-        ModuleSkeleton::clone,
-        |i, current, prior_reply, messages| {
-            let (file, source) = &sources[i];
-            let others = other_skeletons_of(current, i, extra_skeletons);
-            let output = retry_frontend_call(file, &mut usage.repair, || {
-                frontend.repair_skeleton(source, file, prior_reply, messages, &others)
-            })?;
-            accumulate_usage(&mut usage.repair, output.usage);
-            Ok((output.skeleton, output.diagnostics))
-        },
-    )?;
-    check_errors(skeleton_diagnostics.iter().flatten())?;
-    diagnostics.extend(skeleton_diagnostics.into_iter().flatten());
+    // With a skeleton still to come, linkage is only checked after Pass 2.
+    if lone.is_none() {
+        repair_linkage(
+            &mut skeletons,
+            &mut skeleton_diagnostics,
+            extra_skeletons,
+            ModuleSkeleton::clone,
+            |i, current, prior_reply, messages| {
+                let (file, source) = &sources[i];
+                let others = other_skeletons_of(current, i, extra_skeletons);
+                let output = retry_frontend_call(file, &mut usage.repair, || {
+                    frontend.repair_skeleton(source, file, prior_reply, messages, &others)
+                })?;
+                accumulate_usage(&mut usage.repair, output.usage);
+                Ok((output.skeleton, output.diagnostics))
+            },
+        )?;
+        check_errors(skeleton_diagnostics.iter().flatten())?;
 
-    let all_skeletons: Vec<ModuleSkeleton> = skeletons
-        .iter()
-        .cloned()
-        .chain(extra_skeletons.iter().cloned())
-        .collect();
-    if let Some(error) = linkage_error(&all_skeletons) {
-        return Err(PipelineError::Diagnostics(error.to_string()));
+        let all_skeletons: Vec<ModuleSkeleton> = skeletons
+            .iter()
+            .cloned()
+            .chain(extra_skeletons.iter().cloned())
+            .collect();
+        if let Some(error) = linkage_error(&all_skeletons) {
+            return Err(PipelineError::Diagnostics(error.to_string()));
+        }
     }
+    diagnostics.extend(skeleton_diagnostics.into_iter().flatten());
 
     // Pass 2: every file's full body, each independently retried/repaired,
     // given every *other* file's now-confirmed skeleton as context.
@@ -852,6 +874,9 @@ pub fn compile_modules_to_hir_with_extra_skeletons<F: Frontend + ?Sized>(
         )?;
     }
     diagnostics.extend(module_diagnostics.into_iter().flatten());
+    if let Some(i) = lone {
+        skeletons[i] = modules[i].to_skeleton();
+    }
 
     // An executable needs exactly one entry point, wherever it lives among
     // the modules being linked together.
@@ -1238,11 +1263,15 @@ mod tests {
     fn skeleton_linkage_failure_stops_before_any_pass_2_call() {
         let frontend = RecordingFrontend::new(vec![
             ("app.json", fixture_module("multi_module_app.nir")),
-            // Deliberately missing the "helper.json" that exports
-            // `add_one` -- app.json's skeleton imports it, so skeleton
-            // linkage must fail before any body call is ever made.
+            // Deliberately no `add_one` anywhere -- app.json's skeleton
+            // imports it, so skeleton linkage must fail before any body
+            // call is ever made.
+            ("other.json", module("other", &[], &[])),
         ]);
-        let sources = [("app.json".to_string(), String::new())];
+        let sources = [
+            ("app.json".to_string(), String::new()),
+            ("other.json".to_string(), String::new()),
+        ];
 
         let err = compile_modules_to_hir(&frontend, &sources)
             .expect_err("an unresolved import at the skeleton stage should fail the compile");
@@ -1566,73 +1595,23 @@ mod tests {
 
     #[test]
     fn pass_2_dropping_its_own_promised_export_is_repaired_not_silently_accepted() {
-        use crate::hir::{Expr, Function, Module, Stmt, Ty};
+        // The "get_symbol" bug: nothing imports `helper`, so without the
+        // own-skeleton check dropping it would compile cleanly.
+        let promised = module("main", &["helper"], &[]);
+        let mut frontend = Scripted::new(&[
+            ("main.md", std::slice::from_ref(&promised)),
+            ("other.md", &[module("other", &[], &[])]),
+        ]);
+        frontend.bodies = script(&[
+            ("main.md", &[module("main", &[], &[]), promised.clone()]),
+            ("other.md", &[module("other", &[], &[])]),
+        ]);
 
-        let main_fn = Function {
-            doc: String::new(),
-            name: "main".to_string(),
-            params: vec![],
-            ret_ty: Ty::I64,
-            body: vec![Stmt::Return {
-                value: Some(Expr::IntLit {
-                    value: 0,
-                    ty: Ty::I64,
-                }),
-            }],
-        };
-        let helper_fn = Function {
-            doc: String::new(),
-            name: "helper".to_string(),
-            params: vec![],
-            ret_ty: Ty::I64,
-            body: vec![Stmt::Return {
-                value: Some(Expr::IntLit {
-                    value: 1,
-                    ty: Ty::I64,
-                }),
-            }],
-        };
+        let (modules, ..) = compile_modules_to_hir(&frontend, &sources(&["main.md", "other.md"]))
+            .expect("a broken own-skeleton promise should be repaired");
 
-        // Pass 1's confirmed skeleton promises `helper` is exported.
-        let promised_skeleton_hir = Module {
-            doc: String::new(),
-            name: "main".to_string(),
-            exports: vec!["helper".to_string()],
-            imports: vec![],
-            adts: vec![],
-            functions: vec![main_fn.clone(), helper_fn.clone()],
-        };
-        // Pass 2's initial reply is otherwise valid HIR, but silently drops
-        // `helper` -- exactly the "get_symbol" bug: nothing else in a
-        // single-file compile requires `helper` to exist, so without the
-        // own-skeleton check this would compile cleanly with a broken promise.
-        let broken_hir = Module {
-            doc: String::new(),
-            name: "main".to_string(),
-            exports: vec![],
-            imports: vec![],
-            adts: vec![],
-            functions: vec![main_fn.clone()],
-        };
-        let repaired_hir = promised_skeleton_hir.clone();
-
-        let frontend = crate::frontend::MockFrontend::own_skeleton_broken_then_repaired(
-            promised_skeleton_hir,
-            broken_hir,
-            repaired_hir,
-        );
-
-        let (modules, _skeletons, diagnostics, _usage) = compile_modules_to_hir(
-            &frontend,
-            &[("main.txt".to_string(), "irrelevant".to_string())],
-        )
-        .expect("a broken own-skeleton promise should be repaired, not silently accepted");
-
-        assert!(diagnostics.is_empty());
-        assert!(
-            modules[0].1.exports.contains(&"helper".to_string()),
-            "the repaired module should honor its own Pass 1 skeleton's promised export"
-        );
+        assert_eq!(frontend.count("repair_hir"), 1);
+        assert_eq!(modules[0].1, promised);
     }
 
     #[test]
@@ -1813,6 +1792,11 @@ mod tests {
     }
 
     impl Frontend for Scripted {
+        /// As `main.rs` does it: a `.nir` is read without a model.
+        fn needs_llm(&self, file: &str) -> bool {
+            !file.ends_with(".nir")
+        }
+
         fn compile_to_skeleton(
             &self,
             _source: &str,
@@ -1977,9 +1961,13 @@ mod tests {
         let replies: Vec<Module> = (0..5)
             .map(|i| module("main", &[], &[format!("missing_{i}").as_str()]))
             .collect();
-        let frontend = Scripted::new(&[("main.md", &replies)]);
+        let frontend = Scripted::new(&[
+            ("main.md", &replies),
+            ("other.md", &[module("other", &[], &[])]),
+        ]);
 
-        let err = compile_modules_to_hir(&frontend, &sources(&["main.md"])).unwrap_err();
+        let err =
+            compile_modules_to_hir(&frontend, &sources(&["main.md", "other.md"])).unwrap_err();
 
         assert!(matches!(&err, PipelineError::Diagnostics(m) if m.starts_with("link: error:")));
         assert_eq!(
@@ -1991,9 +1979,13 @@ mod tests {
 
     #[test]
     fn an_identical_linkage_repair_stops_at_once() {
-        let frontend = Scripted::new(&[("main.md", &[module("main", &[], &["nope"])])]);
+        let frontend = Scripted::new(&[
+            ("main.md", &[module("main", &[], &["nope"])]),
+            ("other.md", &[module("other", &[], &[])]),
+        ]);
 
-        let err = compile_modules_to_hir(&frontend, &sources(&["main.md"])).unwrap_err();
+        let err =
+            compile_modules_to_hir(&frontend, &sources(&["main.md", "other.md"])).unwrap_err();
 
         assert!(matches!(&err, PipelineError::Diagnostics(m) if m.contains("nope")));
         assert_eq!(frontend.count("repair_skeleton"), 1);
@@ -2221,9 +2213,13 @@ mod tests {
     #[test]
     fn an_unresolved_stdlib_import_names_the_library_and_skips_repair() {
         let main = module("main", &[], &["print", "sqrt_f64"]);
-        let frontend = Scripted::new(&[("main.md", &[main])]);
+        let frontend = Scripted::new(&[
+            ("main.md", &[main]),
+            ("other.md", &[module("other", &[], &[])]),
+        ]);
 
-        let err = compile_modules_to_hir(&frontend, &sources(&["main.md"])).unwrap_err();
+        let err =
+            compile_modules_to_hir(&frontend, &sources(&["main.md", "other.md"])).unwrap_err();
 
         let message = err.to_string();
         for hint in [
@@ -2271,8 +2267,8 @@ mod tests {
 
         let (.., usage) = compile_modules_to_hir(&frontend, &sources(&["main.md"])).unwrap();
 
-        // Skeleton plus the rejected body, then the one repair.
-        assert_eq!(usage.initial.unwrap().input_tokens, 2);
+        // The rejected body, then the one repair.
+        assert_eq!(usage.initial.unwrap().input_tokens, 1);
         assert_eq!(usage.repair.unwrap().input_tokens, 1);
     }
 
@@ -2303,7 +2299,10 @@ mod tests {
     fn an_identical_invalid_reply_stops_repair_early() {
         for kind in ["skeleton", "body"] {
             let main = module("main", &[], &[]);
-            let mut frontend = Scripted::new(&[("main.md", &[main])]);
+            let mut frontend = Scripted::new(&[
+                ("main.md", &[main]),
+                ("other.md", &[module("other", &[], &[])]),
+            ]);
             let replies = if kind == "skeleton" {
                 &mut frontend.skeletons
             } else {
@@ -2313,7 +2312,8 @@ mod tests {
                 .get_mut()
                 .insert("main.md".into(), [Err("junk".to_string())].into());
 
-            let err = compile_modules_to_hir(&frontend, &sources(&["main.md"])).unwrap_err();
+            let err =
+                compile_modules_to_hir(&frontend, &sources(&["main.md", "other.md"])).unwrap_err();
 
             assert!(err.to_string().contains("after 1 attempt(s)"), "{err}");
             let calls = frontend.calls.borrow();
@@ -2324,12 +2324,89 @@ mod tests {
 
     #[test]
     fn an_error_diagnostic_on_an_unchanged_linkage_repair_is_reported() {
-        let mut frontend = Scripted::new(&[("main.md", &[module("main", &[], &["nope"])])]);
+        let mut frontend = Scripted::new(&[
+            ("main.md", &[module("main", &[], &["nope"])]),
+            ("other.md", &[module("other", &[], &[])]),
+        ]);
         frontend.repair_diagnostics = vec![Diagnostic::error("main.md", "cannot resolve")];
 
-        let err = compile_modules_to_hir(&frontend, &sources(&["main.md"])).unwrap_err();
+        let err =
+            compile_modules_to_hir(&frontend, &sources(&["main.md", "other.md"])).unwrap_err();
 
         assert_eq!(err.to_string(), "main.md: error: cannot resolve");
+    }
+
+    // -- A lone model file --
+
+    fn kinds_and_files(frontend: &Scripted) -> Vec<String> {
+        let calls = frontend.calls.borrow();
+        calls
+            .iter()
+            .map(|c| format!("{}:{}", c.kind, c.file))
+            .collect()
+    }
+
+    #[test]
+    fn a_lone_model_file_gets_no_pass_1_call() {
+        let main = module("main", &[], &[]);
+        let mut frontend = Scripted::new(&[("main.md", std::slice::from_ref(&main))]);
+        // Would be printed a second time if Pass 1 ran.
+        frontend.skeleton_diagnostics = vec![Diagnostic::warning("main.md", "vague")];
+
+        let (_, skeletons, diagnostics, _) =
+            compile_modules_to_hir(&frontend, &sources(&["main.md"])).unwrap();
+
+        assert_eq!(kinds_and_files(&frontend), ["body:main.md"]);
+        assert_eq!(skeletons, [main.to_skeleton()]);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    }
+
+    #[test]
+    fn the_free_skeletons_reach_a_lone_model_files_pass_2() {
+        let main = module("main", &[], &["helper"]);
+        let lib = module("lib", &["helper"], &[]);
+        let frontend = Scripted::new(&[
+            ("main.md", std::slice::from_ref(&main)),
+            ("lib.nir", std::slice::from_ref(&lib)),
+        ]);
+
+        let (_, skeletons, ..) =
+            compile_modules_to_hir(&frontend, &sources(&["main.md", "lib.nir"])).unwrap();
+
+        assert_eq!(skeletons, [main.to_skeleton(), lib.to_skeleton()]);
+        let calls = frontend.calls.borrow();
+        assert!(
+            !calls
+                .iter()
+                .any(|c| c.kind == "skeleton" && c.file == "main.md")
+        );
+        let body = calls
+            .iter()
+            .find(|c| c.kind == "body" && c.file == "main.md")
+            .unwrap();
+        assert_eq!(body.others, vec![lib.to_skeleton()]);
+    }
+
+    #[test]
+    fn a_linkage_repair_may_change_a_lone_model_files_exports() {
+        // Only the hand-written file relies on them, and it cannot change.
+        let right = module("player", &["create_player"], &[]);
+        let mut wrong = right.clone();
+        wrong.functions[0].params.push(crate::hir::Param {
+            name: "id".to_string(),
+            ty: Ty::I64,
+        });
+        let main = module("main", &[], &["create_player"]);
+        let frontend = Scripted::new(&[
+            ("player.md", &[wrong, right.clone()]),
+            ("main.nir", std::slice::from_ref(&main)),
+        ]);
+
+        let (modules, skeletons, ..) =
+            compile_modules_to_hir(&frontend, &sources(&["player.md", "main.nir"])).unwrap();
+
+        assert_eq!(modules[0].1, right);
+        assert_eq!(skeletons[0], right.to_skeleton());
     }
 
     // -- Caching across repairs --
