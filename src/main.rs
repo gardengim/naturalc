@@ -756,6 +756,10 @@ fn run_backend(args: &Args, frontend: &dyn Frontend) {
                 eprintln!("naturalc: wrote {}", path.display());
             }
         }
+        // Written out, so the reply is worth keeping; see `commit` below.
+        for (file, _) in &irs {
+            frontend.commit(file);
+        }
         return;
     }
 
@@ -778,23 +782,33 @@ fn run_backend(args: &Args, frontend: &dyn Frontend) {
     let link_start = Instant::now();
     let ir_refs: Vec<&str> = irs.iter().map(|(_file, ir)| ir.as_str()).collect();
     let output = args.output.as_deref().unwrap_or(Path::new("a.out"));
-    exit_on_error(link::link_modules_with_opt(
+    let linked = link::link_modules_with_opt(
         &ir_refs,
         output,
         args.opt_level,
         &args.link_libs,
         &args.link_search_dirs,
-    ));
-    // Only now -- lowered *and* successfully linked by clang -- are these
-    // files' frontend responses worth caching; see `Frontend::commit`'s
-    // doc comment. A clang failure above exits the process first, so this
-    // is only ever reached on full success.
-    for (file, _) in &irs {
-        frontend.commit(file);
+    );
+    // Clang accepted the IR, so these replies are worth caching even when
+    // the link itself failed (a missing symbol or `-l` library is the
+    // program's problem, not the model's); see `Frontend::commit`'s doc
+    // comment. IR clang rejects is never committed.
+    if commit_after_link(&linked) {
+        for (file, _) in &irs {
+            frontend.commit(file);
+        }
     }
+    exit_on_error(linked);
     if args.verbose {
         eprintln!("naturalc: linking: {:?}", link_start.elapsed());
     }
+}
+
+/// Whether a link result proves the IR was accepted by clang: success, or a
+/// link failure that isn't [`link::LinkError::InvalidIr`]. A rejected IR
+/// means the reply that produced it must not be cached.
+fn commit_after_link(result: &Result<(), link::LinkError>) -> bool {
+    matches!(result, Ok(()) | Err(link::LinkError::ClangFailed(_)))
 }
 
 /// `--emit=hir`: run the frontend and cross-module linkage checks (same
@@ -832,6 +846,10 @@ fn run_emit_hir(
     }
     .expect("HIR always serializes to JSON");
     println!("{json}");
+    // Parsed and checked, and printed: the replies are good (see `commit`).
+    for (file, _) in sources {
+        frontend.commit(file);
+    }
 }
 
 #[cfg(test)]
@@ -1086,5 +1104,47 @@ mod tests {
 
         mixed.commit("main.md");
         assert_eq!(cached.outcome_for("main.md"), Some(CacheOutcome::Miss));
+    }
+
+    #[test]
+    fn only_rejected_ir_blocks_the_cache_commit_after_linking() {
+        assert!(commit_after_link(&Ok(())));
+        assert!(commit_after_link(&Err(link::LinkError::ClangFailed(
+            "undefined symbol".into()
+        ))));
+        assert!(!commit_after_link(&Err(link::LinkError::InvalidIr(
+            "broken module".into()
+        ))));
+        assert!(!commit_after_link(&Err(link::LinkError::ClangNotFound)));
+    }
+
+    #[test]
+    fn emit_hir_commits_the_reply_so_the_next_run_is_a_cache_hit() {
+        let dir = std::env::temp_dir().join(format!("naturalc-emit-commit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let prompt = frontend::build_system_prompt(&[]);
+        let cached = CachingFrontend::new(
+            naturalc::frontend::MockFrontend::succeeding(mock_hir_module()),
+            &dir,
+            false,
+            prompt.clone(),
+        );
+        let args = args_with_no_cache(false);
+        let sources = vec![("main.md".to_string(), "plain English".to_string())];
+
+        run_emit_hir(&args, &cached, &sources, &[]);
+
+        let replay = CachingFrontend::new(
+            naturalc::frontend::MockFrontend::always_failing(),
+            &dir,
+            false,
+            prompt,
+        );
+        let output = replay
+            .compile_to_hir("plain English", "main.md", &[])
+            .expect("the committed reply should be served from the cache");
+        assert_eq!(output.hir.name, "from_mock");
+        assert_eq!(replay.outcome_for("main.md"), Some(CacheOutcome::Hit));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
