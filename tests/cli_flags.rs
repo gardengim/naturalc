@@ -602,3 +602,30 @@ fn an_output_that_is_a_directory_or_has_no_parent_fails_before_compiling() {
     assert!(stderr.contains("does not exist"), "{stderr}");
     assert!(!scratch.0.join("nodir").exists());
 }
+
+#[test]
+fn api_key_without_a_provider_tells_the_user_to_pass_provider() {
+    let scratch = ScratchDir::new("api-key-no-provider");
+    write_standalone_module(&scratch.0, "m.nir");
+
+    let run = naturalc(&["m.nir", "--api-key", "sk-test", "--emit=hir"], &scratch.0);
+    assert_eq!(run.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(stderr.contains("needs `--provider`"), "{stderr}");
+
+    let run = naturalc(
+        &[
+            "m.nir",
+            "--api-key",
+            "sk-test",
+            "--provider=claude",
+            "--emit=hir",
+        ],
+        &scratch.0,
+    );
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+}

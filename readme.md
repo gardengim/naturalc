@@ -52,8 +52,8 @@ library files you pass; without `lib/std/io.nir` a program can't print.
 ## Configuring a provider
 
 naturalc supports five LLM providers behind one interface. Set exactly one
-of these environment variables (or pass `--api-key`/`--provider` explicitly
-if more than one happens to be set):
+of these environment variables (or pass `--provider` to name one explicitly
+when more than one is set; `--api-key` must be paired with `--provider`):
 
 | Provider | API key env var    | Model override env var | Notes |
 |----------|---------------------|-------------------------|-------|

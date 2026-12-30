@@ -25,6 +25,7 @@ fn main() {
         args.provider,
         args.model.clone(),
     ));
+    exit_on_usage_error(check_api_key_has_provider(&args, provider_hint));
 
     if args.list_models {
         print_model_list(provider_hint, args.api_key.clone());
@@ -76,6 +77,22 @@ fn main() {
     } else {
         run_backend(&args, built_frontend.as_ref());
     }
+}
+
+/// A key given with `--api-key` has no environment variable to say which
+/// provider it belongs to, so the provider must be named alongside it.
+fn check_api_key_has_provider(
+    args: &Args,
+    provider_hint: Option<frontend::Provider>,
+) -> Result<(), String> {
+    if args.api_key.is_some() && provider_hint.is_none() {
+        return Err(
+            "`--api-key` needs `--provider` to say which provider the key is for \
+             (e.g. `--provider=claude --api-key ...`), or a `<provider>/` model prefix"
+                .to_string(),
+        );
+    }
+    Ok(())
 }
 
 /// Usage checks on the output path, run before any compile work. Returns
