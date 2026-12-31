@@ -4749,14 +4749,11 @@ parallel with separate file owners.
 - [x] Library modules are sorted so input order can't miss the cache
 - [x] `-O1` and up link with LTO
 
-## Task 98: pending user decisions (after 95-97 merge)
+## Task 98: user decisions (after 95-97 merge)
 
-Each reverses or changes documented behaviour. Asked 2026-12-30, no answer:
-
-- Default `-O2` and a built-in `lib/std`: done as separate commits on
-  `improve/phase-25`; merging them needs approval ("changing the CLI surface").
-- Skipping Pass 1 for a lone model file (Task 96): also needs approval.
-- Model and effort in the cache key, and buffered `print`: not done.
+- Approved and merged 2026-12-30: default `-O2`, built-in `lib/std`, skipping
+  Pass 1 for a lone model file.
+- Still open: model and effort in the cache key, and buffered `print`.
 
 ## Checkpoint AJ: Phase 25 complete
 
